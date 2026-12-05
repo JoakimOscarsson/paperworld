@@ -6,8 +6,8 @@
 import * as THREE from 'three';
 import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
-import { Drawbridge } from './bridge';
-import { HUT_VIEW, SITES, DEPTH, toSlab } from './terrain';
+import { DECK, Drawbridge } from './bridge';
+import { HUT_VIEW, SITES, DEPTH, INSET, BASE, toSlab } from './terrain';
 import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Prop, type Scatter } from './scenery';
 import { Sky } from './sky';
 import { PaperTint } from './paper';
@@ -15,6 +15,9 @@ import { Smoke, type SmokeSource } from './smoke';
 import { WorldSolids } from './solids';
 import { BIRCH_SWAY, GRASS_SWAY, Sway, TREE_SWAY } from './sway';
 import { Wind } from './wind';
+import { Rain } from './rain';
+import { CloudLayer } from './clouds';
+import { CloudShadows } from './cloudShadow';
 import { smooth } from './terrain';
 
 export type { World } from './types';
@@ -106,12 +109,26 @@ export function createWorld(): World {
   // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts)
   const smoke = new Smoke();
   root.add(smoke.object);
+  // clouds over the world, lit by the sun: their cover from a few small clouds to overcast, and how rainy
+  // they are (clouds.ts); rain falls from them along real gravity and drifts with the wind (rain.ts)
+  const clouds = new CloudLayer();
+  const rain = new Rain(clouds);
+  root.add(clouds.object, rain.object);
+  // the clouds' shadows are computed on the surfaces (cloudShadow.ts); the card's world matrix must be
+  // current when that happens, so an empty object refreshes it right before each render
+  const cloudShadows = new CloudShadows();
+  const shadowSync = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
+  shadowSync.frustumCulled = false;
+  shadowSync.onBeforeRender = () => cloudShadows.worldToCard.copy(root.matrixWorld).invert();
+  root.add(shadowSync);
+  let cloudCover = 0.3;
+  let rainAmount = 0;
   // it flows around the paper, the slab and the buildings instead of through them
   const solids = new WorldSolids(bridge);
   for (const p of placed) solids.addBuilding(p.prop.object);
   smoke.collide = solids.collide;
   // for poking at from the console (sandbox: __world.world.root.userData.debug)
-  root.userData.debug = { smoke, solids, bridge, sky, get wind() { return wind; }, get sways() { return { treeSway, birchSway, grassSway }; } };
+  root.userData.debug = { smoke, solids, bridge, sky, rain, clouds, get wind() { return wind; }, get sways() { return { treeSway, birchSway, grassSway }; } };
   const puff = (it: Placed, src: Omit<SmokeSource, 'at' | 'active'>) => ({
     it,
     from: it.prop.object.userData.smokeFrom as THREE.Vector3,
@@ -148,7 +165,8 @@ export function createWorld(): World {
     if (!bridge.layout(a, view)) return;
     const W = bridge.width;
     // shadows must cover the slab, the chains and the frame of bars on the drawn lines
-    sky.setBounds(new THREE.Vector3(0, -0.15, 0.45), Math.hypot(W / 2 + 0.12, 0.75, 0.6));
+    // …and the cloud layers above, which overhang the ground (their shadows fall on it)
+    sky.setBounds(new THREE.Vector3(0, -0.1, 0.5), Math.hypot(W * 0.65 + 0.12, 0.75, 0.8));
     const heightAt = (x: number, z: number) => bridge.land.heightAt(x, z);
     for (const p of placed) {
       const [x, z] = toSlab(view, p.at.x, p.at.z);
@@ -160,12 +178,17 @@ export function createWorld(): World {
       p.prop.object.rotation.y = p.rot;
     }
     for (const s of scatters) s.layout(view, W, heightAt);
+    rain.slabTop = -0.5 + INSET;
+    rain.slabBottom = -0.5 + INSET - BASE - DECK;
+    rain.layout(W, DEPTH);
+    clouds.layout(W, DEPTH, (rain.slabTop + rain.slabBottom) / 2);
   }
 
   function apply(p: number): void {
     bridge.apply(p);
     // paper-coloured while folded; the real colours come in as it swings out
     paper.mix.value = 1 - smooth(0, 0.22, p);
+    paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
@@ -181,6 +204,7 @@ export function createWorld(): World {
   setAspect(1.4);
   const paper = new PaperTint();
   paper.apply(root);
+  cloudShadows.apply(root);
   apply(0);
 
   return {
@@ -206,6 +230,18 @@ export function createWorld(): World {
     setWind(strength) {
       wind.strength = Math.min(1, Math.max(0, strength));
     },
+    get rainAmount() {
+      return rainAmount;
+    },
+    setRain(amount) {
+      rainAmount = Math.min(1, Math.max(0, amount));
+    },
+    get cloudCover() {
+      return cloudCover;
+    },
+    setClouds(cover) {
+      cloudCover = Math.min(1, Math.max(0, cover));
+    },
     setAspect,
     setOpen(o) {
       open = o;
@@ -222,12 +258,25 @@ export function createWorld(): World {
       const p = pinned ?? progress;
       apply(p);
       updateSources(p);
-      if (p === 0) smoke.clear();
-      else {
+      if (p === 0) {
+        smoke.clear();
+        rain.clear();
+        clouds.shown = 0;
+        cloudShadows.count.value = 0;
+      } else {
         solids.update();
         // once the world starts folding, let the smoke fade out quickly rather than linger over the card
         smoke.update(dt, sky.up, sky.night, windInCard, p < 0.97 ? 6 : 1);
+        const open = p >= 0.97;
+        clouds.cover = open ? cloudCover : 0;
+        clouds.rain = rainAmount;
+        clouds.update(dt, windInCard, sky.lightDir, sky.directLight, sky.ambientLight, sky.night, sky.grade, time);
+        rain.update(dt, sky.up, windInCard, open, solids.collide);
+        cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
+        cloudShadows.light.copy(sky.lightDir);
       }
+      // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
+      sky.overcast = clouds.overcast;
     },
     dispose() {
       root.traverse((o) => {

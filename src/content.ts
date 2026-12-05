@@ -40,6 +40,8 @@ export class ContentHost {
   private visible = true;
   private hours = 14;
   private wind = 0.3;
+  private rain = 0;
+  private clouds = 0.3;
   private cycle = false;
   private lastTime: number | null = null;
   /** Called with the new time of day while the day cycle runs, so a slider can follow it. */
@@ -61,7 +63,19 @@ export class ContentHost {
     }
     this.layer.world.setTimeOfDay(this.hours);
     this.layer.world.setWind(this.wind);
+    this.layer.world.setRain(this.rain);
+    this.layer.world.setClouds(this.clouds);
     this.layer.update(target, time);
+  }
+
+  /** Fair-weather cloud cover, 0..1. */
+  setClouds(cover: number): void {
+    this.clouds = cover;
+  }
+
+  /** Rain, 0 (dry) .. 1 (a downpour). */
+  setRain(amount: number): void {
+    this.rain = amount;
   }
 
   /** Wind, 0 (still) .. 1 (a stiff breeze). */

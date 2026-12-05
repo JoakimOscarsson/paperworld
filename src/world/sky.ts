@@ -13,19 +13,40 @@ const TILT = THREE.MathUtils.degToRad(35);
 /** Smoothing time constant for the orientation (s): hides pose jitter, reads as the light settling. */
 const SMOOTH_S = 0.08;
 
+/**
+ * Colour by the sun's elevation (e = sine of the elevation; negative is below the horizon): a deep, warm
+ * sunrise and sunset, a golden hour above them, a pink-violet afterglow just after sunset, then blue night.
+ * Keys are [e, colour], sorted by e.
+ */
+type Ramp = [number, THREE.Color][];
+const ramp = (keys: [number, string][]): Ramp => keys.map(([e, c]) => [e, new THREE.Color(c)]);
+const SUN = ramp([[-0.02, '#ff4e14'], [0.04, '#ff7430'], [0.13, '#ff9a4c'], [0.25, '#ffc184'], [0.42, '#ffe6c6'], [0.6, '#fff3e2']]);
+const SKYLIGHT = ramp([
+  [-0.22, '#273150'], [-0.1, '#4e4672'], [-0.03, '#a87594'], [0.03, '#f29470'], [0.15, '#f5b68a'], [0.28, '#efd4ba'], [0.45, '#d9e2ee'], [1, '#d6e2f0'],
+]);
+const FILL = ramp([[-0.15, '#3a3f58'], [-0.04, '#c68598'], [0.04, '#ffa874'], [0.16, '#ffbf8c'], [0.3, '#f6dcc2'], [0.5, '#e9e6de']]);
+/** The overall colour grade by elevation (multiplied into every world material's final colour). */
+const GRADE = ramp([
+  [-0.25, '#e2e8ff'], [-0.08, '#f2e2f2'], [-0.02, '#ffe0dc'], [0.05, '#ffd4a6'], [0.16, '#ffe2bc'], [0.32, '#fff6ea'], [0.5, '#ffffff'],
+]);
+const GROUND = ramp([[-0.15, '#15161c'], [0.04, '#704f3a'], [0.3, '#6a5a48']]);
+
+function sample(r: Ramp, e: number, out: THREE.Color): THREE.Color {
+  if (e <= r[0][0]) return out.copy(r[0][1]);
+  for (let i = 1; i < r.length; i++) {
+    if (e <= r[i][0]) {
+      const t = (e - r[i - 1][0]) / (r[i][0] - r[i - 1][0]);
+      return out.copy(r[i - 1][1]).lerp(r[i][1], t * t * (3 - 2 * t));
+    }
+  }
+  return out.copy(r[r.length - 1][1]);
+}
+
 const SKY = {
-  day: new THREE.Color('#d6e2f0'),
-  dusk: new THREE.Color('#e3b08c'),
-  night: new THREE.Color('#2b3550'),
-  groundDay: new THREE.Color('#6a5a48'),
-  groundNight: new THREE.Color('#15161c'),
-  sunHigh: new THREE.Color('#fff2dc'),
-  sunLow: new THREE.Color('#ffa260'),
   moon: new THREE.Color('#a9bbe6'),
   /** sunlit grass and earth, as the light they throw back up */
   bounce: new THREE.Color('#b7b079'),
-  /** light scattered around the scene by day */
-  fill: new THREE.Color('#e9e6de'),
+  overcast: new THREE.Color('#a6abb2'),
 };
 
 /** Sun direction (towards the sun) in the real-world frame for a time of day in hours. */
@@ -35,6 +56,10 @@ export function sunDirection(hours: number, out = new THREE.Vector3()): THREE.Ve
   const x = -Math.cos(a), y = Math.sin(a);
   return out.set(x, y * Math.cos(TILT), y * Math.sin(TILT));
 }
+
+const tmpC = new THREE.Color();
+const WHITE = new THREE.Color(1, 1, 1);
+const tmpRGB = { r: 1, g: 1, b: 1 };
 
 export class Sky {
   readonly light = new THREE.DirectionalLight('#ffffff', 2);
@@ -50,6 +75,14 @@ export class Sky {
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
   night = 0;
   hours = 14;
+  /** 0..1: rain clouds dim the sun and its bounce and grey the sky (set by the world from the rain). */
+  overcast = 0;
+  /** For things lit by the sky without lights of their own (clouds): direct light colour × intensity, and the
+   * light filling their shadow side. Linear RGB. */
+  readonly directLight = new THREE.Color();
+  /** Overall colour grade for the time of day, as sRGB factors (multiply the final colour). */
+  readonly grade = new THREE.Color(1, 1, 1);
+  readonly ambientLight = new THREE.Color();
   /** Direction towards the light (sun or moon), in card space. */
   readonly lightDir = new THREE.Vector3(0, 1, 0);
 
@@ -112,11 +145,12 @@ export class Sky {
     const sunUp = e > 0;
     // by night the light comes from the moon, opposite the sun
     if (!sunUp) this.dir.negate();
-    const strength = smooth(0, 0.12, Math.abs(e));
+    // full strength almost down to the horizon: the low sun is warm, not weak
+    const strength = smooth(0, 0.07, Math.abs(e));
     const l = this.light;
     if (sunUp) {
-      l.color.copy(SKY.sunLow).lerp(SKY.sunHigh, smooth(0.05, 0.5, e));
-      l.intensity = 2.6 * strength;
+      sample(SUN, e, l.color);
+      l.intensity = 2.6 * strength * (1 - 0.6 * this.overcast);
     } else {
       l.color.copy(SKY.moon);
       l.intensity = 0.8 * strength;
@@ -125,18 +159,25 @@ export class Sky {
     // the light is simply at zero
 
     this.night = 1 - smooth(-0.12, 0.12, e);
-    const dusk = 1 - smooth(0, 0.3, Math.abs(e + 0.03));
     const h = this.hemi;
-    h.color.copy(SKY.night).lerp(SKY.day, smooth(-0.15, 0.2, e)).lerp(SKY.dusk, dusk * 0.6);
-    h.groundColor.copy(SKY.groundNight).lerp(SKY.groundDay, smooth(-0.15, 0.2, e));
+    sample(SKYLIGHT, e, h.color).lerp(SKY.overcast, this.overcast * 0.5);
+    sample(GROUND, e, h.groundColor);
     h.intensity = 0.45 + 0.95 * smooth(-0.15, 0.25, e);
 
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
-    this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.3);
-    this.bounce.intensity = 1.15 * sunOnGround;
-    this.fill.color.copy(SKY.fill).lerp(SKY.dusk, dusk * 0.5);
-    this.fill.intensity = 0.65 * smooth(-0.04, 0.3, e);
+    this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.4);
+    this.bounce.intensity = 1.15 * sunOnGround * (1 - 0.6 * this.overcast);
+    // the fill carries the afterglow a little past sunset
+    sample(FILL, e, this.fill.color).lerp(SKY.overcast, this.overcast * 0.4);
+    this.fill.intensity = 0.65 * smooth(-0.12, 0.14, e);
+
+    // the grade is applied to final (sRGB) colours: keep its factors in sRGB terms, softened by overcast
+    sample(GRADE, e, tmpC).lerp(WHITE, this.overcast * 0.6);
+    tmpC.getRGB(tmpRGB, THREE.SRGBColorSpace);
+    this.grade.setRGB(tmpRGB.r, tmpRGB.g, tmpRGB.b, THREE.LinearSRGBColorSpace);
+    this.directLight.copy(l.color).multiplyScalar(l.intensity);
+    this.ambientLight.copy(h.color).multiplyScalar(h.intensity * 0.55).add(tmpC.copy(this.fill.color).multiplyScalar(this.fill.intensity));
 
     // into card space
     this.dir.applyQuaternion(this.current);

@@ -48,6 +48,16 @@ export interface World {
    * it bends the trees and grass, carries the smoke and leans the flames.
    */
   setWind(strength: number): void;
+  readonly rainAmount: number;
+  /**
+   * How rainy the clouds are, 0 (dry, white) .. 1 (dark, raining hard). Rain falls from the clouds along real
+   * gravity, slanted by the wind, in proportion to this and to the cloud cover (no clouds, no rain), and
+   * stops on the ground, roofs and frame.
+   */
+  setRain(amount: number): void;
+  readonly cloudCover: number;
+  /** Cloud cover, 0 (clear) .. 1 (overcast): from a few small clouds, growing, until they close into a deck. */
+  setClouds(cover: number): void;
   /** Advance animations. `dt` in seconds (hosts clamp it). */
   update(dt: number): void;
   dispose(): void;

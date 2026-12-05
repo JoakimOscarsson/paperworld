@@ -41,12 +41,14 @@ using constant-velocity prediction.
 When a rectangle is tracked, a small 3D world unfolds out of it: a slab of landscape (a log cabin, campfire,
 storehouse on stilts, pines and rocks) lowers like a drawbridge from the rectangle's bottom edge, held by
 chains from a frame of iron bars that rises out of the drawn rectangle's lines. It folds back when tracking is lost. The sun is fixed in the room
-(the camera's frame), so tilting the card moves the shadows; the **time** slider in the toolbar sets the time
+(the camera's frame), so tilting the card moves the shadows; sunrise and sunset are deep orange with a golden hour and a pink afterglow; the **time** slider in the toolbar sets the time
 of day, and **cycle** runs a day in 90 s (night has moonlight, a lit window and the campfire). Smoke from
 the chimney and the campfire rises against real gravity, so it bends when the card is tilted, and flows
 around the paper, the ground and the buildings rather than through them. Trees and grass bend under gravity
 (a quick tilt makes them sway and settle), and the **wind** slider adds a gusty breeze that bends them, carries
-the smoke and leans the campfire flame.
+the smoke and leans the campfire flame. The **clouds** slider sets the cloud cover, from a few small clouds to a closed overcast; the **rain** slider
+how rainy those clouds are, from white and dry to dark and pouring. Rain falls from them along real gravity, slants
+with the wind and splashes on the ground and roofs; a closed dark deck turns the light overcast.
 
 ```bash
 npm run world      # work on the world on its own: http://localhost:5173/world.html

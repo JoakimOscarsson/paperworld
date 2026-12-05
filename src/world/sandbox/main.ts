@@ -77,6 +77,18 @@ windIn.oninput = () => {
   $('windOut').textContent = parseFloat(windIn.value).toFixed(2);
 };
 world.setWind(parseFloat(windIn.value));
+const cloudsIn = $<HTMLInputElement>('clouds');
+cloudsIn.oninput = () => {
+  world.setClouds(parseFloat(cloudsIn.value));
+  $('cloudsOut').textContent = parseFloat(cloudsIn.value).toFixed(2);
+};
+world.setClouds(parseFloat(cloudsIn.value));
+const rainIn = $<HTMLInputElement>('rain');
+rainIn.oninput = () => {
+  world.setRain(parseFloat(rainIn.value));
+  $('rainOut').textContent = parseFloat(rainIn.value).toFixed(2);
+};
+world.setRain(parseFloat(rainIn.value));
 const tilt = $<HTMLInputElement>('tilt');
 const roll = $<HTMLInputElement>('roll');
 for (const [el, out] of [[tilt, 'tiltOut'], [roll, 'rollOut']] as const) el.addEventListener('input', () => ($(out).textContent = el.value + '°'));
