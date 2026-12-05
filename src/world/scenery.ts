@@ -10,6 +10,18 @@ import { Builder, box, cyl, mat, rng, xf } from './build';
 import { DEPTH, SITES, ground, pathDist, toSlab, type View } from './terrain';
 import { textures } from './textures';
 
+/**
+ * The solid outline of a building, in its own coordinates (base at y = 0, front +z), for things that must
+ * not pass through it (smoke): walls inside |x| < halfX, |z| < halfZ, up to the eaves, then a gable roof
+ * whose ridge runs along x.
+ */
+export interface Solid {
+  halfX: number;
+  halfZ: number;
+  eave: number;
+  ridge: number;
+}
+
 export interface Prop {
   readonly object: THREE.Object3D;
   /**
@@ -97,6 +109,7 @@ export function cabin(): Prop {
 
   const g = b.build();
   g.userData.smokeFrom = new THREE.Vector3(chx, chTop + 0.006, chz);
+  g.userData.solid = { halfX: W / 2 + 0.045, halfZ: (D + 2 * r) / 2 + 0.045, eave: top, ridge: ridgeY } satisfies Solid;
   return {
     object: g,
     tick(t, shown, night) {
@@ -129,11 +142,13 @@ export function storehouse(): Prop {
   b.add(box(0.034, 0.056, 0.004), M.door, xf([0.02, y0 + 0.012 + 0.03, pd / 2 + 0.004]));
   const y1 = y0 + 0.012 + bh;
   b.add(box(pw + 0.03, 0.03, pd + 0.03), M.plank2, xf([0, y1 + 0.015, 0]));
-  gableRoof(b, pw + 0.03, pd + 0.03, y1 + 0.03, 0.055, M.plank2, 0.035);
+  const ridge = gableRoof(b, pw + 0.03, pd + 0.03, y1 + 0.03, 0.055, M.plank2, 0.035);
   // steps that stop short of the door
   for (let k = 0; k < 3; k++) b.add(box(0.034, 0.007, 0.018), M.plank, xf([0.02, 0.012 + k * 0.019, pd / 2 + 0.075 - k * 0.018]));
   for (const s of [-1, 1]) b.add(box(0.005, 0.07, 0.006), M.log2, xf([0.02 + s * 0.019, 0.03, pd / 2 + 0.057], [-0.85, 0, 0]));
-  return { object: b.build() };
+  const g = b.build();
+  g.userData.solid = { halfX: (pw + 0.03) / 2 + 0.035, halfZ: (pd + 0.03) / 2 + 0.035, eave: y1 + 0.03, ridge } satisfies Solid;
+  return { object: g };
 }
 
 let glowTex: THREE.Texture | null = null;

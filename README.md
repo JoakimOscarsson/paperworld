@@ -42,7 +42,9 @@ When a rectangle is tracked, a small 3D world unfolds out of it: a slab of lands
 storehouse on stilts, pines and rocks) lowers like a drawbridge from the rectangle's bottom edge, held by
 chains from winches on the paper above. It folds back when tracking is lost. The sun is fixed in the room
 (the camera's frame), so tilting the card moves the shadows; the **time** slider in the toolbar sets the time
-of day, and **cycle** runs a day in 90 s (night has moonlight, a lit window and the campfire).
+of day, and **cycle** runs a day in 90 s (night has moonlight, a lit window and the campfire). Smoke from
+the chimney and the campfire rises against real gravity, so it bends when the card is tilted, and flows
+around the paper, the ground and the buildings rather than through them.
 
 ```bash
 npm run world      # work on the world on its own: http://localhost:5173/world.html

@@ -11,6 +11,8 @@ import { HUT_VIEW, SITES, DEPTH, toSlab } from './terrain';
 import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Prop, type Scatter } from './scenery';
 import { Sky } from './sky';
 import { PaperTint } from './paper';
+import { Smoke, type SmokeSource } from './smoke';
+import { WorldSolids } from './solids';
 import { smooth } from './terrain';
 
 export type { World } from './types';
@@ -74,6 +76,37 @@ export function createWorld(): World {
     place(woodpile(), SITES.woodpile, 0, 0.05, 0.74),
   ];
   const scatters: Scatter[] = [...forest(), rocks(), tufts()];
+
+  // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts)
+  const smoke = new Smoke();
+  root.add(smoke.object);
+  // it flows around the paper, the slab and the buildings instead of through them
+  const solids = new WorldSolids(bridge);
+  for (const p of placed) solids.addBuilding(p.prop.object);
+  smoke.collide = solids.collide;
+  // for poking at from the console (sandbox: __world.world.root.userData.debug)
+  root.userData.debug = { smoke, solids, bridge, sky };
+  const puff = (it: Placed, src: Omit<SmokeSource, 'at' | 'active'>) => ({
+    it,
+    from: it.prop.object.userData.smokeFrom as THREE.Vector3,
+    src: smoke.add({ at: new THREE.Vector3(), active: false, ...src }),
+  });
+  const chimneys = [
+    puff(placed[0], { rate: 10, life: 4.5, size: [0.025, 0.16], speed: 0.06, buoyancy: 0.16, spread: 0.012 }),
+    puff(placed[2], { rate: 12, life: 3.2, size: [0.015, 0.11], speed: 0.09, buoyancy: 0.22, spread: 0.01 }),
+  ];
+  const tmp = new THREE.Vector3();
+  /** Smoke only once the world is fully open and the source has popped in; positions in card space. */
+  function updateSources(p: number): void {
+    for (const c of chimneys) {
+      const o = c.it.prop.object;
+      c.src.active = p >= 0.97 && c.it.inside && o.visible && segment(p, c.it.appearAt, 0.3) >= 1;
+      if (!c.src.active) continue;
+      o.updateWorldMatrix(true, false);
+      root.worldToLocal(o.localToWorld(tmp.copy(c.from)));
+      c.src.at.copy(tmp);
+    }
+  }
   for (const p of placed) bridge.surface.add(p.prop.object);
   for (const s of scatters) bridge.surface.add(s.object);
 
@@ -154,11 +187,18 @@ export function createWorld(): World {
       if (open) progress = Math.min(1, progress + dt / OPEN_S);
       else progress = Math.max(0, progress - dt / CLOSE_S);
       sky.update(dt);
-      apply(pinned ?? progress);
+      const p = pinned ?? progress;
+      apply(p);
+      updateSources(p);
+      if (p === 0) smoke.clear();
+      else {
+        solids.update();
+        smoke.update(dt, sky.up, sky.night);
+      }
     },
     dispose() {
       root.traverse((o) => {
-        if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) {
+        if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments || o instanceof THREE.Points) {
           o.geometry.dispose();
           (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose());
         }

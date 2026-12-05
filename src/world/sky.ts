@@ -45,7 +45,11 @@ export class Sky {
   private current = new THREE.Quaternion();
   private haveOrientation = false;
   private dir = new THREE.Vector3();
-  private up = new THREE.Vector3();
+  /**
+   * Real-world up (against gravity) in card space, smoothed like the light. Smoke rises along it; anything
+   * else that responds to gravity should use it too.
+   */
+  readonly up = new THREE.Vector3(0, 1, 0);
   private centre = new THREE.Vector3(0, -0.1, 0.5);
   private radius = 1.3;
 

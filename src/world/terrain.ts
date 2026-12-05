@@ -224,6 +224,8 @@ export class Land {
   readonly group = new THREE.Group();
   readonly base = new THREE.Group();
   private view: View = HUT_VIEW;
+  /** The built height grid, for fast lookups (`sample`). */
+  private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1 };
   private topMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass });
   private sideMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil });
 
@@ -231,6 +233,20 @@ export class Land {
   heightAt(x: number, z: number): number {
     const [lx, lz] = toLand(this.view, x, z);
     return ground(lx, lz).h * this.view.zoom;
+  }
+
+  /**
+   * Terrain height at slab (x, z) interpolated from the built grid (clamped to the slab): exactly the
+   * surface that is drawn, and cheap enough to call per particle per frame.
+   */
+  sample(x: number, z: number): number {
+    const { hs, nx, nz, w } = this.grid;
+    const fx = Math.min(nx, Math.max(0, ((x + w / 2) / w) * nx));
+    const fz = Math.min(nz, Math.max(0, (z / DEPTH) * nz));
+    const i = Math.min(nx - 1, Math.floor(fx)), j = Math.min(nz - 1, Math.floor(fz));
+    const u = fx - i, v = fz - j;
+    const k = j * (nx + 1) + i;
+    return (hs[k] * (1 - u) + hs[k + 1] * u) * (1 - v) + (hs[k + nx + 1] * (1 - u) + hs[k + nx + 2] * u) * v;
   }
 
   build(width: number, view: View): void {
@@ -241,6 +257,7 @@ export class Land {
     const X = (i: number) => -W / 2 + (W * i) / nx;
     const Z = (j: number) => (DEPTH * j) / nz;
     const hs = new Float32Array((nx + 1) * (nz + 1));
+    this.grid = { hs, nx, nz, w: W };
     const pos = new Float32Array(hs.length * 3), col = new Float32Array(hs.length * 3), uv = new Float32Array(hs.length * 2);
     const grounds: Ground[] = new Array(hs.length);
     for (let j = 0; j <= nz; j++) {
