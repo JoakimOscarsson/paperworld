@@ -1,0 +1,160 @@
+/**
+ * Standalone sandbox for the world: a virtual paper card with orbit controls, no camera or tracker.
+ * `npm run world` opens it. Only imports the world module and three.
+ */
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { createWorld, setupRenderer } from '../index';
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const canvas = $<HTMLCanvasElement>('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+setupRenderer(renderer);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#2a2622');
+// same fov as the AR view with the tracker's default focal (0.85 × width) at 4:3
+const camera = new THREE.PerspectiveCamera(47.6, 1, 0.02, 100);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+
+// The card group stands in for the tracked pose: everything in it is in card space.
+const card = new THREE.Group();
+scene.add(card);
+
+// ── stand-in paper with a hand-drawn rectangle
+const paperTex = new THREE.CanvasTexture(document.createElement('canvas'));
+paperTex.colorSpace = THREE.SRGBColorSpace;
+paperTex.anisotropy = 8;
+const paper = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: paperTex, toneMapped: false }));
+paper.position.z = -0.001;
+card.add(paper);
+const PAD = 0.35; // paper margin around the rectangle, card units
+
+function drawPaper(aspect: number): void {
+  const pw = aspect + 2 * PAD, ph = 1 + 2 * PAD;
+  paper.scale.set(pw, ph, 1);
+  const px = 512;
+  const c = paperTex.image as HTMLCanvasElement;
+  c.width = Math.round(px * pw);
+  c.height = Math.round(px * ph);
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#f4f1ea';
+  g.fillRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#1b1b1b';
+  g.lineWidth = px * 0.03;
+  g.lineJoin = 'round';
+  g.strokeRect(PAD * px, PAD * px, aspect * px, px);
+  paperTex.dispose(); // the canvas changed size; the GPU texture must be reallocated
+  paperTex.needsUpdate = true;
+}
+
+const world = createWorld();
+card.add(world.root);
+// the stand-in paper is drawn untone-mapped, so this is exactly its colour on screen
+world.setPaperColor([0xf4 / 255, 0xf1 / 255, 0xea / 255]);
+
+// ── UI
+const toggle = $<HTMLButtonElement>('toggle');
+const progress = $<HTMLInputElement>('progress');
+const scrub = $<HTMLInputElement>('scrub');
+const aspect = $<HTMLInputElement>('aspect');
+const loop = $<HTMLInputElement>('loop');
+const wobble = $<HTMLInputElement>('wobble');
+const time = $<HTMLInputElement>('time');
+const cycle = $<HTMLInputElement>('cycle');
+const clock = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')}`;
+function setTime(h: number): void {
+  world.setTimeOfDay(h);
+  time.value = String(h);
+  $('timeOut').textContent = clock(h);
+}
+time.oninput = () => setTime(parseFloat(time.value));
+const tilt = $<HTMLInputElement>('tilt');
+const roll = $<HTMLInputElement>('roll');
+for (const [el, out] of [[tilt, 'tiltOut'], [roll, 'rollOut']] as const) el.addEventListener('input', () => ($(out).textContent = el.value + '°'));
+let open = false;
+
+function setOpen(o: boolean): void {
+  open = o;
+  world.setOpen(o);
+  toggle.textContent = o ? 'Fold back' : 'Fold out';
+}
+function setAspect(): void {
+  const a = parseFloat(aspect.value);
+  $('aspectOut').textContent = a.toFixed(2);
+  world.setAspect(a);
+  drawPaper(a);
+}
+function arView(): void {
+  camera.position.set(0.35, 0.55, 2.6);
+  controls.target.set(0, -0.35, 0.35);
+  controls.update();
+}
+
+toggle.onclick = () => setOpen(!open);
+$('arView').onclick = arView;
+aspect.oninput = setAspect;
+progress.oninput = () => {
+  scrub.checked = true;
+  world.scrub(parseFloat(progress.value));
+};
+scrub.onchange = () => world.scrub(scrub.checked ? parseFloat(progress.value) : null);
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && !(e.target instanceof HTMLInputElement && e.target.type !== 'checkbox' && e.target.type !== 'range')) {
+    e.preventDefault();
+    setOpen(!open);
+  }
+});
+
+function resize(): void {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+setAspect();
+arView();
+resize();
+setTimeout(() => setOpen(true), 400);
+
+const orient = new THREE.Quaternion();
+
+// ── loop
+let t = 0, loopT = 0, last = performance.now();
+renderer.setAnimationLoop((now: number) => {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  t += dt;
+  if (loop.checked) {
+    loopT += dt;
+    if (loopT > (open ? 3.5 : 1.2)) {
+      loopT = 0;
+      setOpen(!open);
+    }
+  }
+  // tilt leans the card back (top away from the viewer), roll turns it in its own plane; wobble adds hand shake
+  const rad = THREE.MathUtils.degToRad;
+  card.rotation.set(-rad(parseFloat(tilt.value)), 0, rad(parseFloat(roll.value)));
+  card.position.set(0, 0, 0);
+  if (wobble.checked) {
+    card.rotation.x += Math.sin(t * 0.7) * 0.08;
+    card.rotation.y += Math.sin(t * 0.5 + 1) * 0.12;
+    card.rotation.z += Math.sin(t * 0.33) * 0.05;
+    card.position.set(Math.sin(t * 0.6) * 0.03, Math.sin(t * 0.8 + 2) * 0.02, 0);
+  }
+  if (cycle.checked) setTime((world.timeOfDay + (dt * 24) / 30) % 24);
+  // the scene's frame stands in for the real world (y up); the world wants real → card
+  card.updateMatrixWorld();
+  world.setOrientation(orient.copy(card.quaternion).invert());
+  world.update(dt);
+  if (!scrub.checked) progress.value = String(world.progress);
+  $('progressOut').textContent = world.progress.toFixed(2);
+  controls.update();
+  renderer.render(scene, camera);
+});
+
+Object.assign(window, { __world: { world, scene, camera, renderer } });

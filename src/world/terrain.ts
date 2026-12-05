@@ -1,0 +1,320 @@
+/**
+ * The landscape and the slab of it that sits on the drawbridge.
+ *
+ * The landscape has its own coordinates (lx, lz): origin at the log cabin, +x right, +z towards the viewer,
+ * heights up. It is an analytic height field, so it extends beyond what the slab shows. A `View` picks the
+ * window: which point of the landscape sits where on the slab, and how much it is magnified. The slab is
+ * always DEPTH deep and as wide as the card; `HUT_VIEW` is the close-up on the cabin.
+ */
+import * as THREE from 'three';
+import { clamp01 } from './anim';
+import { textures } from './textures';
+
+/** How far the slab stays inside the rectangle's drawn line on each side, so folded it never covers the line. */
+export const INSET = 0.02;
+/** Front-to-back depth of the slab: the rectangle's height inside its line, so folded up it fills the rectangle. */
+export const DEPTH = 1 - 2 * INSET;
+/** Soil below height 0 of the terrain. */
+export const BASE = 0.045;
+
+/** Slab coordinates: x across (centred), z from the hinge (0) to the front edge (DEPTH), y up from the soil top. */
+export interface View {
+  /** landscape point shown at slab x = 0, z = ZC */
+  cx: number;
+  cz: number;
+  /** slab units per landscape unit */
+  zoom: number;
+}
+/** Where on the slab (z) the view centre lands: a bit behind the middle, leaving a foreground. */
+const ZC = 0.42;
+
+export const HUT_VIEW: View = { cx: 0.02, cz: 0.04, zoom: 1 };
+
+export const toSlab = (v: View, lx: number, lz: number): [number, number] => [(lx - v.cx) * v.zoom, (lz - v.cz) * v.zoom + ZC];
+export const toLand = (v: View, x: number, z: number): [number, number] => [v.cx + x / v.zoom, v.cz + (z - ZC) / v.zoom];
+
+/** Landmarks, in landscape coordinates. */
+export const SITES = {
+  cabin: { x: 0, z: 0 },
+  door: { x: -0.04, z: 0.13 },
+  fire: { x: 0.17, z: 0.2 },
+  store: { x: 0.46, z: 0.12 },
+  woodpile: { x: -0.2, z: 0.03 },
+  outcrop: { x: -0.4, z: -0.06 },
+};
+
+// ── noise
+function hash(x: number, z: number): number {
+  let h = Math.imul(x | 0, 374761393) ^ Math.imul(z | 0, 668265263);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+function vnoise(x: number, z: number): number {
+  const xi = Math.floor(x), zi = Math.floor(z);
+  const fx = x - xi, fz = z - zi;
+  const u = fx * fx * (3 - 2 * fx), w = fz * fz * (3 - 2 * fz);
+  const a = hash(xi, zi), b = hash(xi + 1, zi), c = hash(xi, zi + 1), d = hash(xi + 1, zi + 1);
+  return (a + (b - a) * u + (c - a + (d - c - b + a) * u) * w) * 2 - 1;
+}
+/** Smooth noise in about [-1, 1]. */
+export const fbm = (x: number, z: number): number =>
+  vnoise(x, z) * 0.6 + vnoise(x * 2.1 + 5.2, z * 2.1 - 1.3) * 0.3 + vnoise(x * 4.3 - 3, z * 4.3 + 7) * 0.1;
+/** Smoothstep; works with e0 > e1 too (falling edge). */
+export const smooth = (e0: number, e1: number, x: number): number => {
+  const t = clamp01((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+};
+const gauss = (x: number, z: number, cx: number, cz: number, sx: number, sz: number) =>
+  Math.exp(-((x - cx) ** 2 / sx + (z - cz) ** 2 / sz));
+
+// ── the path from the cabin door down to the front
+const PATH = new THREE.CatmullRomCurve3(
+  [
+    [SITES.door.x, SITES.door.z],
+    [0.0, 0.22],
+    [-0.03, 0.34],
+    [0.06, 0.46],
+    [0.03, 0.58],
+    [0.1, 0.78],
+  ].map(([x, z]) => new THREE.Vector3(x, 0, z)),
+).getPoints(60);
+const PATH_BOX = PATH.reduce(
+  (b, p) => [Math.min(b[0], p.x), Math.max(b[1], p.x), Math.min(b[2], p.z), Math.max(b[3], p.z)],
+  [Infinity, -Infinity, Infinity, -Infinity],
+);
+
+/** Distance from (lx, lz) to the path's centre line (only exact below 0.1; farther away it may return more). */
+export function pathDist(lx: number, lz: number): number {
+  const out = Math.max(PATH_BOX[0] - lx, lx - PATH_BOX[1], PATH_BOX[2] - lz, lz - PATH_BOX[3]);
+  if (out > 0.1) return out;
+  let best = Infinity;
+  for (let i = 0; i < PATH.length - 1; i++) {
+    const a = PATH[i], b = PATH[i + 1];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const t = clamp01(((lx - a.x) * dx + (lz - a.z) * dz) / (dx * dx + dz * dz));
+    best = Math.min(best, Math.hypot(lx - a.x - t * dx, lz - a.z - t * dz));
+  }
+  return best;
+}
+
+function raw(x: number, z: number): number {
+  let h = 0.012;
+  // a ridge rising towards the back, where the woods are
+  const back = smooth(0.05, -0.5, z);
+  h += back * (0.12 + 0.035 * Math.sin(x * 5.3 + 0.7) + 0.02 * Math.sin(x * 11.1));
+  // knoll under the cabin
+  h += 0.055 * gauss(x, z, 0.02, 0.04, 0.05, 0.05);
+  // rocky outcrop to the left
+  h += 0.075 * gauss(x, z, SITES.outcrop.x, SITES.outcrop.z, 0.02, 0.03);
+  // wooded hill to the right
+  h += 0.08 * gauss(x, z, 0.78, -0.2, 0.08, 0.06);
+  // meadow undulation
+  h += 0.013 * fbm(x * 4, z * 4);
+  return h;
+}
+
+/** Areas levelled for buildings: full inside r0, blending out to r1. */
+const FLATS = [
+  { x: 0.03, z: 0.06, r0: 0.2, r1: 0.3, h: 0.062 },
+  { x: SITES.store.x, z: SITES.store.z, r0: 0.07, r1: 0.13, h: raw(SITES.store.x, SITES.store.z) },
+];
+
+export interface Ground {
+  h: number;
+  /** 0..1 on the path */
+  path: number;
+}
+
+export function ground(lx: number, lz: number): Ground {
+  let h = raw(lx, lz);
+  for (const f of FLATS) {
+    const m = 1 - smooth(f.r0, f.r1, Math.hypot(lx - f.x, lz - f.z));
+    h += (f.h - h) * m;
+  }
+  const path = 1 - smooth(0.016, 0.03, pathDist(lx, lz));
+  h -= 0.004 * path;
+  return { h: Math.max(h, 0.004), path };
+}
+
+/** One earthy palette for the whole world; props use the same family of colours (see scenery.ts). */
+export const PALETTE = {
+  grassLight: new THREE.Color('#86964f'),
+  grassMid: new THREE.Color('#6f8142'),
+  grassDark: new THREE.Color('#566a36'),
+  grassDry: new THREE.Color('#9a9659'),
+  rock: new THREE.Color('#8b8880'),
+  rockDark: new THREE.Color('#73706a'),
+  dirt: new THREE.Color('#8c765b'),
+  path: new THREE.Color('#a08a6a'),
+  humus: new THREE.Color('#3f3226'),
+  soil: new THREE.Color('#7a6249'),
+  soilDeep: new THREE.Color('#6a5440'),
+};
+const C = PALETTE;
+
+function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THREE.Color): void {
+  const n = fbm(lx * 5, lz * 5) * 0.5 + 0.5;
+  out.copy(C.grassLight).lerp(C.grassMid, n);
+  // dry patches in the open meadow, lusher and darker towards the woods at the back
+  out.lerp(C.grassDry, smooth(0.25, 0.6, fbm(lx * 3 + 7, lz * 3 - 2)) * smooth(-0.1, 0.2, lz) * 0.5);
+  out.lerp(C.grassDark, smooth(0.0, -0.35, lz) * 0.65);
+  // bare rock on steep ground and on the outcrop
+  const outcrop = gauss(lx, lz, SITES.outcrop.x, SITES.outcrop.z, 0.02, 0.03);
+  const rock = clamp01(smooth(0.35, 0.7, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3));
+  if (rock > 0) out.lerp(fbm(lx * 20, lz * 20) > 0 ? C.rock : C.rockDark, rock);
+  // trampled earth round the fire and in front of the door, ragged at the edges
+  const rag = fbm(lx * 30, lz * 30) * 0.015;
+  const fire = 1 - smooth(0.045, 0.09, Math.hypot(lx - SITES.fire.x, lz - SITES.fire.z) + rag);
+  const door = 1 - smooth(0.02, 0.06, Math.hypot(lx - SITES.door.x, lz - SITES.door.z - 0.01) + rag);
+  out.lerp(C.dirt, Math.max(fire, door) * 0.8);
+  out.lerp(C.path, g.path * 0.9);
+}
+
+/** Accumulates vertical wall strips (the cut sides of the slab), with a dark humus band under the turf. */
+class Walls {
+  pos: number[] = [];
+  nor: number[] = [];
+  uv: number[] = [];
+  col: number[] = [];
+  idx: number[] = [];
+  /**
+   * `pts` ordered left → right as seen from outside; tops[k] is the wall's top height at pts[k]. With
+   * `band`, a row of vertices `band` below the top carries the humus colour.
+   */
+  strip(pts: [number, number][], tops: number[], bottom: number, n: [number, number], band = 0): void {
+    const base = this.pos.length / 3;
+    const U = 5;
+    const rows = band ? 4 : 2;
+    let s = 0;
+    pts.forEach(([x, z], k) => {
+      if (k) s += Math.hypot(x - pts[k - 1][0], z - pts[k - 1][1]);
+      const top = tops[k];
+      const ys = band ? [bottom, Math.max(bottom, top - band * 2.5), Math.max(bottom, top - band), top] : [bottom, top];
+      const cs = band ? [C.soilDeep, C.soil, C.humus, C.humus] : [C.soilDeep, C.soilDeep];
+      ys.forEach((y, r) => {
+        this.pos.push(x, y, z);
+        this.nor.push(n[0], 0, n[1]);
+        this.uv.push(s * U, y * U);
+        this.col.push(cs[r].r, cs[r].g, cs[r].b);
+      });
+    });
+    for (let k = 0; k < pts.length - 1; k++) {
+      for (let r = 0; r < rows - 1; r++) {
+        const a = base + rows * k + r, b = a + 1, c = a + rows, d = c + 1;
+        this.idx.push(a, c, b, b, c, d);
+      }
+    }
+  }
+  geometry(): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setIndex(this.idx);
+    return g;
+  }
+}
+
+/**
+ * The slab of landscape on the bridge. `group` holds everything above height 0 and is scaled in y as the
+ * hills rise; `base` is the soil block below it, which never changes shape.
+ */
+export class Land {
+  readonly group = new THREE.Group();
+  readonly base = new THREE.Group();
+  private view: View = HUT_VIEW;
+  private topMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass });
+  private sideMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil });
+
+  /** Terrain height at slab (x, z), before the rise animation. */
+  heightAt(x: number, z: number): number {
+    const [lx, lz] = toLand(this.view, x, z);
+    return ground(lx, lz).h * this.view.zoom;
+  }
+
+  build(width: number, view: View): void {
+    this.clear();
+    this.view = view;
+    const W = width;
+    const nx = Math.max(12, Math.round(W * 64)), nz = 64;
+    const X = (i: number) => -W / 2 + (W * i) / nx;
+    const Z = (j: number) => (DEPTH * j) / nz;
+    const hs = new Float32Array((nx + 1) * (nz + 1));
+    const pos = new Float32Array(hs.length * 3), col = new Float32Array(hs.length * 3), uv = new Float32Array(hs.length * 2);
+    const grounds: Ground[] = new Array(hs.length);
+    for (let j = 0; j <= nz; j++) {
+      for (let i = 0; i <= nx; i++) {
+        const k = j * (nx + 1) + i;
+        const [lx, lz] = toLand(view, X(i), Z(j));
+        const g = (grounds[k] = ground(lx, lz));
+        hs[k] = g.h * view.zoom;
+        pos.set([X(i), hs[k], Z(j)], k * 3);
+        uv.set([lx * 3, lz * 3], k * 2);
+      }
+    }
+    // slope from the grid's own neighbours (slab units on both axes, so the ratio is the landscape slope)
+    const c = new THREE.Color();
+    const dx = W / nx, dz = DEPTH / nz;
+    for (let j = 0; j <= nz; j++) {
+      for (let i = 0; i <= nx; i++) {
+        const k = j * (nx + 1) + i;
+        const i0 = Math.max(0, i - 1), i1 = Math.min(nx, i + 1), j0 = Math.max(0, j - 1), j1 = Math.min(nz, j + 1);
+        const sx = (hs[j * (nx + 1) + i1] - hs[j * (nx + 1) + i0]) / ((i1 - i0) * dx);
+        const sz = (hs[j1 * (nx + 1) + i] - hs[j0 * (nx + 1) + i]) / ((j1 - j0) * dz);
+        const [lx, lz] = toLand(view, X(i), Z(j));
+        groundColor(lx, lz, grounds[k], Math.hypot(sx, sz), c);
+        col.set([c.r, c.g, c.b], k * 3);
+      }
+    }
+    const idx: number[] = [];
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) {
+        const a = j * (nx + 1) + i, b = a + 1, cc = a + nx + 1, d = cc + 1;
+        idx.push(a, cc, b, b, cc, d);
+      }
+    }
+    const topGeo = new THREE.BufferGeometry();
+    topGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    topGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    topGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    topGeo.setIndex(idx);
+    topGeo.computeVertexNormals();
+    const top = new THREE.Mesh(topGeo, this.topMat);
+    top.castShadow = top.receiveShadow = true;
+    this.group.add(top);
+
+    // the four cut sides, each as a strip that follows the terrain's profile
+    const H = (i: number, j: number) => hs[j * (nx + 1) + i];
+    const range = (n: number, rev = false) => Array.from({ length: n + 1 }, (_, k) => (rev ? n - k : k));
+    const edges: { pts: [number, number][]; tops: number[]; n: [number, number] }[] = [
+      { pts: range(nx).map((i) => [X(i), DEPTH]), tops: range(nx).map((i) => H(i, nz)), n: [0, 1] },
+      { pts: range(nz, true).map((j) => [W / 2, Z(j)]), tops: range(nz, true).map((j) => H(nx, j)), n: [1, 0] },
+      { pts: range(nx, true).map((i) => [X(i), 0]), tops: range(nx, true).map((i) => H(i, 0)), n: [0, -1] },
+      { pts: range(nz).map((j) => [-W / 2, Z(j)]), tops: range(nz).map((j) => H(0, j)), n: [-1, 0] },
+    ];
+    const above = new Walls(), below = new Walls();
+    for (const ed of edges) {
+      above.strip(ed.pts, ed.tops, 0, ed.n, 0.008);
+      below.strip([ed.pts[0], ed.pts[ed.pts.length - 1]], [0, 0], -BASE, ed.n);
+    }
+    const sides = new THREE.Mesh(above.geometry(), this.sideMat);
+    sides.castShadow = sides.receiveShadow = true;
+    const baseMesh = new THREE.Mesh(below.geometry(), this.sideMat);
+    baseMesh.castShadow = baseMesh.receiveShadow = true;
+    // close the soil off underneath, so nothing shows through the gaps between the deck planks
+    const bottom = new THREE.Mesh(new THREE.PlaneGeometry(W, DEPTH).rotateX(Math.PI / 2).translate(0, -BASE, DEPTH / 2), this.sideMat);
+    bottom.receiveShadow = true;
+    this.group.add(sides);
+    this.base.add(baseMesh, bottom);
+  }
+
+  private clear(): void {
+    for (const g of [this.group, this.base]) {
+      for (const o of [...g.children]) {
+        (o as THREE.Mesh).geometry?.dispose();
+        g.remove(o);
+      }
+    }
+  }
+}

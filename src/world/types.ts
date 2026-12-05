@@ -1,0 +1,48 @@
+import type * as THREE from 'three';
+
+/**
+ * The contract between the 3D world and whatever hosts it (the AR view, or the standalone sandbox).
+ *
+ * Card space (the world's own coordinates):
+ *   origin at the centre of the drawn rectangle,
+ *   +X to the right along the rectangle, +Y up the rectangle, +Z out of the paper towards the viewer,
+ *   1 unit = the rectangle's height, so the rectangle spans x ∈ [-aspect/2, aspect/2], y ∈ [-0.5, 0.5].
+ *
+ * Real-world frame: +Y up (against gravity), +Z towards the viewer, +X to the viewer's right. In the AR view
+ * this is the camera's frame, assuming the camera is held level.
+ *
+ * The world brings its own lights. It must not depend on anything outside `src/world/` except `three`.
+ */
+export interface World {
+  /** Add this to the scene; the host positions it so card space lines up with the rectangle. */
+  readonly root: THREE.Group;
+  /** 0 = folded flat into the card (invisible), 1 = fully unfolded. */
+  readonly progress: number;
+  /** Time of day in hours, 0..24. */
+  readonly timeOfDay: number;
+  /**
+   * Width / height of the rectangle. The world lays itself out to fit; hosts should settle it while the
+   * world is still folded and then hold it, as relayouts hide or show things at the edges.
+   */
+  setAspect(aspect: number): void;
+  /** Unfold (true) or fold back into the card (false). The world animates this itself in `update`. */
+  setOpen(open: boolean): void;
+  /** Pin the fold progress for inspection (sandbox scrubber); null hands control back to `setOpen`. */
+  scrub(progress: number | null): void;
+  /**
+   * Rotation taking real-world directions into card space (the inverse of the card's orientation). The sun,
+   * and anything else that depends on which way is up, follows it. The world smooths it, so hosts can pass
+   * the raw per-frame pose.
+   */
+  setOrientation(q: THREE.Quaternion): void;
+  /**
+   * The paper's colour as it appears on screen (sRGB, 0..1). While folded the world is drawn in exactly this
+   * colour, so it seems to fold out of the paper rather than appear on top of it.
+   */
+  setPaperColor(rgb: [number, number, number]): void;
+  /** Hours, 0..24: sets the sun or moon position and the light. */
+  setTimeOfDay(hours: number): void;
+  /** Advance animations. `dt` in seconds (hosts clamp it). */
+  update(dt: number): void;
+  dispose(): void;
+}

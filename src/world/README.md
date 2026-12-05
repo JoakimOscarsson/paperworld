@@ -1,0 +1,74 @@
+# World
+
+The 3D scene that unfolds out of the tracked card. It is independent of the tracker:
+
+```bash
+npm run world      # opens http://localhost:5173/world.html — the sandbox, no camera needed
+```
+
+The sandbox shows a virtual paper card with orbit controls, an open/fold toggle (<kbd>Space</kbd>), a
+progress scrubber, an aspect slider, time of day (with a running day-night cycle), tilt and roll of the card,
+and an optional hand-held wobble. It runs exactly the same world code
+as the AR view, so what looks right there looks right on the card.
+
+## Rules
+
+- `src/world/` imports only `three` (and `three/addons/...`) and its own files. `npm run typecheck`
+  (also part of `npm run build`) fails otherwise (`scripts/check-world-imports.mjs`).
+- The world brings its own lights and needs `setupRenderer(renderer)` (shadows, colour space, tone mapping).
+- Never toggle `castShadow` (or add/remove lights) at runtime: it recompiles every shader, a stall of over a
+  second. Fade intensities instead.
+- Keep to the palette in `terrain.ts` (`PALETTE`) and the props' share of it in `scenery.ts`; textures add
+  grain, colours come from materials.
+
+## Contract (`types.ts`)
+
+**Card space**: origin at the centre of the drawn rectangle, +X right, +Y up the rectangle, +Z out of the
+paper towards the viewer. 1 unit = the rectangle's height; it spans x ∈ [−aspect/2, aspect/2], y ∈ [−0.5, 0.5].
+"Up" and "right" are as the rectangle was first acquired (corner 0 = top-left).
+
+| Member | |
+| --- | --- |
+| `root` | Group the host places at the card pose |
+| `setAspect(a)` | Rectangle width / height; the world lays itself out to fit |
+| `setOpen(bool)` | Unfold / fold back; the world animates itself |
+| `update(dt)` | Advance animations (seconds) |
+| `progress` | 0 = folded flat into the card, 1 = fully open |
+| `scrub(p \| null)` | Pin the fold progress (sandbox) |
+| `setOrientation(q)` | Rotation from the real world (y up, z towards the viewer) into card space; the AR host passes the inverse of the card's pose rotation every frame (camera assumed level). The world smooths it |
+| `setPaperColor(rgb)` | The paper's on-screen colour (sRGB 0..1). While folded the world is drawn in exactly this colour (`paper.ts`), so it seems to fold out of the paper |
+| `setTimeOfDay(h)` / `timeOfDay` | Hours 0..24: sun or moon position and the light |
+
+## Files
+
+| File | |
+| --- | --- |
+| `index.ts` | `createWorld()`: lights (shadows fall only on the world itself; an invisible plane lets the paper block light from behind), the drawbridge, prop placement and the open/close timing |
+| `bridge.ts` | `Drawbridge`: plank deck hinged on the rectangle's bottom edge, two chains (instanced links) running taut to winches on the paper; `apply(progress)` drives the fold and the hills rising |
+| `terrain.ts` | The landscape: analytic height field, path, colours, landmarks (`SITES`), and `Land`, which builds the slab's terrain mesh and hatched soil sides. `View` picks which window of the landscape the slab shows |
+| `sky.ts` | `Sky`: the sun's arc is fixed in the real world (rises left 6:00, high and in front at noon, sets right 18:00) and turned into card space with the orientation, so tilting the card moves the shadows. One shadow-casting light is the sun by day and the moon by night; hemisphere light and colours follow the time; `night` drives the window glow and fire |
+| `textures.ts` | Procedural tileable detail textures (wood, bark, shingle, stone, soil, grass), light grey so materials set the hue |
+| `scenery.ts` | Log cabin, storehouse on stilts, campfire (flickering point light), woodpile; `Scatter` for instanced pines, rocks and grass tufts |
+| `build.ts` | `Builder` merges a prop's primitives per material (one draw call per material), plus small helpers and a seeded PRNG |
+| `paper.ts` | `PaperTint`: patches every material to blend its final colour towards the paper's |
+| `anim.ts` | Easing helpers and `segment()` for choreographing sub-steps within the 0..1 progress |
+| `sandbox/main.ts` | The standalone page (`world.html`) |
+
+Choreography over progress 0 → 1: at 0 the bridge is a flat flap lying just inside the drawn line, drawn in
+the paper's colour, so nothing appears to spawn. Over 0–0.3 it gains its thickness, the winches (on the paper
+just above the rectangle) and chains grow out of the paper, and the paper tint fades out by 0.22. The bridge lowers 0–0.42 (accelerating, then caught by the chains with a
+small rebound), the hills rise out of the flat slab 0.38–0.62, the cabin and other props pop in from 0.56 and
+the trees grow from the cabin outwards. Opening takes 2.4 s, folding back 0.8 s.
+
+The slab fills the rectangle inside its drawn line (`INSET` top and bottom, `SIDE_INSET` at the sides). It is
+rebuilt when its width changes by a 0.02 step (about 6 ms); a wider card shows more of the landscape at the
+sides rather than stretching it. Hosts should settle the aspect while the world is still folded and then hold
+it (the AR layer does), since a relayout hides or shows things at the edges.
+
+**Landscape and views.** Everything is placed in landscape coordinates (origin at the cabin, +z towards the
+viewer). `HUT_VIEW` in `terrain.ts` is the close-up on the cabin; another `View` (centre + zoom) shows a
+different part of the same landscape. Props whose footprint does not fit on the slab are hidden.
+
+To add a prop: write a factory in `scenery.ts` returning `{ object, tick? }` with its base at y = 0 (front
+facing +z), add a landmark to `SITES` (and a flat in `FLATS` if it needs level ground), then add it to `placed`
+in `index.ts` with a footprint radius and `appearAt`. Cabin and campfire carry `userData.smokeFrom` for later.
