@@ -140,6 +140,19 @@ export class CharMap {
       .map(([k, v]) => `${k} ${(v ?? 0).toFixed(2)}`);
     sc.forEach((t, i) => g.fillText(t, 152 + (i % 2) * 84, mh + 32 + Math.floor(i / 2) * 12));
     g.fillText('click the map to send him there', 6, mh + 84);
+    // the ground's tilt: an arrow downhill from his position, and his balance
+    const ch = this.ch;
+    const deg = (ch.tilt * 180) / Math.PI;
+    g.fillStyle = '#e6e6e6';
+    g.fillText(`tilt ${deg.toFixed(0)}°  brace ${ch.brace.toFixed(2)}  off-balance ${(Math.hypot(b.imbalance.x, b.imbalance.z) * 1000).toFixed(1)}`, 6, mh + 66);
+    if (deg > 1 && !ch.indoors) {
+      g.strokeStyle = '#ffb000';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(X(b.pos.x), Z(b.pos.z));
+      g.lineTo(X(b.pos.x + ch.downhill.x * 0.004 * deg), Z(b.pos.z + ch.downhill.z * 0.004 * deg));
+      g.stroke();
+    }
   }
 
   private paintGrid(): void {

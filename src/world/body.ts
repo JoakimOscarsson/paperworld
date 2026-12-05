@@ -61,6 +61,8 @@ export interface PoseInput {
   feet: [THREE.Vector3 | null, THREE.Vector3 | null];
   /** A point to look at, or null to look ahead. */
   look: THREE.Vector3 | null;
+  /** 0..1 how much wider than normal to stand (on tilted ground). */
+  widen: number;
 }
 
 interface Foot {
@@ -128,7 +130,7 @@ export class Body {
   heading = 0;
   /** Ground velocity, for stepping and leaning. */
   readonly vel = new THREE.Vector3();
-  readonly pose: PoseInput = { crouch: 0, seat: null, sit: 0, rising: false, lean: 0, hands: [null, null], feet: [null, null], look: null };
+  readonly pose: PoseInput = { widen: 0, crouch: 0, seat: null, sit: 0, rising: false, lean: 0, hands: [null, null], feet: [null, null], look: null };
 
   // joints, slab space
   readonly pelvis = new THREE.Vector3();
@@ -142,6 +144,17 @@ export class Body {
   readonly ankle = [new THREE.Vector3(), new THREE.Vector3()];
   readonly toe = [new THREE.Vector3(), new THREE.Vector3()];
 
+  /**
+   * Balance. `gravityUp` is real-world up in slab space (set by the controller). `upright` is which way his
+   * body actually stands: it follows gravityUp through an under-damped spring, so when the ground tips he
+   * first tips with it (his feet are on it), then sways back to vertical, overshooting a little. While it is
+   * off, his weight is off his feet: `imbalance` (slab xz, card units) is how far and which way, and the
+   * feet step towards where the weight is going to catch it.
+   */
+  readonly gravityUp = new THREE.Vector3(0, 1, 0);
+  readonly upright = new THREE.Vector3(0, 1, 0);
+  readonly imbalance = new THREE.Vector3();
+  private uprightVel = new THREE.Vector3();
   /** What his limbs must stay out of (null: nothing). */
   solids: BodySolids | null = null;
   /** Limb points pushed out of something this frame (for debug views). */
@@ -239,7 +252,11 @@ export class Body {
   private stance(s: number, out: THREE.Vector3): THREE.Vector3 {
     const o = this.pose.feet[s];
     if (o) out.copy(o);
-    else out.copy(this.pos).addScaledVector(this.right, this.sign(s) * FOOT_W);
+    else {
+      out.copy(this.pos).addScaledVector(this.right, this.sign(s) * FOOT_W * (1 + 1.3 * this.pose.widen));
+      // step to where the weight is going, to catch it
+      out.addScaledVector(this.imbalance, 1.8);
+    }
     out.y = this.ground(out.x, out.z);
     return out;
   }
@@ -250,6 +267,21 @@ export class Body {
     const speed = Math.hypot(this.vel.x, this.vel.z);
     const run = THREE.MathUtils.smoothstep(speed, 0.07, 0.11);
     this.pos.y = this.ground(this.pos.x, this.pos.z);
+
+    // ── 0. balance: the body's axis follows gravity, lagging and swaying
+    {
+      const U = this.upright, V = this.uprightVel, G = this.gravityUp;
+      const off = Math.hypot(this.imbalance.x, this.imbalance.z);
+      // catch-up steps help: recovering is quicker while stepping
+      const k = 28 * (1 + 2 * THREE.MathUtils.smoothstep(off, 0.03 * H, 0.12 * H)), d = 2 * Math.sqrt(k) * 0.42;
+      _a.subVectors(G, U).multiplyScalar(k).addScaledVector(V, -d);
+      V.addScaledVector(_a, Math.min(dt, 0.05));
+      U.addScaledVector(V, Math.min(dt, 0.05)).normalize();
+      V.addScaledVector(U, -V.dot(U));
+      if (!this.placed) U.copy(G), V.set(0, 0, 0);
+      // weight off the feet: the body's lean away from vertical, at hip height
+      this.imbalance.set(U.x - G.x, 0, U.z - G.z).multiplyScalar(LEG);
+    }
 
     // ── 1. stepping
     const dur = THREE.MathUtils.clamp(0.62 - speed * 3, 0.24, 0.5);
@@ -291,11 +323,12 @@ export class Body {
         }
       }
       const pick = moving ? 1 - this.lastStep : err[0] > err[1] ? 0 : 1;
-      if (err[pick] > (moving ? 0.002 : 0.09 * H)) {
+      const wobbly = THREE.MathUtils.smoothstep(Math.hypot(this.imbalance.x, this.imbalance.z), 0.02 * H, 0.08 * H);
+      if (err[pick] > (moving ? 0.002 : (0.09 - 0.05 * wobbly) * H)) {
         const f = this.feet[pick];
         f.swing = true;
         f.t = 0;
-        f.dur = moving ? dur : 0.3;
+        f.dur = moving ? dur : 0.3 - 0.12 * wobbly;
         f.from.copy(f.pos);
         f.fromYaw = f.yaw;
       }
@@ -309,7 +342,8 @@ export class Body {
     const bobT = swing ? Math.sin(Math.PI * swing.t) : 0;
     this.bob += (bobT - this.bob) * follow(20, dt);
     const target = _b.copy(this.pos);
-    target.y += LEG + ANKLE + PELVIS_UP - 0.03 * H - this.crouch * 0.22 * H + (this.bob - 0.5) * 0.02 * H * Math.min(1, speed / 0.03);
+    // above the feet along the body's axis (vertical on tilted ground, swaying when off balance)
+    target.addScaledVector(this.upright, LEG + ANKLE + PELVIS_UP - 0.03 * H - this.crouch * 0.22 * H + (this.bob - 0.5) * 0.02 * H * Math.min(1, speed / 0.03));
     target.addScaledVector(fwd, -this.crouch * 0.05 * H);
     // sitting down: hips go back over the seat while the knees bend and the chest comes forward to keep the
     // weight over the feet, then settle; getting up: chest forward first (nose over toes), weight onto the
@@ -340,7 +374,7 @@ export class Body {
     }
     const leanTarget = 0.05 + speed * 1.6 + run * 0.12 + p.lean + this.crouch * 0.35 + sitLean;
     this.lean += (leanTarget - this.lean) * follow(this.sit > 0 ? 14 : 6, dt);
-    const spine = _c.copy(UP).addScaledVector(fwd, Math.tan(Math.min(1.2, this.lean))).normalize();
+    const spine = _c.copy(this.upright).addScaledVector(fwd, Math.tan(Math.min(1.2, this.lean))).normalize();
     // breathing
     const breathe = 1 + 0.01 * Math.sin(this.time * 1.7);
     this.neck.copy(this.pelvis).addScaledVector(spine, SPINE * breathe);
@@ -348,11 +382,12 @@ export class Body {
     let yaw = 0;
     if (p.look) yaw = THREE.MathUtils.clamp(wrap(Math.atan2(p.look.x - this.pelvis.x, p.look.z - this.pelvis.z) - this.heading), -1.3, 1.3);
     this.lookYaw += (yaw - this.lookYaw) * follow(5, dt);
-    const headUp = _d.copy(spine).lerp(UP, 0.5).normalize();
+    // the head keeps itself level with gravity more than the body does
+    const headUp = _d.copy(spine).lerp(this.gravityUp, 0.5).normalize();
     this.head.copy(this.neck).addScaledVector(headUp, NECK + HEAD_R);
     for (let s = 0; s < 2; s++) {
       const sg = this.sign(s);
-      this.hip[s].copy(this.pelvis).addScaledVector(right, sg * HIP_W).addScaledVector(UP, -PELVIS_UP);
+      this.hip[s].copy(this.pelvis).addScaledVector(right, sg * HIP_W).addScaledVector(this.upright, -PELVIS_UP);
       this.shoulder[s].copy(this.neck).addScaledVector(right, sg * SHOULDER_W).addScaledVector(spine, -0.035 * H);
     }
 
@@ -373,8 +408,17 @@ export class Body {
       // hands: swinging opposite to the leg on the same side, or reaching for a target
       const swingT = _b.copy(this.shoulder[s]);
       const off = THREE.MathUtils.clamp((f.pos.x - this.pos.x) * fwd.x + (f.pos.z - this.pos.z) * fwd.z, -0.25 * H, 0.25 * H);
-      swingT.y -= (UPPER_ARM + FOREARM) * (0.93 - 0.3 * run);
+      // arms hang along gravity
+      swingT.addScaledVector(this.gravityUp, -(UPPER_ARM + FOREARM) * (0.93 - 0.3 * run));
       swingT.addScaledVector(fwd, -off * 0.9 + run * 0.08 * H).addScaledVector(right, sg * 0.03 * H);
+      // off balance: arms fly out to the sides (more on the side the weight is going)
+      const wob = Math.hypot(this.imbalance.x, this.imbalance.z);
+      const out = THREE.MathUtils.smoothstep(wob, 0.02 * H, 0.1 * H);
+      if (out > 0) {
+        const toward = THREE.MathUtils.clamp((this.imbalance.x * right.x + this.imbalance.z * right.z) * sg / (wob + 1e-9), -1, 1);
+        _d.copy(this.shoulder[s]).addScaledVector(right, sg * (0.22 + 0.08 * toward) * H).addScaledVector(this.gravityUp, (0.02 + 0.08 * Math.max(0, -toward)) * H).addScaledVector(fwd, 0.04 * H);
+        swingT.lerp(_d, out);
+      }
       // sitting down and getting up: hands on the knees (pushing off them on the way up)
       if (this.sit > 0) swingT.lerp(_d.copy(this.knee[s]).addScaledVector(UP, 0.03 * H).addScaledVector(fwd, 0.01 * H), THREE.MathUtils.smoothstep(this.sit, 0, 0.35));
       const want = p.hands[s];

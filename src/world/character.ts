@@ -50,6 +50,8 @@ export interface CharacterEnv {
   rain: number;
   /** 0 .. 1 */
   wind: number;
+  /** Real-world up in slab space (unit): tilting the ground tilts it away from +y. */
+  up?: THREE.Vector3;
 }
 
 const WALK = 0.06;
@@ -228,9 +230,12 @@ export class Character {
     this.clipping = false;
     this.contacts.length = 0;
     const a = this.activity;
+    this.resetPose();
+    this.readTilt(env);
     if (this.exit) this.comeOut(this.exit, dt, env);
     else if (a) this.run(a, dt, env);
     else this.brake(dt);
+    if (!this.indoors) this.balance(dt);
     this.swingDoor();
     this.updateClip();
     this.shade();
@@ -289,6 +294,13 @@ export class Character {
     this.scores = s;
     const cur = this.activity;
     if (cur?.phase === 'leave' || this.exit) return;
+    // holding on on steep ground: no new plans (but let go of what needs both hands)
+    if (this.brace > 0.3 && cur?.phase === 'act' && cur.kind === 'chop') {
+      cur.phase = 'leave';
+      cur.t = 0;
+      return;
+    }
+    if (this.brace > 0.5 && !this.indoors) return;
     // going in: see it through
     if (cur?.kind === 'home' && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
     let best: ActivityKind = 'home';
@@ -409,7 +421,8 @@ export class Character {
     switch (a.phase) {
       case 'travel': {
         a.w = 0;
-        const arrived = this.steer(dt, a.run ? RUN : WALK);
+        // slower on tilted ground; on steep ground he stops and holds on until it eases
+        const arrived = this.brace > 0.6 ? (this.brake(dt), false) : this.steer(dt, (a.run ? RUN : WALK) * (1 - 0.65 * this.widen));
         if (env.rain > 0.15 && !a.run) pose.lean = 0.1; // hunched in the rain
         if (arrived) this.phase(a, 'turn');
         break;
@@ -579,6 +592,94 @@ export class Character {
       m.position.copy(pts[i][0]);
       m.material = MARK_MATS[pts[i][1]];
     });
+  }
+
+  // ── balance on tilted ground
+
+  /** Ground tilt (radians), and how much he widens his stance / holds on / kneels for it (0..1). */
+  tilt = 0;
+  widen = 0;
+  brace = 0;
+  kneel = 0;
+  /** Which way is downhill (slab xz, unit; zero when level). */
+  readonly downhill = new THREE.Vector3();
+  private braceHand: THREE.Vector3 | null = null;
+  private braceFrom = new THREE.Vector3();
+
+  private resetPose(): void {
+    const p = this.body.pose;
+    p.seat = null;
+    p.sit = 0;
+    p.rising = false;
+    p.crouch = 0;
+    p.lean = 0;
+    p.widen = 0;
+    p.hands[0] = p.hands[1] = p.feet[0] = p.feet[1] = null;
+    p.look = null;
+  }
+
+  private readTilt(env: CharacterEnv): void {
+    const up = env.up ?? UP;
+    this.body.gravityUp.copy(up).normalize();
+    this.tilt = Math.acos(THREE.MathUtils.clamp(this.body.gravityUp.y, -1, 1));
+    this.downhill.set(-up.x, 0, -up.z);
+    if (this.downhill.lengthSq() > 1e-8) this.downhill.normalize();
+    const deg = THREE.MathUtils.radToDeg(this.tilt);
+    this.widen = smooth(5, 16, deg);
+    this.brace = smooth(14, 22, deg);
+    this.kneel = smooth(21, 27, deg);
+  }
+
+  /**
+   * Reactions to tilted ground, over whatever he is doing: a wider stance and a lean (the body stays
+   * vertical, body.ts), then crouching low with a hand down on the uphill ground and the other out for
+   * balance, then down on one knee. Sudden tilts throw his weight off his feet: he is pushed downhill and
+   * takes catch-up steps (body.ts). Seated, he stays seated.
+   */
+  private balance(dt: number): void {
+    const b = this.body, pose = b.pose, a = this.activity;
+    pose.widen = this.widen;
+    const seated = a?.kind === 'fire' && (a.phase === 'act' || a.phase === 'leave') && a.w > 0.3;
+    const inDoor = this.exit !== null || (a?.kind === 'home' && a.phase !== 'travel' && a.phase !== 'turn');
+    // pushed by his own weight: a stumbling shuffle downhill, steps catching up (never onto blocked ground)
+    const off = Math.hypot(b.imbalance.x, b.imbalance.z);
+    if (!seated && !inDoor && off > 0.04 * HEIGHT) {
+      const push = (off - 0.04 * HEIGHT) * 5 * dt;
+      this.move(this.tmp.copy(b.imbalance).multiplyScalar(push / off));
+    }
+    if (seated || inDoor || this.brace <= 0) {
+      this.braceHand = null;
+      return;
+    }
+    const fwd = b.forward, right = b.right;
+    const k = this.brace;
+    pose.crouch = Math.max(pose.crouch, 0.9 * k + 0.6 * this.kneel);
+    pose.lean = Math.max(pose.lean, 0.35 * k);
+    // the uphill side: a hand down on the ground there (it is nearer), found by probing along gravity
+    const uphillSide = right.dot(this.downhill) < 0 ? 1 : 0;
+    const sg = uphillSide ? 1 : -1;
+    if (k > 0.2) {
+      if (!this.braceHand || this.braceHand.distanceTo(b.shoulder[uphillSide]) > 0.6 * HEIGHT) {
+        const from = this.braceFrom.copy(b.pos).addScaledVector(right, sg * 0.22 * HEIGHT).addScaledVector(fwd, 0.12 * HEIGHT);
+        from.addScaledVector(b.gravityUp, 0.45 * HEIGHT);
+        const down = this.tmp2.copy(b.gravityUp).negate();
+        this.braceHand = b.reach(from, down, 0.9 * HEIGHT)?.clone() ?? null;
+      }
+      if (this.braceHand) {
+        pose.hands[uphillSide] = this.braceHand;
+        this.contacts.push(this.braceHand);
+      }
+      // the other arm out downhill, for balance
+      const other = 1 - uphillSide;
+      pose.hands[other] = b.shoulder[other].clone().addScaledVector(right, -sg * 0.24 * HEIGHT).addScaledVector(b.gravityUp, 0.04 * HEIGHT);
+    } else this.braceHand = null;
+    // steeper: down on the uphill knee, its foot tucked back
+    if (this.kneel > 0.05) {
+      const knee = this.tmp2.copy(b.pos).addScaledVector(right, sg * 0.06 * HEIGHT).addScaledVector(fwd, 0.02 * HEIGHT);
+      pose.feet[uphillSide] = knee.addScaledVector(fwd, -0.24 * HEIGHT * this.kneel).clone();
+      pose.crouch = Math.max(pose.crouch, 1.2 + 0.5 * this.kneel);
+    }
+    void dt;
   }
 
   private baseColors: THREE.Color[] | null = null;

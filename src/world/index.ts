@@ -420,7 +420,7 @@ export function createWorld(): World {
       }
       // how hard it rains (on average over the world), for the villager
       const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
-      villager.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength }, p >= 0.97, bridge.rise);
+      villager.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
     },
