@@ -21,6 +21,7 @@ import { Character, type CharacterEnv, type CharacterSites } from './character';
 import { Dog, type KennelSite } from './dog';
 import type { Bushes } from './flora';
 import type { SeasonState } from './season';
+import type { Snow } from './snow';
 
 /** How far the door swings open (radians). */
 const DOOR_OPEN = 1.45;
@@ -53,6 +54,7 @@ export class Village {
   sites: CharacterSites | null = null;
   /** The berry bushes to forage, and the time of year (set by the world). */
   bushes: Bushes | null = null;
+  snow: Snow | null = null;
   season: SeasonState | null = null;
   kennel: KennelSite | null = null;
   width = 1;
@@ -65,6 +67,15 @@ export class Village {
     this.people = [new Character(this, 'Tor', LOOKS[0]), new Character(this, 'Ylva', LOOKS[1])];
     this.dog = new Dog(this);
     this.stick.state = 'block';
+    // prints in the snow: boots and paws
+    for (const p of this.people) p.body.onStep = (at, yaw) => this.snow?.stamp(at.x, at.z, yaw, 0.068 * HEIGHT, 0.032 * HEIGHT, 0.9);
+    this.dog.body.onStep = (at, yaw) => this.snow?.stamp(at.x, at.z, yaw, 0.0032, 0.0028, 0.75);
+  }
+
+  /** How much deep snow slows walking here (1: not at all). */
+  wade(x: number, z: number): number {
+    const d = this.snow ? this.snow.depthAt(x, z) : 0;
+    return 1 - 0.45 * THREE.MathUtils.smoothstep(d, 0.004, 0.025);
   }
 
   /** Everything to add to the bridge surface. */
@@ -154,7 +165,15 @@ export class Village {
       if (a instanceof Character) a.solids.moving = moving;
       else this.dog.solids.moving = moving;
     }
-    for (const p of this.people) p.update(dt, env, active, rise);
+    for (const p of this.people) {
+      p.update(dt, env, active, rise);
+      // someone down in the snow leaves the shape of a body
+      const T = p.tumble;
+      if (T && this.snow && active) {
+        const b = p.body, mid = this.tmp.addVectors(b.pelvis, b.neck).multiplyScalar(0.5);
+        this.snow.stamp(mid.x, mid.z, Math.atan2(b.neck.x - b.pelvis.x, b.neck.z - b.pelvis.z), 0.3 * HEIGHT, 0.13 * HEIGHT, 0.8);
+      }
+    }
     this.dog.update(dt, env, active);
     if (active) this.keepApart();
     this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);

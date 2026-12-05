@@ -52,6 +52,8 @@ const KEYS = {
   dryness: [0.45, 0.08, 0, 0.25, 0.5, 0.75, 0.85, 0.75] as K8,
   // flowers
   springBloom: [0.25, 1, 0.25, 0, 0, 0, 0, 0] as K8,
+  // how cold it is (0 mild .. 1 hard frost): above ~0.5 it snows instead of raining and snow stays
+  cold: [0.4, 0.08, 0, 0, 0.12, 0.45, 0.85, 0.95] as K8,
   summerBloom: [0, 0.1, 1, 0.85, 0.25, 0, 0, 0] as K8,
 };
 
@@ -78,6 +80,7 @@ export interface SeasonState {
   dryness: number;
   springBloom: number;
   summerBloom: number;
+  cold: number;
 }
 
 const ease = (t: number) => t * t * (3 - 2 * t);

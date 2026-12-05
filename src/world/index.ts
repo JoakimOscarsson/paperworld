@@ -17,6 +17,7 @@ import { Seasons } from './season';
 import { FallingLeaves, type LeafSource } from './leaves';
 import { Bushes, Flowers } from './flora';
 import { rng } from './build';
+import { Snow } from './snow';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -144,7 +145,7 @@ export function createWorld(): World {
   // they are (clouds.ts); rain falls from them along real gravity and drifts with the wind (rain.ts)
   const clouds = new CloudLayer();
   const rain = new Rain(clouds);
-  root.add(clouds.object, rain.object);
+  root.add(clouds.object, rain.object, rain.flakes);
   // the clouds' shadows are computed on the surfaces (cloudShadow.ts); the card's world matrix must be
   // current when that happens, so an empty object refreshes it right before each render
   const cloudShadows = new CloudShadows();
@@ -155,6 +156,7 @@ export function createWorld(): World {
   shadowSync.onBeforeRender = () => {
     cloudShadows.worldToCard.copy(root.matrixWorld).invert();
     wetness.up.value.copy(sky.up).transformDirection(root.matrixWorld);
+    snow.slabUp.value.set(0, 1, 0).transformDirection(bridge.surface.matrixWorld);
   };
   root.add(shadowSync);
   let cloudCover = 0.3;
@@ -199,6 +201,11 @@ export function createWorld(): World {
   const bushes = new Bushes();
   const leaves = new FallingLeaves();
   bridge.surface.add(flowers.object, bushes.object, leaves.object);
+  // snow lying on the ground and on things (snow.ts); footprints, paw prints and bodies press into it
+  const snow = new Snow();
+  bridge.surface.add(snow.object);
+  village.snow = snow;
+  root.userData.debug.snow = snow;
   village.bushes = bushes;
   village.season = seasons.state;
   root.userData.debug.bushes = bushes;
@@ -318,6 +325,7 @@ export function createWorld(): World {
     const along = new THREE.Vector3(Math.cos(logRot), 0, -Math.sin(logRot));
     const seats = [-1, 1].map((s) => onSlab(fire, { x: seatMid.x + along.x * 0.019 * s, y: seatMid.y, z: seatMid.z + along.z * 0.019 * s }));
     const kOut = onSlab(ken, { x: 0, z: 1 }).sub(onSlab(ken, { x: 0, z: 0 }));
+    fireAt = fire.inside ? onSlab(fire, { x: 0, z: 0 }) : null;
     village.layout(
       W,
       (x, z) => bridge.land.sample(x, z),
@@ -392,8 +400,24 @@ export function createWorld(): World {
     }
     leaves.sources = sources;
     leaves.clear();
+    // where snow lies: not on solid things; less under roofs' eaves and tree crowns
+    const inside = (o: Obstacle, x: number, z: number, grow: number) => {
+      if ('r' in o) return Math.hypot(x - o.x, z - o.z) < o.r + grow;
+      const c = Math.cos(o.rot), s = Math.sin(o.rot), dx = x - o.x, dz = z - o.z;
+      return Math.abs(dx * c - dz * s) < o.hx + grow && Math.abs(dx * s + dz * c) < o.hz + grow;
+    };
+    const trees = obstacles.filter((o) => 'r' in o && o.r > 0.006);
+    const buildings = obstacles.filter((o) => !('r' in o));
+    snow.layout(
+      W,
+      DEPTH,
+      (x, z) => bridge.land.sample(x, z),
+      (x, z) => buildings.some((o) => inside(o, x, z, -0.004)) || trees.some((o) => inside(o, x, z, -0.008)),
+      (x, z) => (buildings.some((o) => inside(o, x, z, 0.035)) ? 0.25 : trees.some((o) => inside(o, x, z, 0.02)) ? 0.5 : 1),
+    );
   }
 
+  let fireAt: THREE.Vector3 | null = null;
   let aspect = 0;
   let open = false;
   let progress = 0;
@@ -448,6 +472,7 @@ export function createWorld(): World {
   paper.apply(root);
   cloudShadows.apply(root);
   wetness.apply(root);
+  snow.apply(root);
   seasons.apply(root);
   root.userData.debug.seasons = seasons;
   root.userData.debug.wetness = wetness;
@@ -535,8 +560,20 @@ export function createWorld(): World {
       }
       // how hard it rains (on average over the world), for the villager
       const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
-      village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
-      wetness.update(dt, p >= 0.97 ? rainFelt : 0, (1 - sky.night) * (1 - clouds.overcast), wind.strength);
+      // snow does not send them running for cover the way rain does
+      const snowing = smooth(0.42, 0.55, seasons.state.cold + 0.12 * sky.night - 0.1 * (1 - sky.night) * (1 - clouds.overcast));
+      village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt * (1 - 0.75 * snowing) : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
+      // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
+      const sun = (1 - sky.night) * (1 - clouds.overcast);
+      const cold = seasons.state.cold + 0.12 * sky.night - 0.1 * sun;
+      const snowy = smooth(0.42, 0.55, cold);
+      rain.snow = snowy;
+      const melt = THREE.MathUtils.clamp((0.5 - cold) * 3, 0, 1);
+      const fallen = p >= 0.97 ? rainFelt : 0;
+      snow.update(dt, { fall: fallen * snowy, melt, sun, wind: env.wind, windStrength: wind.strength, fires: fireAt ? [fireAt] : [] });
+      // melting snow wets the ground
+      const wetFrom = fallen * (1 - snowy) + (melt > 0 && snow.mean > 0.001 ? 0.4 : 0) + (melt > 0 && snow.props.value > 0.05 ? 0.3 : 0);
+      wetness.update(dt, wetFrom, sun, wind.strength);
       // the year's plants: berries on the bushes, leaves and petals coming down
       const st = seasons.state;
       bushes.update(st);

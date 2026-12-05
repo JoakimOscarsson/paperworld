@@ -16,9 +16,14 @@ import type { Collider, WindAt } from './smoke';
 /** Terminal fall speed, card units / s; and how strongly the wind carries a drop. */
 const FALL = 1.7;
 const WIND_CARRY = 1.2;
+/** Snowflakes: drifting down slowly, carried along by the wind, swaying. */
+const FLAKE_FALL = 0.13;
+const FLAKE_CARRY = 1;
+/** Most flakes in the air at once (they are slow, so they pile up; each costs a wind sample). */
+const MAX_FLAKES = 1300;
 /** Streak length as seconds of travel. */
 const STREAK = 0.04;
-const MAX_DROPS = 1400;
+const MAX_DROPS = 3200;
 const MAX_SPLASH = 700;
 /** Drops per second from each fully rainy cloud (a full deck has ~8 visible over the world). */
 const RATE_PER_CLOUD = 300;
@@ -32,6 +37,10 @@ const GROUND = 0.07;
 
 export class Rain {
   readonly object: THREE.LineSegments;
+  /** The snowflakes (drawn as soft dots). */
+  readonly flakes: THREE.Points;
+  /** 0 rain .. 1 snow: how much of what falls is snow (cold weather). */
+  snow = 0;
   /** Card-space heights of the open slab's top and bottom (set by the world). */
   slabTop = -0.48;
   slabBottom = -0.55;
@@ -43,6 +52,15 @@ export class Rain {
   private geo = new THREE.BufferGeometry();
   private mat = new THREE.LineBasicMaterial({ color: '#c9d3dc', transparent: true, opacity: 0.5, depthWrite: false });
   private carry = 0;
+  private flake = new Uint8Array(MAX_DROPS);
+  private phase = new Float32Array(MAX_DROPS);
+  private fpos = new Float32Array(MAX_DROPS * 3);
+  /** a flake's wind-borne velocity, kept between its wind samples */
+  private svx = new Float32Array(MAX_DROPS * 3);
+  private fgeo = new THREE.BufferGeometry();
+  private time = 0;
+  private frame = 0;
+  private nFlakes = 0;
   private sn = 0;
   private spos = new Float32Array(MAX_SPLASH * 3);
   private svel = new Float32Array(MAX_SPLASH * 3);
@@ -66,6 +84,23 @@ export class Rain {
     this.object = new THREE.LineSegments(this.geo, this.mat);
     this.object.frustumCulled = false;
     this.object.renderOrder = 2;
+    // a soft round flake
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+    grad.addColorStop(0, 'rgba(255,255,255,1)');
+    grad.addColorStop(0.45, 'rgba(255,255,255,0.85)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 32, 32);
+    const fm = new THREE.PointsMaterial({ color: '#ffffff', size: 0.011, map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, alphaTest: 0.02 });
+    fm.userData.paperTint = true;
+    this.fgeo.setAttribute('position', new THREE.BufferAttribute(this.fpos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.fgeo.setDrawRange(0, 0);
+    this.flakes = new THREE.Points(this.fgeo, fm);
+    this.flakes.frustumCulled = false;
+    this.flakes.renderOrder = 2;
   }
 
   /** The open slab's box (card space): the lowest of its corners is where rain that missed stops. */
@@ -81,6 +116,7 @@ export class Rain {
     this.n = 0;
     this.sn = 0;
     this.geo.setDrawRange(0, 0);
+    this.fgeo.setDrawRange(0, 0);
   }
 
   /**
@@ -96,7 +132,10 @@ export class Rain {
 
     const c = this.clouds, amount = c.wet;
     // each visible cloud rains its own share: a lone dark cloud is a shower, a full dark deck a downpour
-    const rate = RATE_PER_CLOUD * Math.pow(Math.max(0, (c.wet - 0.05) / 0.95), 1.4) * c.visibleClouds;
+    this.time += dt;
+    this.frame++;
+    // snow falls slowly, so fewer flakes fill the air as thickly
+    const rate = RATE_PER_CLOUD * Math.pow(Math.max(0, (c.wet - 0.05) / 0.95), 1.4) * c.visibleClouds * (1 - 0.7 * this.snow);
     if (active && rate > 0.5) {
       this.carry += rate * dt;
       while (this.carry >= 1 && this.n < MAX_DROPS) {
@@ -105,17 +144,21 @@ export class Rain {
         // on the world (or just past its edge) are started: while it falls the wind carries a drop
         // downwind, so a cloud upwind of the world rains onto its edge first. A few tries.
         let ok = false;
+        const flake = Math.random() < this.snow;
+        if (flake && this.nFlakes >= MAX_FLAKES) continue;
         for (let t = 0; t < 4 && !ok; t++) {
           const p = c.pick();
           if (p === null) break;
           const rad = c.size[p] / 2;
           const a = Math.random() * 6.28, d = Math.sqrt(Math.random()) * rad * 0.6;
           this.P.set(c.pos[p * 3] + Math.cos(a) * d, c.pos[p * 3 + 1], c.pos[p * 3 + 2] + Math.sin(a) * d).addScaledVector(up, -rad * 0.3);
-          const land = this.landing(this.P, up, windAt, this.L);
+          const land = this.landing(this.P, up, windAt, this.L, flake ? FLAKE_FALL : FALL, flake ? FLAKE_CARRY : WIND_CARRY);
           if (Math.abs(land.x) > this.halfW + LAND_MARGIN || land.z < -LAND_MARGIN || land.z > this.depth + LAND_MARGIN) continue;
           ok = true;
         }
         if (!ok) continue;
+        this.flake[this.n] = flake ? 1 : 0;
+        this.phase[this.n] = Math.random() * 6.28;
         this.pos.set([this.P.x, this.P.y, this.P.z], this.n++ * 3);
       }
       if (this.carry > 1) this.carry = 1;
@@ -123,25 +166,45 @@ export class Rain {
 
     const floor = this.floorDepth(up) + 0.03;
     let i = 0;
+    this.nFlakes = 0;
     while (i < this.n) {
       const k = i * 3;
       const P = this.P.set(this.pos[k], this.pos[k + 1], this.pos[k + 2]);
-      // falling at terminal speed: the velocity just follows gravity and the wind here
-      const w = windAt(P, this.W);
-      this.vel[k] = -up.x * FALL + w.x * WIND_CARRY;
-      this.vel[k + 1] = -up.y * FALL + w.y * WIND_CARRY;
-      this.vel[k + 2] = -up.z * FALL + w.z * WIND_CARRY;
+      const fl = this.flake[i];
+      // falling at terminal speed: the velocity just follows gravity and the wind here (a slow flake's
+      // only every third frame: it hardly moves in between)
+      if (!fl || (i + this.frame) % 3 === 0) {
+        const w = windAt(P, this.W);
+        const fall = fl ? FLAKE_FALL : FALL, carry = fl ? FLAKE_CARRY : WIND_CARRY;
+        this.vel[k] = -up.x * fall + w.x * carry;
+        this.vel[k + 1] = -up.y * fall + w.y * carry;
+        this.vel[k + 2] = -up.z * fall + w.z * carry;
+        if (fl) this.svx.set([this.vel[k], this.vel[k + 1], this.vel[k + 2]], k);
+      } else {
+        this.vel[k] = this.svx[k];
+        this.vel[k + 1] = this.svx[k + 1];
+        this.vel[k + 2] = this.svx[k + 2];
+      }
+      if (fl) {
+        this.nFlakes++;
+        // a flake sways and swirls on its way down
+        const ph = this.phase[i], s1 = Math.sin(this.time * 2.1 + ph) * 0.035, s2 = Math.cos(this.time * 1.6 + ph * 1.7) * 0.035;
+        this.vel[k] += this.e1.x * s1 + this.e2.x * s2;
+        this.vel[k + 1] += this.e1.y * s1 + this.e2.y * s2;
+        this.vel[k + 2] += this.e1.z * s1 + this.e2.z * s2;
+      }
       P.x += this.vel[k] * dt;
       P.y += this.vel[k + 1] * dt;
       P.z += this.vel[k + 2] * dt;
       // lower than any part of the slab (or far out): it missed, gone, no rain on the desk
       const below = -(P.x - this.centre.x) * up.x - (P.y - this.centre.y) * up.y - (P.z - this.centre.z) * up.z;
       let dead = below > floor || P.distanceTo(this.centre) > FAR;
-      if (!dead && collide) {
+      // flakes high above everything can not hit anything yet
+      if (!dead && collide && (!fl || below > -0.3)) {
         this.V.set(this.vel[k], this.vel[k + 1], this.vel[k + 2]);
         if (collide(P, this.V, 0.002)) {
           dead = true;
-          this.splash(P, up);
+          if (!this.flake[i]) this.splash(P, up);
         }
       }
       if (dead) {
@@ -149,6 +212,9 @@ export class Rain {
         if (i !== last) {
           this.pos.copyWithin(k, last * 3, last * 3 + 3);
           this.vel.copyWithin(k, last * 3, last * 3 + 3);
+          this.flake[i] = this.flake[last];
+          this.phase[i] = this.phase[last];
+          this.svx.copyWithin(k, last * 3, last * 3 + 3);
         }
         continue;
       }
@@ -187,12 +253,12 @@ export class Rain {
    * Where a drop released at `p` will land: it falls (along gravity, at FALL) from its height above the
    * ground while the wind there carries it sideways.
    */
-  private landing(p: THREE.Vector3, up: THREE.Vector3, windAt: WindAt, out: THREE.Vector3): THREE.Vector3 {
+  private landing(p: THREE.Vector3, up: THREE.Vector3, windAt: WindAt, out: THREE.Vector3, fall = FALL, carry = WIND_CARRY): THREE.Vector3 {
     const above = (p.x - 0) * up.x + (p.y - (this.slabTop + GROUND)) * up.y + (p.z - 0) * up.z;
-    const t = Math.max(0, above) / FALL;
+    const t = Math.max(0, above) / fall;
     const w = windAt(p, this.W);
     const along = w.dot(up);
-    return out.copy(p).addScaledVector(w, WIND_CARRY * t).addScaledVector(up, -along * WIND_CARRY * t - above);
+    return out.copy(p).addScaledVector(w, carry * t).addScaledVector(up, -along * carry * t - above);
   }
 
   /** How far below the slab's middle (along real gravity) its lowest corner is. */
@@ -217,10 +283,16 @@ export class Rain {
   }
 
   private write(amount: number): void {
-    const L = this.lines;
-    let m = 0;
+    const L = this.lines, F = this.fpos;
+    let m = 0, f = 0;
     for (let i = 0; i < this.n; i++) {
       const k = i * 3;
+      if (this.flake[i]) {
+        F[f++] = this.pos[k];
+        F[f++] = this.pos[k + 1];
+        F[f++] = this.pos[k + 2];
+        continue;
+      }
       L[m++] = this.pos[k];
       L[m++] = this.pos[k + 1];
       L[m++] = this.pos[k + 2];
@@ -238,7 +310,9 @@ export class Rain {
       L[m++] = this.spos[k + 2] - this.svel[k + 2] * 0.02;
     }
     (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    this.geo.setDrawRange(0, (this.n + this.sn) * 2);
+    this.geo.setDrawRange(0, m / 3);
+    (this.fgeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.fgeo.setDrawRange(0, f / 3);
     this.mat.opacity = 0.32 + 0.25 * amount;
   }
 

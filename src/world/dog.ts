@@ -170,6 +170,8 @@ export class DogBody {
   get right(): THREE.Vector3 {
     return new THREE.Vector3(-Math.cos(this.heading), 0, Math.sin(this.heading));
   }
+  /** Called when a paw comes down (a paw print). */
+  onStep: ((at: THREE.Vector3, yaw: number) => void) | null = null;
 
   place(x: number, z: number, heading: number): void {
     this.pos.set(x, this.ground(x, z), z);
@@ -236,7 +238,10 @@ export class DogBody {
       f.t = Math.min(1, f.t + dt / Ts);
       const e = f.t * f.t * (3 - 2 * f.t);
       f.pos.lerpVectors(f.from, f.to, e).addScaledVector(U, Math.sin(Math.PI * f.t) * 0.07 * H);
-      if (f.t >= 1) f.swing = false;
+      if (f.t >= 1) {
+        f.swing = false;
+        this.onStep?.(f.pos, this.heading);
+      }
     }
 
     // ── shoulders and hips over the feet
@@ -1015,7 +1020,7 @@ export class Dog implements Agent {
     }
     const err = wrap(Math.atan2(this.carrot.x - b.pos.x, this.carrot.z - b.pos.z) - b.heading);
     b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * dt, TURN * dt));
-    const target = max * (1 - 0.55 * smooth(8, 26, this.tilt)) * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.3 + left / 0.04);
+    const target = max * this.village.wade(b.pos.x, b.pos.z) * (1 - 0.55 * smooth(8, 26, this.tilt)) * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.3 + left / 0.04);
     this.speed += THREE.MathUtils.clamp(target - this.speed, -ACCEL * 2 * dt, ACCEL * dt);
     this.move(b.forward.multiplyScalar(this.speed * dt));
     b.vel.copy(b.forward).multiplyScalar(this.speed);

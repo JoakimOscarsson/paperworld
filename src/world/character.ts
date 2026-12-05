@@ -22,9 +22,10 @@ import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
 import type { Axe } from './axe';
 import { DEPTH } from './terrain';
+import { mat } from './build';
 import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -90,7 +91,7 @@ interface Activity {
   /** Talking: with whom. */
   partner?: Character;
   /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
-  stage?: 'stick' | 'throw' | 'wait' | 'pick';
+  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off';
   /** time in the stage; throws so far; where to throw */
   st?: number;
   throws?: number;
@@ -157,6 +158,7 @@ export class Character implements Agent {
     const old = this._activity;
     if (old && old !== a) {
       this.lastDone[old.kind] = this.clock;
+      if (old.kind === 'ski') this.onSkis = false;
       for (const k of old.claims) this.village.release(k, this);
       // a stick in hand is put down where he stands
       if (old.kind === 'play') {
@@ -224,6 +226,8 @@ export class Character implements Agent {
     // one clip plane, always there (adding one later would recompile the shaders); far away unless needed
     for (const m of this.body.materials) m.clippingPlanes = [this.clip];
     this.object.visible = false;
+    // the skis and poles exist from the start (hidden), so every material is patched with the rest
+    this.poseGear();
   }
 
   /**
@@ -232,7 +236,11 @@ export class Character implements Agent {
    */
   layout(width: number, stand: (x: number, z: number) => number, solids: SolidShape[], sites: CharacterSites): void {
     this.width = width;
-    this.standAt = stand;
+    // feet sink most of the way into snow; skis ride on it
+    this.standAt = (x, z) => {
+      const d = this.village.snow?.depthAt(x, z) ?? 0;
+      return stand(x, z) + (this.onSkis ? d + 0.014 * HEIGHT : d * 0.2);
+    };
     this.solids.ground = stand;
     this.solids.shapes = solids;
     this.body.solids = this.solids;
@@ -327,6 +335,7 @@ export class Character implements Agent {
     this.drawDebug();
     this.poseAxe();
     this.poseStick();
+    this.poseGear();
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -464,11 +473,14 @@ export class Character implements Agent {
       // company: a word with the other villager, a scratch for the dog, a stick thrown for it
       talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * day * dry : 0,
       pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
+      // with snow on the ground, getting out means skiing rather than strolling
+      ski: cur === 'ski' ? 1.1 : (V.snow?.mean ?? 0) > 0.005 ? (0.3 + 0.75 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
       forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * day * dry : 0,
       play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * day * dry * (1 - 0.6 * n.rest) : 0,
     };
+    if ((V.snow?.mean ?? 0) > 0.005 && cur !== 'meadow') s.meadow *= 0.4;
     // something done a moment ago is less tempting (so the day is not the same loop over and over)
-    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage'] as ActivityKind[]) {
+    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage', 'ski'] as ActivityKind[]) {
       if (k === cur) continue;
       const last = this.lastDone[k];
       if (last !== undefined) s[k] -= 0.35 * Math.exp(-(this.clock - last) / 90);
@@ -641,6 +653,20 @@ export class Character implements Agent {
         this.forageI = i;
         break;
       }
+      case 'ski': {
+        // the skis lean by the door: put them on there
+        goal = doorStep.clone().addScaledVector(this.tmp2.set(S.doorOut.y, 0, -S.doorOut.x), 0.035);
+        const f = this.nav.nearestFree(goal.x, goal.z, 0.05);
+        if (!f) {
+          goal = null;
+          break;
+        }
+        goal.set(f[0], 0, f[1]);
+        face = null;
+        stage = 'on';
+        span = Infinity;
+        break;
+      }
       case 'fetch':
         claims.push('fetch');
         if (this.tool.state === 'loose') {
@@ -770,7 +796,7 @@ export class Character implements Agent {
         break;
       case 'act':
         a.w = Math.min(1, a.w + dt / (a.kind === 'fire' ? SIT_S : 0.8));
-        this.brake(dt);
+        if (a.kind !== 'ski' || a.stage !== 'tour') this.brake(dt);
         this.perform(a, dt);
         if (a.t > a.span) {
           a.phase = 'leave';
@@ -930,6 +956,7 @@ export class Character implements Agent {
     p.widen = 0;
     p.hands[0] = p.hands[1] = p.feet[0] = p.feet[1] = null;
     p.look = null;
+    p.glide = false;
   }
 
   private readTilt(env: CharacterEnv): void {
@@ -1089,6 +1116,9 @@ export class Character implements Agent {
         break;
       case 'forage':
         this.forage(a, pose, _dt);
+        break;
+      case 'ski':
+        this.ski(a, pose, _dt);
         break;
       case 'chop':
         this.chop(a, pose);
@@ -1436,6 +1466,144 @@ export class Character implements Agent {
     }
   }
   private windUp = 0;
+  /** Wearing skis (they show, and he glides on the snow). */
+  onSkis = false;
+  private tour: THREE.Vector3[] = [];
+  private stride = 0;
+  private gear: THREE.Group | null = null;
+
+  /**
+   * Skiing: skis on by the door, a loop out over the meadow in a kick-and-glide stride (legs sliding, never
+   * lifted, poles planted in turn), back to the door, skis off. Two tracks and pole holes are left behind.
+   */
+  private ski(a: Activity, pose: Body['pose'], dt: number): void {
+    const b = this.body, snow = this.village.snow;
+    a.st = (a.st ?? 0) + dt;
+    const end = () => {
+      this.onSkis = false;
+      this.phase(a, 'leave');
+    };
+    if (a.phase === 'leave') return;
+    if (a.stage === 'on' || a.stage === 'off') {
+      // bent down to the bindings
+      const k = Math.sin(Math.PI * Math.min(1, a.st / 1.4));
+      pose.crouch = 1.1 * k;
+      pose.lean = 0.7 * k;
+      if (a.st > 0.7) this.onSkis = a.stage === 'on';
+      if (a.st < 1.4) return;
+      if (a.stage === 'off') return end();
+      // a loop over the meadow: three spots, then back
+      this.tour = [];
+      for (let i = 0; i < 3; i++) {
+        const p = this.meadowSpot();
+        if (p) this.tour.push(p);
+      }
+      this.tour.push(b.pos.clone());
+      a.stage = 'tour';
+      a.throws = 0;
+      a.st = 0;
+      if (!this.nextLeg(a)) return end();
+    }
+    if (a.stage === 'tour') {
+      // gliding along: the stride follows the distance covered
+      const arrived = this.steer(dt, 0.085 * (1 - 0.6 * this.widen));
+      this.stride += (this.speed * dt) / (0.55 * HEIGHT) * Math.PI;
+      const s = Math.sin(this.stride), fwd = b.forward, right = b.right;
+      pose.glide = true;
+      pose.lean = 0.28;
+      pose.crouch = 0.25;
+      const moving = Math.min(1, this.speed / 0.04);
+      for (let i = 0; i < 2; i++) {
+        const sg = i ? 1 : -1;
+        const foot = this.sitFeet[i].copy(b.pos).addScaledVector(right, sg * 0.06 * HEIGHT).addScaledVector(fwd, sg * s * 0.13 * HEIGHT * moving);
+        pose.feet[i] = foot;
+        // the opposite arm reaches forward and plants its pole
+        const hand = this.handGoal[i].copy(b.shoulder[i]).addScaledVector(fwd, (0.06 - sg * s * 0.14 * moving) * HEIGHT).addScaledVector(right, sg * 0.04 * HEIGHT);
+        hand.y -= 0.24 * HEIGHT;
+        pose.hands[i] = hand;
+      }
+      // tracks: two grooves under the skis, and the pole holes
+      if (snow && this.speed > 0.005) {
+        for (let i = 0; i < 2; i++) {
+          const f = b.footPositions[i];
+          snow.stamp(f.x + fwd.x * 0.1 * HEIGHT, f.z + fwd.z * 0.1 * HEIGHT, b.heading, 0.3 * HEIGHT, 0.02 * HEIGHT, 0.75);
+        }
+        if (Math.abs(s) > 0.95) {
+          const i = s > 0 ? 0 : 1;
+          const tip = this.poleTip(i);
+          snow.stamp(tip.x, tip.z, 0, 0.0022, 0.0022, 0.9);
+        }
+      }
+      if (arrived && !this.nextLeg(a)) {
+        a.stage = 'off';
+        a.st = 0;
+      }
+    }
+  }
+
+  /** On to the next spot of the ski loop; false when there is none left. */
+  private nextLeg(a: Activity): boolean {
+    const b = this.body;
+    while ((a.throws ?? 0) < this.tour.length) {
+      const to = this.tour[a.throws ?? 0];
+      a.throws = (a.throws ?? 0) + 1;
+      const r = this.nav.findPath(b.pos.x, b.pos.z, to.x, to.z);
+      if (r) {
+        this.setRoute(r);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Where a ski pole's tip is: below and behind the hand. */
+  private poleTip(i: number, out = new THREE.Vector3()): THREE.Vector3 {
+    const b = this.body;
+    out.copy(b.hand[i]).addScaledVector(b.forward, -0.12 * HEIGHT);
+    out.y = this.standAt(out.x, out.z);
+    return out;
+  }
+
+  /** The skis under his feet and the poles in his hands, while he wears them. */
+  private poseGear(): void {
+    if (!this.gear) {
+      const wood = mat('#7a5a3c'), dark = mat('#3a3330');
+      this.gear = new THREE.Group();
+      for (let i = 0; i < 2; i++) {
+        const ski = new THREE.Mesh(new THREE.BoxGeometry(0.028 * HEIGHT, 0.008 * HEIGHT, 1.05 * HEIGHT), wood);
+        // the tip turned up
+        const tip = new THREE.Mesh(new THREE.BoxGeometry(0.028 * HEIGHT, 0.008 * HEIGHT, 0.09 * HEIGHT).translate(0, 0, 0.045 * HEIGHT), wood);
+        tip.position.set(0, 0, 0.52 * HEIGHT);
+        tip.rotation.x = -0.6;
+        ski.add(tip);
+        ski.castShadow = tip.castShadow = true;
+        this.gear.add(ski);
+      }
+      for (let i = 0; i < 2; i++) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.006 * HEIGHT, 0.006 * HEIGHT, 1, 5).translate(0, 0.5, 0), dark);
+        pole.castShadow = true;
+        this.gear.add(pole);
+      }
+      this.object.add(this.gear);
+    }
+    const g = this.gear, b = this.body;
+    g.visible = this.onSkis && !this.indoors && !this.tumble;
+    if (!g.visible) return;
+    const fwd = b.forward;
+    for (let i = 0; i < 2; i++) {
+      const ski = g.children[i], f = b.footPositions[i];
+      ski.position.copy(f).addScaledVector(fwd, 0.12 * HEIGHT);
+      ski.position.y = this.standAt(ski.position.x, ski.position.z) - 0.008 * HEIGHT;
+      ski.rotation.set(0, b.heading, 0);
+      // the poles: from the tip up through the hand
+      const pole = g.children[2 + i];
+      const tip = this.poleTip(i), hand = b.hand[i];
+      const len = tip.distanceTo(hand) + 0.05 * HEIGHT;
+      pole.position.copy(tip);
+      pole.scale.set(1, len, 1);
+      pole.quaternion.setFromUnitVectors(UP, this.tmp.subVectors(hand, tip).normalize());
+    }
+  }
   private forageI = -1;
 
   /** Picking berries: crouched at the bush, a hand reaching to one berry after another. */
@@ -1548,7 +1716,7 @@ export class Character implements Agent {
     const err = wrap(want - b.heading);
     b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * dt, TURN * dt));
     // slow for sharp turns and on the way in
-    const target = max * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.25 + left / 0.05) * dodge.slow;
+    const target = max * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.25 + left / 0.05) * dodge.slow * this.village.wade(b.pos.x, b.pos.z);
     this.speed += THREE.MathUtils.clamp(target - this.speed, -ACCEL * 2 * dt, ACCEL * dt);
     this.move(b.forward.multiplyScalar(this.speed * dt));
     b.vel.copy(b.forward).multiplyScalar(this.speed);

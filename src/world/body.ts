@@ -88,6 +88,8 @@ export interface PoseInput {
   hands: [THREE.Vector3 | null, THREE.Vector3 | null];
   /** Where the feet should stand (ground points), or null for a normal stance under the body. */
   feet: [THREE.Vector3 | null, THREE.Vector3 | null];
+  /** On skis: the feet slide along the ground to where they should be, never lifted or stepping. */
+  glide?: boolean;
   /** A point to look at, or null to look ahead. */
   look: THREE.Vector3 | null;
   /** 0..1 how much wider than normal to stand (on tilted ground). */
@@ -325,11 +327,19 @@ export class Body {
       this.imbalance.set(U.x - G.x, 0, U.z - G.z).multiplyScalar(LEG);
     }
 
-    // ── 1. stepping
+    // ── 1. stepping (or, on skis, sliding)
     const dur = THREE.MathUtils.clamp(0.62 - speed * 3, 0.24, 0.5);
     const want = _a;
-    let swinging = -1;
-    for (let s = 0; s < 2; s++) {
+    let swinging = this.pose.glide ? 2 : -1;
+    if (this.pose.glide) {
+      for (let s = 0; s < 2; s++) {
+        const f = this.feet[s];
+        f.swing = false;
+        this.stance(s, f.pos);
+        f.yaw = this.heading;
+      }
+    }
+    for (let s = 0; s < 2 && swinging < 2; s++) {
       const f = this.feet[s];
       if (!f.swing) continue;
       swinging = s;
@@ -347,6 +357,7 @@ export class Body {
         f.pos.copy(want);
         this.lastStep = s;
         swinging = -1;
+        this.onStep?.(f.pos, f.yaw);
       }
     }
     if (swinging < 0) {
@@ -647,6 +658,9 @@ export class Body {
   }
 
   /** The planted (or swinging) foot positions, for debug views. */
+  /** Called when a foot comes down (a footprint), with where and which way it points. */
+  onStep: ((at: THREE.Vector3, yaw: number) => void) | null = null;
+
   get footPositions(): THREE.Vector3[] {
     return this.feet.map((f) => f.pos);
   }
