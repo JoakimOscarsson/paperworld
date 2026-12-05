@@ -217,6 +217,15 @@ const manual = {
   step: (s: number) => {
     for (let i = 0; i < Math.round(s * 30); i++) world.update(1 / 30);
   },
+  /** Sets the tilt and roll sliders (degrees) and the card to match, at once. */
+  tilt: (t: number, r: number) => {
+    tilt.value = String(t);
+    roll.value = String(r);
+    wobble.checked = false;
+    card.rotation.set(-THREE.MathUtils.degToRad(t), 0, THREE.MathUtils.degToRad(r));
+    card.updateMatrixWorld();
+    world.setOrientation(orient.copy(card.quaternion).invert());
+  },
   shot: (from: [number, number, number], at: [number, number, number]) => {
     const surface = villager.object.parent!;
     camera.position.copy(surface.localToWorld(new THREE.Vector3(...from)));

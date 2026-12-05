@@ -19,6 +19,7 @@ import * as THREE from 'three';
 import { Body, BODY_RADIUS, HEIGHT } from './body';
 import { NavGrid, type Obstacle, type Route } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
+import { Tumble } from './tumble';
 import { mat, box, cyl } from './build';
 import { DEPTH } from './terrain';
 
@@ -96,6 +97,10 @@ const RISE_S = 1.5;
 /** Inside the doorway he fades into the dark (fully dark this far in), and is cut off a little deeper. */
 const DARK_DEPTH = 0.03;
 const CLIP_DEPTH = 0.034;
+/** Off balance by more than this (card units), he can not catch himself: he falls. */
+const FALL_OFF = 0.15 * HEIGHT;
+/** Ground steeper than this (degrees): his feet slip, he goes down. */
+const SLIP_DEG = 33;
 /** Clip plane that clips nothing. */
 const NO_CLIP = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e6);
 
@@ -212,6 +217,7 @@ export class Character {
       this.activity = null;
       this.route = null;
       this.exit = null;
+      this.tumble = null;
       this.door = 0;
       this.swingDoor();
       return;
@@ -222,30 +228,76 @@ export class Character {
     void rise;
 
     this.growNeeds(dt, env);
+    this.clipping = false;
+    this.contacts.length = 0;
+    this.resetPose();
+    this.readTilt(env);
+
+    // down: the tumble moves him until he is up again (tumble.ts)
+    if (this.tumble) {
+      const b = this.body;
+      const L = this.tumble.step(dt, b.gravityUp, b.shoulder);
+      b.limp(dt, L);
+      this.contacts.push(...this.tumble.contacts);
+      if (this.tumble.done) {
+        const T = this.tumble;
+        this.tumble = null;
+        const at = this.nav.nearestFree(T.standAt.x, T.standAt.z, 0.1) ?? [T.standAt.x, T.standAt.z];
+        b.resume(at[0], at[1], T.standHeading);
+        this.steadyUntil = this.clock + 1.2;
+        this.speed = 0;
+        this.think = 0.4;
+      }
+      this.object.visible = true;
+      this.finishFrame();
+      return;
+    }
+
     this.think -= dt;
     if (this.think <= 0) {
       this.think = 0.5;
       this.decide(env);
     }
-    this.clipping = false;
-    this.contacts.length = 0;
     const a = this.activity;
-    this.resetPose();
-    this.readTilt(env);
     if (this.exit) this.comeOut(this.exit, dt, env);
     else if (a) this.run(a, dt, env);
     else this.brake(dt);
     if (!this.indoors) this.balance(dt);
-    this.swingDoor();
-    this.updateClip();
-    this.shade();
-    this.drawDebug();
+    if (this.tumble) {
+      this.finishFrame();
+      return;
+    }
 
     if (!this.indoors) {
       this.body.update(dt);
       this.object.visible = true;
     } else this.object.visible = false;
+    this.finishFrame();
+  }
+
+  private finishFrame(): void {
+    this.swingDoor();
+    this.updateClip();
+    this.shade();
+    this.drawDebug();
     this.poseAxe();
+  }
+
+  /** Just got up: not thrown again by his own get-up motion until then. */
+  private steadyUntil = 0;
+  /** Down (falling, lying, sliding, holding on, getting up), or null when on his feet. */
+  tumble: Tumble | null = null;
+
+  /**
+   * Loses his footing: the tumble takes over from the standing pose. `push` (card units / s) is the way he
+   * goes over.
+   */
+  private fall(push: THREE.Vector3): void {
+    const b = this.body;
+    this.tumble = new Tumble(this.solids, this.width, b.pelvis, b.neck, b.forward, b.footPositions, b.vel, push);
+    this.activity = null;
+    this.route = null;
+    this.speed = 0;
   }
 
   // ── needs and choices
@@ -643,6 +695,12 @@ export class Character {
     const inDoor = this.exit !== null || (a?.kind === 'home' && a.phase !== 'travel' && a.phase !== 'turn');
     // pushed by his own weight: a stumbling shuffle downhill, steps catching up (never onto blocked ground)
     const off = Math.hypot(b.imbalance.x, b.imbalance.z);
+    // too far over to catch, or ground too steep to stand on: he goes down
+    const deg = THREE.MathUtils.radToDeg(this.tilt);
+    if (!inDoor && (!seated || deg > 42)) {
+      if (off > FALL_OFF && this.clock > this.steadyUntil) return this.fall(this.tmp.copy(b.imbalance).multiplyScalar(0.12 / off));
+      if (deg > SLIP_DEG) return this.fall(this.tmp.copy(this.downhill).multiplyScalar(0.06));
+    }
     if (!seated && !inDoor && off > 0.04 * HEIGHT) {
       const push = (off - 0.04 * HEIGHT) * 5 * dt;
       this.move(this.tmp.copy(b.imbalance).multiplyScalar(push / off));

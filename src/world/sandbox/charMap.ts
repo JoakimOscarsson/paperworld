@@ -119,7 +119,8 @@ export class CharMap {
     // ── what he is up to
     g.fillStyle = '#e6e6e6';
     g.font = '11px ui-monospace, monospace';
-    const what = a ? `${a.kind} · ${a.phase}` : this.ch.indoors ? 'indoors' : 'idle';
+    const T = this.ch.tumble;
+    const what = T ? `down · ${T.phase}${T.grip ? ' · holding on' : ''}` : a ? `${a.kind} · ${a.phase}` : this.ch.indoors ? 'indoors' : 'idle';
     g.fillText(`${this.ch.indoors ? '(inside) ' : ''}${what}`, 6, mh + 14);
     const bar = (y: number, label: string, v: number, c: string) => {
       g.fillStyle = '#9aa0a6';

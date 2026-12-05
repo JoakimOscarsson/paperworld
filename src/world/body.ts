@@ -43,6 +43,23 @@ const ARM_R = 0.032 * H;
 const KNEE_R = 0.045 * H;
 /** How far the body reaches out from its centre line (for keeping clear of things). */
 export const BODY_RADIUS = 0.1 * H;
+/** His proportions, for the tumble physics (tumble.ts). */
+export const DIMS = { LEG, SPINE, ARM: UPPER_ARM + FOREARM, SHOULDER_W, HIP_W, ANKLE, NECK, HEAD_R };
+
+/**
+ * A pose from outside (falling, lying, getting up: tumble.ts): the pelvis and the top of the spine, which
+ * way his chest faces, and where the ankles, hands and (optionally) knees should go. Limbs reach for them
+ * by IK and are kept out of solid things.
+ */
+export interface LimpPose {
+  pelvis: THREE.Vector3;
+  neck: THREE.Vector3;
+  front: THREE.Vector3;
+  feet: [THREE.Vector3, THREE.Vector3];
+  hands: [THREE.Vector3, THREE.Vector3];
+  /** Which way the knees bend (default: the way he faces). */
+  kneePole?: THREE.Vector3;
+}
 
 /** What the controller asks of the body this frame (all optional; null / 0 = default walking or standing). */
 export interface PoseInput {
@@ -177,6 +194,9 @@ export class Body {
 
   /** His materials (the host may set clipping planes on them). */
   readonly materials: THREE.Material[];
+  /** Posed from outside (falling, lying, getting up) rather than standing. */
+  limpMode = false;
+  private headQ = new THREE.Quaternion();
   private parts: {
     torso: Segment; hips: Segment; head: THREE.Mesh; nose: THREE.Mesh;
     upper: Segment[]; fore: Segment[]; thigh: Segment[]; shin: Segment[]; foot: Segment[]; handBall: THREE.Mesh[];
@@ -263,6 +283,7 @@ export class Body {
 
   update(dt: number): void {
     this.time += dt;
+    this.limpMode = false;
     const fwd = this.forward, right = this.right;
     const speed = Math.hypot(this.vel.x, this.vel.z);
     const run = THREE.MathUtils.smoothstep(speed, 0.07, 0.11);
@@ -505,8 +526,8 @@ export class Body {
     P.hips.set(this.hip[0], this.hip[1], fwd);
     P.hips.mesh.position.addScaledVector(UP, 0.02 * H);
     P.head.position.copy(this.head);
-    P.head.rotation.set(0, this.heading + this.lookYaw, 0);
-    P.head.rotation.x = 0;
+    if (this.limpMode) P.head.quaternion.copy(this.headQ);
+    else P.head.rotation.set(0, this.heading + this.lookYaw, 0);
     for (let s = 0; s < 2; s++) {
       P.upper[s].set(this.shoulder[s], this.elbow[s]);
       P.fore[s].set(this.elbow[s], this.hand[s]);
@@ -520,6 +541,87 @@ export class Body {
       heel.x -= Math.sin(fy) * FOOT_L * 0.2;
       heel.z -= Math.cos(fy) * FOOT_L * 0.2;
       P.foot[s].set(heel, this.toe[s]);
+    }
+  }
+
+  /**
+   * Poses him from outside (tumble.ts): pelvis and neck given, limbs by IK to their targets, then kept out
+   * of solid things (feet too). Call instead of `update`.
+   */
+  limp(dt: number, L: LimpPose): void {
+    this.limpMode = true;
+    this.time += dt;
+    const spine = _c.subVectors(L.neck, L.pelvis).normalize();
+    const front = _d.copy(L.front).addScaledVector(spine, -L.front.dot(spine));
+    if (front.lengthSq() < 1e-8) front.set(0, 0, 1).addScaledVector(spine, -spine.z);
+    front.normalize();
+    const right = new THREE.Vector3().crossVectors(front, spine).normalize();
+    this.pelvis.copy(L.pelvis);
+    this.neck.copy(L.neck);
+    // the head on the neck, lifting a little towards up (he holds it up when he can)
+    const headUp = new THREE.Vector3().copy(spine).lerp(this.gravityUp, 0.2).normalize();
+    this.head.copy(this.neck).addScaledVector(headUp, NECK + HEAD_R);
+    _m.makeBasis(new THREE.Vector3().crossVectors(headUp, front).normalize(), headUp, new THREE.Vector3().crossVectors(new THREE.Vector3().crossVectors(headUp, front).normalize(), headUp));
+    this.headQ.setFromRotationMatrix(_m);
+    this.heading = Math.atan2(front.x, front.z);
+    const fwd = front.clone(), sp = spine.clone();
+    const pole = new THREE.Vector3();
+    for (let s = 0; s < 2; s++) {
+      const sg = this.sign(s);
+      this.hip[s].copy(this.pelvis).addScaledVector(right, sg * HIP_W).addScaledVector(sp, -PELVIS_UP);
+      this.shoulder[s].copy(this.neck).addScaledVector(right, sg * SHOULDER_W).addScaledVector(sp, -0.035 * H);
+      pole.copy(L.kneePole ?? fwd).addScaledVector(right, sg * 0.15);
+      ik(this.hip[s], L.feet[s], THIGH, SHIN, pole, this.knee[s], this.ankle[s]);
+      pole.copy(fwd).multiplyScalar(-1).addScaledVector(right, sg * 0.6).addScaledVector(sp, -0.4);
+      ik(this.shoulder[s], L.hands[s], UPPER_ARM, FOREARM, pole, this.elbow[s], this.hand[s]);
+      this.armPole[s].copy(pole);
+      // feet point the way he faces, along the shin's end
+      this.toe[s].copy(this.ankle[s]).addScaledVector(fwd, FOOT_L * 0.8).addScaledVector(sp, -ANKLE * 0.6);
+      this.feet[s].yaw = this.heading;
+      this.feet[s].swing = true; // not planted: no heel/toe ground fitting
+    }
+    this.pushed.length = 0;
+    if (this.solids) {
+      this.collide(fwd, right);
+      // feet and toes out of the ground and things too
+      this.solids.focus(this.pelvis.x, this.pelvis.z);
+      for (let s = 0; s < 2; s++) {
+        const q = this.cq.copy(this.ankle[s]);
+        if (this.solids.push(q, ANKLE, this.cn) > 0) {
+          ik(this.hip[s], q, THIGH, SHIN, this.cw.subVectors(this.knee[s], this.hip[s]), this.knee[s], this.ankle[s]);
+          this.toe[s].copy(this.ankle[s]).addScaledVector(fwd, FOOT_L * 0.8).addScaledVector(sp, -ANKLE * 0.6);
+        }
+        this.solids.push(this.toe[s], ANKLE * 0.5, this.cn);
+      }
+    }
+    // what standing up again starts from: his axis as it is, no sway
+    this.upright.copy(sp);
+    this.uprightVel.set(0, 0, 0);
+    this.imbalance.set(0, 0, 0);
+    this.lean = 0;
+    this.placed = true;
+    this.draw(fwd, sp);
+  }
+
+  /**
+   * Back to standing from a limp pose: his feet are planted where they are, and the standing pose (pelvis,
+   * axis) springs up from the current one, so getting up finishes smoothly.
+   */
+  resume(x: number, z: number, heading: number): void {
+    this.limpMode = false;
+    // he has his balance (the pelvis and spine still spring up from where they are)
+    this.upright.copy(this.gravityUp);
+    this.uprightVel.set(0, 0, 0);
+    this.imbalance.set(0, 0, 0);
+    this.pos.set(x, this.ground(x, z), z);
+    this.heading = heading;
+    this.vel.set(0, 0, 0);
+    this.sit = 0;
+    for (let s = 0; s < 2; s++) {
+      const f = this.feet[s];
+      f.pos.set(this.ankle[s].x, this.ground(this.ankle[s].x, this.ankle[s].z), this.ankle[s].z);
+      f.yaw = heading;
+      f.swing = false;
     }
   }
 
