@@ -22,6 +22,10 @@ const SKY = {
   sunHigh: new THREE.Color('#fff2dc'),
   sunLow: new THREE.Color('#ffa260'),
   moon: new THREE.Color('#a9bbe6'),
+  /** sunlit grass and earth, as the light they throw back up */
+  bounce: new THREE.Color('#b7b079'),
+  /** light scattered around the scene by day */
+  fill: new THREE.Color('#e9e6de'),
 };
 
 /** Sun direction (towards the sun) in the real-world frame for a time of day in hours. */
@@ -35,6 +39,14 @@ export function sunDirection(hours: number, out = new THREE.Vector3()): THREE.Ve
 export class Sky {
   readonly light = new THREE.DirectionalLight('#ffffff', 2);
   readonly hemi = new THREE.HemisphereLight('#ffffff', '#000000', 1);
+  /**
+   * Cheap stand-ins for daylight's global illumination (no ray tracing): sunlit ground lights everything
+   * from below (eaves, the wall under an overhang, the underside of crowns), and light scattered around the
+   * scene lifts every surface a little. Both follow the sun, so they vanish at night. No shadows, and never
+   * added or removed at runtime (that would recompile every shader).
+   */
+  readonly bounce = new THREE.DirectionalLight('#ffffff', 0);
+  readonly fill = new THREE.AmbientLight('#ffffff', 0);
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
   night = 0;
   hours = 14;
@@ -64,7 +76,7 @@ export class Sky {
 
   /** Objects to add to the world root. */
   get objects(): THREE.Object3D[] {
-    return [this.light, this.light.target, this.hemi];
+    return [this.light, this.light.target, this.hemi, this.bounce, this.bounce.target, this.fill];
   }
 
   /** Real world → card space rotation, smoothed (what the light, gravity and wind follow). */
@@ -117,7 +129,14 @@ export class Sky {
     const h = this.hemi;
     h.color.copy(SKY.night).lerp(SKY.day, smooth(-0.15, 0.2, e)).lerp(SKY.dusk, dusk * 0.6);
     h.groundColor.copy(SKY.groundNight).lerp(SKY.groundDay, smooth(-0.15, 0.2, e));
-    h.intensity = 0.45 + 0.8 * smooth(-0.15, 0.25, e);
+    h.intensity = 0.45 + 0.95 * smooth(-0.15, 0.25, e);
+
+    // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
+    const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
+    this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.3);
+    this.bounce.intensity = 1.15 * sunOnGround;
+    this.fill.color.copy(SKY.fill).lerp(SKY.dusk, dusk * 0.5);
+    this.fill.intensity = 0.65 * smooth(-0.04, 0.3, e);
 
     // into card space
     this.dir.applyQuaternion(this.current);
@@ -126,5 +145,8 @@ export class Sky {
     h.position.copy(this.up);
     l.target.position.copy(this.centre);
     l.position.copy(this.centre).addScaledVector(this.dir, this.radius + 0.5);
+    // the bounce comes up from the ground: from below, along real-world up
+    this.bounce.target.position.copy(this.centre);
+    this.bounce.position.copy(this.centre).addScaledVector(this.up, -(this.radius + 0.5));
   }
 }
