@@ -23,6 +23,8 @@ const FOCUS = 0.16;
 
 export class BodySolids {
   shapes: SolidShape[] = [];
+  /** Shapes that move (the other villagers and the dog), refreshed every frame. */
+  moving: SolidShape[] = [];
   private near: SolidShape[] = [];
   private e = new THREE.Vector3();
 
@@ -30,10 +32,12 @@ export class BodySolids {
 
   /** Picks the shapes near (x, z) for the following queries. */
   focus(x: number, z: number): void {
-    this.near = this.shapes.filter((s) => {
+    const near = (s: SolidShape) => {
       const reach = s.kind === 'box' ? Math.hypot(s.hx, s.hz) : s.kind === 'cyl' ? s.r : Math.max(s.rx, s.rz);
       return Math.hypot(s.x - x, s.z - z) < FOCUS + reach;
-    });
+    };
+    this.near = this.shapes.filter(near);
+    for (const s of this.moving) if (near(s)) this.near.push(s);
   }
 
   /** Distance from p to the nearest solid surface (negative inside); `ground` false leaves the ground out. */

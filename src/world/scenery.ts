@@ -321,6 +321,30 @@ export function campfire(): Prop {
   };
 }
 
+/** The dog's kennel: plank walls, a shingle roof, an opening towards +z. */
+export function kennel(): Prop {
+  const b = new Builder();
+  const w = 0.042, d = 0.064, wallH = 0.034, rise = 0.016, t = 0.003, ow = 0.024, oh = 0.026;
+  b.add(box(w, t, d), M.plank2, xf([0, t / 2, 0]));
+  for (const s of [-1, 1]) b.add(box(t, wallH, d), M.plank, xf([s * (w / 2 - t / 2), wallH / 2, 0]));
+  b.add(box(w, wallH, t), M.plank, xf([0, wallH / 2, -d / 2 + t / 2]));
+  const side = (w - ow) / 2;
+  for (const s of [-1, 1]) b.add(box(side, wallH, t), M.plank, xf([s * (ow / 2 + side / 2), wallH / 2, d / 2 - t / 2]));
+  b.add(box(ow, wallH - oh, t), M.plank, xf([0, oh + (wallH - oh) / 2, d / 2 - t / 2]));
+  // dark inside
+  b.add(box(w - 2 * t - 0.001, wallH - 0.001, 0.001), M.core, xf([0, wallH / 2, -d / 2 + t + 0.0008]));
+  const tri = new THREE.Shape([new THREE.Vector2(-w / 2, 0), new THREE.Vector2(w / 2, 0), new THREE.Vector2(0, rise)]);
+  const gable = new THREE.ExtrudeGeometry(tri, { depth: t, bevelEnabled: false }).translate(0, 0, -t / 2);
+  for (const s of [-1, 1]) b.add(gable, M.plank2, xf([0, wallH, s * (d / 2 - t / 2)]));
+  const over = 0.006, a = Math.atan2(rise, w / 2), L = (w / 2 + over) / Math.cos(a);
+  for (const s of [-1, 1]) b.add(box(L, 0.0028, d + 0.012), M.roof, xf([(s * Math.cos(a) * L) / 2, wallH + rise + 0.0016 - (Math.sin(a) * L) / 2, 0], [0, 0, -s * a]));
+  const g = b.build();
+  g.userData.footprint = [{ x: 0, z: 0, hx: w / 2 + 0.002, hz: d / 2 + 0.002 }] satisfies Footprint[];
+  g.userData.blocks = [{ x: 0, z: 0, hx: w / 2, hz: d / 2, h: wallH + rise * 0.6 }] satisfies Block[];
+  g.userData.spots = { front: new THREE.Vector3(0, 0, d / 2 + 0.028), inside: new THREE.Vector3(0, 0, -0.006) };
+  return { object: g };
+}
+
 export function woodpile(): Prop {
   const b = new Builder();
   const r = 0.0085;

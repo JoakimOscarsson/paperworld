@@ -40,6 +40,7 @@ export const SITES = {
   fire: { x: 0.17, z: 0.2 },
   store: { x: 0.46, z: 0.12 },
   woodpile: { x: -0.2, z: 0.03 },
+  kennel: { x: 0.235, z: -0.01 },
   outcrop: { x: -0.4, z: -0.06 },
 };
 

@@ -16,14 +16,15 @@
  * Everything is in slab space (the bridge surface). `layout` must be called when the slab changes.
  */
 import * as THREE from 'three';
-import { Body, BODY_RADIUS, HEIGHT } from './body';
-import { NavGrid, type Obstacle, type Route } from './nav';
+import { Body, HEIGHT, type Look } from './body';
+import type { Route } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
-import { Axe } from './axe';
+import type { Axe } from './axe';
 import { DEPTH } from './terrain';
+import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -35,9 +36,11 @@ export interface CharacterSites {
   doorHinge: THREE.Object3D;
   doorKnob: THREE.Object3D;
   doorKnobIn: THREE.Object3D;
-  /** The top of the log by the fire, and the fire. */
-  seat: THREE.Vector3;
+  /** Places to sit on the log by the fire (its top), and the fire. */
+  seats: THREE.Vector3[];
   fire: THREE.Vector3;
+  /** The woodpile (sticks to throw for the dog). */
+  pile: THREE.Vector3;
   /** The top of the chopping block. */
   block: THREE.Vector3;
   /** Dry spots, and a point each faces (outwards); under a tree, the trunk (to put a hand on). */
@@ -77,6 +80,18 @@ interface Activity {
   /** blend 0..1 into the activity's pose */
   w: number;
   next?: ActivityKind;
+  /** One-person things it has claimed (village.ts), freed when it ends. */
+  claims: string[];
+  /** On the log: where he sits. */
+  seat?: THREE.Vector3;
+  /** Talking: with whom. */
+  partner?: Character;
+  /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
+  stage?: 'stick' | 'throw' | 'wait' | 'pick';
+  /** time in the stage; throws so far; where to throw */
+  st?: number;
+  throws?: number;
+  target?: THREE.Vector3;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -88,8 +103,7 @@ const MARK_MATS = ['#3cff6e', '#ff3c3c'].map((c) => {
   m.userData.paperTint = true;
   return m;
 });
-/** How far the door swings open (radians), and how long opening and closing take. */
-const DOOR_OPEN = 1.45;
+/** How long opening and closing the door take. */
 const DOOR_S = 0.9;
 /** Seconds to sit down and to get up. */
 const SIT_S = 1.4;
@@ -114,22 +128,61 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = (t: number) => t * t * (3 - 2 * t);
 const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
 
-export class Character {
-  /** The body (add to the bridge surface), and the axe (lives on the chopping block when not in use). */
+export class Character implements Agent {
+  /** The body (add to the bridge surface). */
   readonly object = new THREE.Group();
-  readonly tool = new Axe();
-  get axe(): THREE.Group {
-    return this.tool.object;
+  /** The axe, shared with the others (village.ts). */
+  get tool(): Axe {
+    return this.village.axe;
   }
-  readonly nav = new NavGrid();
+  get nav() {
+    return this.village.nav;
+  }
   readonly body: Body;
   /** What is solid for his body (limbs stay out, hands land on it). */
   readonly solids = new BodySolids();
   /** Needs, 0..1. */
-  readonly needs = { chores: 0.7, roam: 0.5, warmth: 0.25 };
+  readonly needs = { chores: 0.7, roam: 0.5, warmth: 0.25, rest: 0.1, social: 0.3 };
   /** The latest scores, for the debug view. */
   scores: Partial<Record<ActivityKind, number>> = {};
-  activity: Activity | null = null;
+  private _activity: Activity | null = null;
+  /** What he is doing; changing it frees what the old one claimed. */
+  get activity(): Activity | null {
+    return this._activity;
+  }
+  set activity(a: Activity | null) {
+    const old = this._activity;
+    if (old && old !== a) {
+      this.lastDone[old.kind] = this.clock;
+      for (const k of old.claims) this.village.release(k, this);
+      // a stick in hand is put down where he stands
+      if (old.kind === 'play') {
+        if (this.village.stick.holder === this) this.village.stick.drop(new THREE.Vector3(0, 0.02, 0));
+        this.village.stickThrown = false;
+      }
+    }
+    this._activity = a;
+  }
+  readonly radius = 0.009;
+  /** Where he is: his feet, or his pelvis while down. */
+  get pos(): THREE.Vector3 {
+    return this.tumble ? this.body.pelvis : this.body.pos;
+  }
+  get pushable(): boolean {
+    const a = this.activity;
+    if (this.indoors || this.tumble || this.exit) return false;
+    if (a && (a.kind === 'fire' || a.kind === 'home' || (a.kind === 'fetch' && this.fetchFrom === 'house')) && a.phase !== 'travel' && a.phase !== 'turn') return false;
+    return true;
+  }
+  nudge(d: THREE.Vector3): void {
+    this.move(d);
+  }
+  shape(): SolidShape | null {
+    if (this.indoors || !this.object.visible) return null;
+    const p = this.pos;
+    if (this.tumble) return { kind: 'ell', x: p.x, y: p.y, z: p.z, rx: 0.12 * HEIGHT, ry: 0.08 * HEIGHT, rz: 0.12 * HEIGHT, rot: 0 };
+    return { kind: 'cyl', x: p.x, z: p.z, r: 0.075 * HEIGHT, y0: p.y + 0.05 * HEIGHT, y1: p.y + 0.9 * HEIGHT };
+  }
   route: Route | null = null;
   /** Inside the cabin (not drawn). */
   indoors = true;
@@ -141,13 +194,19 @@ export class Character {
   private lengths: number[] = [];
   private think = 0;
   private lastFail: Partial<Record<ActivityKind, number>> = {};
+  private lastDone: Partial<Record<ActivityKind, number>> = {};
   private clock = 0;
   private dryFor = 0;
   private gotoTarget: THREE.Vector3 | null = null;
   private standAt: (x: number, z: number) => number = () => 0;
-  private exit: Exit | null = null;
-  /** 0 shut .. 1 open. */
-  private door = 0;
+  exit: Exit | null = null;
+  /** The cabin door, 0 shut .. 1 open (shared). */
+  private get door(): number {
+    return this.village.door;
+  }
+  private set door(v: number) {
+    this.village.door = v;
+  }
   /** Cuts him off at the doorway (world space), while he walks through it. */
   private clip = new THREE.Plane().copy(NO_CLIP);
   private clipping = false;
@@ -156,44 +215,32 @@ export class Character {
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
 
-  constructor() {
-    this.body = new Body((x, z) => this.standAt(x, z));
+  constructor(readonly village: Village, readonly name: string, look: Look) {
+    this.body = new Body((x, z) => this.standAt(x, z), look);
     this.object.add(this.body.object);
     // one clip plane, always there (adding one later would recompile the shaders); far away unless needed
     for (const m of this.body.materials) m.clippingPlanes = [this.clip];
     this.object.visible = false;
-    this.axe.visible = false;
   }
 
   /**
-   * Rebuilds the walkable grid for a new slab. `height` is the terrain, `stand` what his feet stand on (the
-   * terrain or a raised top: a step, the cabin floor), `path` how much a point is on the footpath.
+   * A new slab (the village has rebuilt the walkable grid). `stand` is what his feet stand on (the terrain
+   * or a raised top: a step, the cabin floor).
    */
-  layout(
-    width: number,
-    height: (x: number, z: number) => number,
-    stand: (x: number, z: number) => number,
-    path: (x: number, z: number) => number,
-    obstacles: Obstacle[],
-    solids: SolidShape[],
-    sites: CharacterSites,
-  ): void {
+  layout(width: number, stand: (x: number, z: number) => number, solids: SolidShape[], sites: CharacterSites): void {
     this.width = width;
     this.standAt = stand;
     this.solids.ground = stand;
     this.solids.shapes = solids;
     this.body.solids = this.solids;
     this.sites = sites;
-    this.nav.build(width, height, path, obstacles, BODY_RADIUS);
     this.ready = true;
     // start over from home
     this.indoors = true;
     this.activity = null;
     this.route = null;
     this.exit = null;
-    this.door = 0;
-    this.tool.state = 'block';
-    this.restAxe();
+    this.tumble = null;
   }
 
   /** Debug: walk to (x, z) and stand there a while. */
@@ -211,17 +258,13 @@ export class Character {
     this.clock += dt;
     if (!active) {
       this.object.visible = false;
-      this.axe.visible = false;
       this.indoors = true;
       this.activity = null;
       this.route = null;
       this.exit = null;
       this.tumble = null;
-      this.door = 0;
-      this.swingDoor();
       return;
     }
-    this.axe.visible = true;
     this.object.position.y = 0;
     this.object.scale.y = 1;
     void rise;
@@ -275,11 +318,12 @@ export class Character {
   }
 
   private finishFrame(dt: number): void {
-    this.swingDoor();
+    void dt;
     this.updateClip();
     this.shade();
     this.drawDebug();
-    this.poseAxe(dt);
+    this.poseAxe();
+    this.poseStick();
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -295,10 +339,12 @@ export class Character {
     const b = this.body;
     this.tumble = new Tumble(this.solids, this.width, b.pelvis, b.neck, b.forward, b.footPositions, b.vel, push);
     // whatever he holds flies out of his hands
-    if (this.tool.state === 'held') {
+    if (this.tool.state === 'held' && this.tool.holder === this) {
       this.poseAxe();
       this.tool.drop(this.tmp2.copy(b.vel).addScaledVector(push, 1.4).addScaledVector(b.gravityUp, 0.06));
     }
+    const st = this.village.stick;
+    if (st.state === 'held' && st.holder === this) st.drop(this.tmp2.copy(b.vel).addScaledVector(push, 1.2).addScaledVector(b.gravityUp, 0.05));
     this.activity = null;
     this.route = null;
     this.speed = 0;
@@ -311,13 +357,60 @@ export class Character {
     n.chores = Math.min(1, n.chores + 0.008 * dt);
     n.roam = Math.min(1, n.roam + 0.01 * dt);
     n.warmth = Math.min(1, n.warmth + (0.005 + 0.008 * env.wind + 0.012 * env.rain + 0.006 * env.night) * dt);
+    // tired from being out and about; rested at home. Wanting company grows while alone.
+    n.rest = THREE.MathUtils.clamp(n.rest + (this.indoors ? -0.012 : 0.0035) * dt, 0, 1);
+    n.social = Math.min(1, n.social + 0.006 * dt);
     const a = this.activity;
     if (a?.phase === 'act') {
       if (a.kind === 'fire') n.warmth = Math.max(0, n.warmth - 0.05 * dt);
       if (a.kind === 'chop') n.chores = Math.max(0, n.chores - 0.035 * dt);
       if (a.kind === 'meadow') n.roam = Math.max(0, n.roam - 0.03 * dt);
+      if (a.kind === 'talk' || (a.kind === 'fire' && this.company())) n.social = Math.max(0, n.social - 0.04 * dt);
+      if (a.kind === 'pet' || a.kind === 'play') (n.social = Math.max(0, n.social - 0.02 * dt)), (n.roam = Math.max(0, n.roam - 0.01 * dt));
     }
     if (this.indoors) n.warmth = Math.max(0, n.warmth - 0.03 * dt);
+  }
+
+  /** Someone else sitting on the log too. */
+  private company(): Character | null {
+    for (const o of this.village.others(this)) {
+      const a = o.activity;
+      if (a?.kind === 'fire' && a.phase === 'act' && a.w > 0.9) return o;
+    }
+    return null;
+  }
+
+  /** Free for a word: outside, on his feet, not busy with something he can not just stop. */
+  available(): boolean {
+    if (this.indoors || this.tumble || this.exit || this.brace > 0.3) return false;
+    const a = this.activity;
+    return !a || a.kind === 'meadow';
+  }
+
+  /** Someone wants a word: stop and turn to them; they come over. */
+  invite(from: Character): boolean {
+    if (!this.available()) return false;
+    this.route = null;
+    this.activity = { kind: 'talk', phase: 'act', t: 0, goal: this.body.pos.clone(), face: from.body.pos, run: false, span: Infinity, w: 0, claims: [], partner: from };
+    return true;
+  }
+
+  /** The other villager he could talk to now, if any. */
+  private talkable(): Character | null {
+    for (const o of this.village.others(this)) if (o.available() && o.needs.social > 0.25) return o;
+    return null;
+  }
+
+  /** A free place on the log (index), nearest first; -1 if all taken. */
+  private freeSeat(): number {
+    const S = this.sites!, b = this.body.pos;
+    let best = -1, bd = Infinity;
+    S.seats.forEach((p, i) => {
+      if (!this.village.free('seat:' + i, this)) return;
+      const d = Math.hypot(p.x - b.x, p.z - b.z);
+      if (d < bd) (bd = d), (best = i);
+    });
+    return best;
   }
 
   private score(env: CharacterEnv): Record<ActivityKind, number> {
@@ -325,21 +418,41 @@ export class Character {
     const day = 1 - smooth(0.35, 0.6, env.night);
     const dry = 1 - smooth(0.08, 0.3, env.rain);
     const evening = smooth(0.1, 0.3, env.night) * (1 - smooth(0.5, 0.7, env.night));
+    const V = this.village;
+    // tired: home; and if everyone else is out, he is all the readier to go in (they are not all out at once)
+    const othersOut = V.others(this).every((o) => !o.indoors);
+    const dog = V.dog;
+    const dogFree = dog.available() && V.free('dog', this);
+    const cur = this.activity?.kind;
     const s: Record<ActivityKind, number> = {
-      home: (env.night > 0.55 ? 2 : 0) + (env.rain > 0.6 ? 1.4 : 0) + 0.05,
+      // once in, he settles: stays until rested
+      home: (env.night > 0.55 ? 2 : 0) + (env.rain > 0.6 ? 1.4 : 0) + 0.05 + 1.5 * n.rest * n.rest + (othersOut ? 0.3 * n.rest : 0) + (this.indoors ? 0.9 * smooth(0.15, 0.45, n.rest) : 0),
       shelter: env.rain > 0.15 ? 1 + env.rain : 0,
-      fire: (0.1 + n.warmth + evening * 0.6) * dry,
-      chop: n.chores * day * dry,
+      fire: (0.1 + n.warmth + evening * 0.6 + (this.company() ? 0.3 * n.social : 0)) * dry * (cur === 'fire' || this.freeSeat() >= 0 ? 1 : 0),
+      chop: n.chores * day * dry * (V.free('chop', this) ? 1 : 0),
       meadow: n.roam * day * dry * (1 - 0.3 * env.wind),
-      goto: this.gotoTarget || this.activity?.kind === 'goto' ? 5 : 0,
+      goto: this.gotoTarget || cur === 'goto' ? 5 : 0,
       fetch: 0,
+      // company: a word with the other villager, a scratch for the dog, a stick thrown for it
+      talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * day * dry : 0,
+      pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
+      play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * day * dry * (1 - 0.6 * n.rest) : 0,
     };
+    // something done a moment ago is less tempting (so the day is not the same loop over and over)
+    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play'] as ActivityKind[]) {
+      if (k === cur) continue;
+      const last = this.lastDone[k];
+      if (last !== undefined) s[k] -= 0.35 * Math.exp(-(this.clock - last) / 90);
+    }
     // chopping needs the axe: if it is lying somewhere he goes for it once up (he wants his tool back);
     // if it is lost, he takes the spare from the cabin when he next wants to chop
     const axe = this.tool.state;
-    if (axe === 'loose') s.fetch = Math.max(0.6, s.chop) * day * dry;
-    else if (axe === 'house') s.fetch = s.chop;
-    if (axe !== 'block' && axe !== 'held') s.chop = 0;
+    if (V.free('fetch', this)) {
+      if (axe === 'loose') s.fetch = Math.max(0.6, s.chop) * day * dry;
+      else if (axe === 'house') s.fetch = s.chop;
+    }
+    if (axe !== 'block' && !(axe === 'held' && this.tool.holder === this)) s.chop = 0;
+    if (n.social < 0.05 && cur !== 'talk') s.talk = 0;
     // spent needs end their activity; something that just failed to route is left alone for a while
     if (n.warmth < 0.04) s.fire = 0;
     if (n.chores < 0.04) s.chop = 0;
@@ -366,6 +479,8 @@ export class Character {
     if (this.brace > 0.5 && !this.indoors) return;
     // going in: see it through
     if ((cur?.kind === 'home' || cur?.kind === 'fetch') && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
+    // playing with the dog: see the game through (it ends itself)
+    if (cur?.kind === 'play' && cur.phase === 'act' && !(env.rain > 0.3 || env.night > 0.5)) return;
     let best: ActivityKind = 'home';
     for (const k of Object.keys(s) as ActivityKind[]) if (s[k] > s[best]) best = k;
     // a new debug destination while walking to the last one
@@ -393,9 +508,13 @@ export class Character {
       if (kind !== 'home') this.exit = { phase: 'open', t: 0, next: kind };
       return;
     }
+    const V = this.village;
     const doorStep = this.tmp.set(S.door.x + S.doorOut.x * 0.035, 0, S.door.z + S.doorOut.y * 0.035);
     let goal: THREE.Vector3 | null = null, face: THREE.Vector3 | null = null;
     let span = 20 + Math.random() * 10;
+    const claims: string[] = [];
+    let seat: THREE.Vector3 | undefined, partner: Character | undefined;
+    let stage: Activity['stage'];
     switch (kind) {
       case 'home':
         goal = doorStep.clone();
@@ -404,12 +523,17 @@ export class Character {
         break;
       case 'fire': {
         // in front of the log, back to it, facing the fire; then sit down onto it
-        const toFire = this.tmp2.subVectors(S.fire, S.seat).setY(0).normalize();
-        goal = S.seat.clone().addScaledVector(toFire, 0.03);
-        face = S.fire.clone();
+        const i = this.freeSeat();
+        if (i < 0) break;
+        seat = S.seats[i];
+        claims.push('seat:' + i);
+        const toFire = this.tmp2.subVectors(S.fire, seat).setY(0).normalize();
+        goal = seat.clone().addScaledVector(toFire, 0.03);
+        face = S.fire.clone().addScaledVector(this.tmp2.subVectors(seat, S.seats[0]).setY(0), 1);
         break;
       }
       case 'chop': {
+        claims.push('chop');
         const side = this.tmp2.set(-1, 0, 0.25).normalize();
         goal = S.block.clone().addScaledVector(side, 0.034);
         face = S.block.clone();
@@ -421,15 +545,58 @@ export class Character {
         span = 5 + Math.random() * 5;
         break;
       case 'shelter': {
-        let bd = Infinity;
-        for (const sh of S.shelters) {
+        let bd = Infinity, bi = -1;
+        S.shelters.forEach((sh, i) => {
+          if (!V.free('shelter:' + i, this)) return;
           const d = Math.hypot(sh.at.x - b.pos.x, sh.at.z - b.pos.z);
-          if (d < bd) (bd = d), (goal = sh.at.clone()), (face = sh.face.clone()), (this.trunk = sh.trunk ?? null);
+          if (d < bd) (bd = d), (bi = i), (goal = sh.at.clone()), (face = sh.face.clone()), (this.trunk = sh.trunk ?? null);
+        });
+        if (bi >= 0) claims.push('shelter:' + bi);
+        span = Infinity;
+        break;
+      }
+      case 'talk': {
+        // over to the other one, who stops and waits; stand a little apart, facing them
+        const o = this.talkable();
+        if (!o || !o.invite(this)) break;
+        partner = o;
+        const away = this.tmp2.subVectors(b.pos, o.body.pos).setY(0);
+        if (away.lengthSq() < 1e-8) away.set(1, 0, 0);
+        goal = o.body.pos.clone().addScaledVector(away.normalize(), 0.042);
+        face = o.body.pos;
+        span = 10 + Math.random() * 8;
+        break;
+      }
+      case 'pet': {
+        // to the dog's side; it waits, wagging
+        if (!V.claim('dog', this)) break;
+        claims.push('dog');
+        const d = V.dog;
+        goal = d.pos.clone().addScaledVector(d.right, (Math.random() < 0.5 ? 1 : -1) * 0.034);
+        face = d.pos;
+        span = 6 + Math.random() * 5;
+        break;
+      }
+      case 'play': {
+        // a stick from the woodpile first
+        if (!V.claim('dog', this) || !V.claim('stick', this)) {
+          V.release('dog', this);
+          break;
         }
+        claims.push('dog', 'stick');
+        // the one lying about from last time, or a new one from the pile
+        const from = V.stick.state === 'loose' ? V.stick.middle : S.pile;
+        const at = this.nav.nearestFree(from.x, from.z, 0.12);
+        if (!at) break;
+        goal = new THREE.Vector3(at[0], 0, at[1]);
+        if (V.stick.state === 'loose') goal.addScaledVector(this.tmp2.subVectors(goal, from).setY(0).normalize(), 0.02);
+        face = from.clone();
+        stage = 'stick';
         span = Infinity;
         break;
       }
       case 'fetch':
+        claims.push('fetch');
         if (this.tool.state === 'loose') {
           // where it lies
           goal = this.tool.middle;
@@ -451,7 +618,12 @@ export class Character {
         break;
     }
     void env;
+    const release = () => {
+      for (const k of claims) V.release(k, this);
+      if (partner?.activity?.partner === this) partner.activity = null;
+    };
     if (!goal) {
+      release();
       this.lastFail[kind] = this.clock;
       return;
     }
@@ -460,12 +632,14 @@ export class Character {
       // an axe he can not get to is as good as lost: he will take the spare
       if (kind === 'fetch' && this.fetchFrom === 'ground') this.tool.lose();
       else this.lastFail[kind] = this.clock;
+      release();
       return;
     }
     const end = route.path.length - 2;
     goal.set(route.path[end], 0, route.path[end + 1]);
     this.setRoute(route);
-    this.activity = { kind, phase: 'travel', t: 0, goal, face, run: kind === 'shelter', span, w: 0 };
+    for (const k of claims) V.claim(k, this);
+    this.activity = { kind, phase: 'travel', t: 0, goal, face, run: kind === 'shelter', span, w: 0, claims, seat, partner, stage, st: 0, throws: 0 };
   }
 
   private meadowSpot(): THREE.Vector3 | null {
@@ -510,7 +684,8 @@ export class Character {
         this.brake(dt);
         const done = !a.face || this.turnTo(a.face, dt);
         const door = a.kind === 'home' || (a.kind === 'fetch' && this.fetchFrom === 'house');
-        if (done || a.t > 2) this.phase(a, door ? 'open' : 'act');
+        // the door is one person's at a time: wait for whoever is going through it
+        if ((done || a.t > 2) && (!door || this.village.claim('door', this))) this.phase(a, door ? 'open' : 'act');
         break;
       }
       case 'open': {
@@ -541,8 +716,9 @@ export class Character {
         // the door shuts behind him
         this.door = Math.max(0, 1 - a.t / DOOR_S);
         if (this.door <= 0) {
+          this.village.release('door', this);
           // in for the spare axe: he has it when he comes out
-          if (a.kind === 'fetch' && this.tool.state === 'house') this.tool.state = 'held';
+          if (a.kind === 'fetch' && this.tool.state === 'house') (this.tool.state = 'held'), (this.tool.holder = this);
           this.phase(a, 'act');
         }
         break;
@@ -626,6 +802,11 @@ export class Character {
     const step = this.tmp.set(S.door.x + S.doorOut.x * 0.04, 0, S.door.z + S.doorOut.y * 0.04);
     switch (e.phase) {
       case 'open':
+        // someone else is going through: wait inside
+        if (!this.village.claim('door', this)) {
+          e.t = 0;
+          break;
+        }
         this.door = Math.min(1, e.t / DOOR_S);
         if (this.door > 0.45 && this.indoors) {
           // he is there behind it, pulling it open
@@ -654,6 +835,7 @@ export class Character {
         pose.look = S.door;
         if (this.door <= 0) {
           this.exit = null;
+          this.village.release('door', this);
           this.think = 0.4;
           this.start(e.next, env);
         }
@@ -783,10 +965,6 @@ export class Character {
     mats.forEach((m, i) => m.color.copy(this.baseColors![i]).multiplyScalar(1 - 0.93 * dark));
   }
 
-  private swingDoor(): void {
-    if (this.sites) this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);
-  }
-
   /** While he walks through the doorway, everything of him inside the wall is cut away. */
   private updateClip(): void {
     const S = this.sites, parent = this.object.parent;
@@ -818,15 +996,16 @@ export class Character {
       case 'fire': {
         // sit down onto the log behind him (and get up again), feet staying put; once seated, now and then
         // hold the hands out to the fire
-        pose.seat = S.seat;
+        const seat = a.seat ?? S.seats[0];
+        pose.seat = seat;
         pose.sit = w;
         pose.rising = a.phase === 'leave';
-        for (let s = 0; s < 2; s++) pose.feet[s] = this.sitFeet[s].copy(S.seat).addScaledVector(fwd, 0.26 * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.075 * HEIGHT);
+        for (let s = 0; s < 2; s++) pose.feet[s] = this.sitFeet[s].copy(seat).addScaledVector(fwd, 0.26 * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.075 * HEIGHT);
         // a hand back onto the log while lowering onto it, and pushing off it to get up
         const steady = a.phase === 'act' ? w > 0.08 && w < 0.92 : w > 0.45;
         if (steady) {
           if (!this.touchAt) {
-            const from = this.tmp2.copy(S.seat).addScaledVector(right, 0.12 * HEIGHT).addScaledVector(fwd, -0.02 * HEIGHT);
+            const from = this.tmp2.copy(seat).addScaledVector(right, 0.12 * HEIGHT).addScaledVector(fwd, -0.02 * HEIGHT);
             from.y += 0.3 * HEIGHT;
             this.touchAt = b.reach(from, DOWN, 0.6 * HEIGHT)?.clone() ?? null;
           }
@@ -839,14 +1018,29 @@ export class Character {
         this.warm += (warm - this.warm) * Math.min(1, _dt * 3);
         if (this.warm > 0.05) {
           for (let s = 0; s < 2; s++) {
-            const h = this.handGoal[s].copy(S.seat).addScaledVector(fwd, (0.2 + 0.14 * this.warm) * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.06 * HEIGHT);
+            const h = this.handGoal[s].copy(seat).addScaledVector(fwd, (0.2 + 0.14 * this.warm) * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.06 * HEIGHT);
             h.y += (0.3 + 0.1 * this.warm) * HEIGHT;
             pose.hands[s] = h;
           }
         }
         pose.look = S.fire;
+        // someone beside him: now and then a word, turned to them
+        const mate = w >= 1 ? this.company() : null;
+        if (mate && Math.sin(this.clock * 0.25 + (this.name < mate.name ? 0 : 2)) > 0.3) {
+          pose.look = mate.body.head;
+          if (this.talking() && this.warm < 0.05) this.gesture(pose, 0.5);
+        }
         break;
       }
+      case 'talk':
+        this.talk(a, pose, _dt);
+        break;
+      case 'pet':
+        this.pet(a, pose);
+        break;
+      case 'play':
+        this.play(a, pose, _dt);
+        break;
       case 'chop':
         this.chop(a, pose);
         break;
@@ -867,7 +1061,7 @@ export class Character {
         if (this.tool.state === 'loose') {
           pose.hands[1] = at;
           this.contacts.push(at);
-          if (a.t > 1.1) this.tool.state = 'held';
+          if (a.t > 1.1) (this.tool.state = 'held'), (this.tool.holder = this);
         } else if (a.t > 1.5) {
           this.activity = null;
           this.think = 0;
@@ -944,8 +1138,8 @@ export class Character {
   private chop(a: Activity, pose: Body['pose']): void {
     const w = a.w;
     // he takes the axe out of the block, and leaves it there when done
-    if (w > 0.5 && this.tool.state === 'block') this.tool.state = 'held';
-    if (a.phase === 'leave' && w < 0.5 && this.tool.state === 'held') this.tool.state = 'block';
+    if (w > 0.5 && this.tool.state === 'block') (this.tool.state = 'held'), (this.tool.holder = this);
+    if (a.phase === 'leave' && w < 0.5 && this.tool.state === 'held' && this.tool.holder === this) (this.tool.state = 'block'), (this.tool.holder = null);
     const S = this.sites!;
     const b = this.body;
     const fwd = b.forward;
@@ -992,36 +1186,229 @@ export class Character {
     for (let s = 0; s < 2; s++) pose.feet[s] = b.pos.clone().addScaledVector(b.right, (s ? 1 : -1) * 0.1 * HEIGHT).addScaledVector(fwd, (s ? -0.03 : 0.04) * HEIGHT);
   }
 
-  private restAxe(): void {
-    this.poseAxe();
+  /** The axe while he has it: in both hands chopping, or carried in the right hand. */
+  private poseAxe(): void {
+    const T = this.tool, b = this.body;
+    if (T.state !== 'held' || T.holder !== this) return;
+    const a = this.activity;
+    const chopping = a?.kind === 'chop' && (a.phase === 'act' || a.phase === 'leave') && a.w > 0.5;
+    if (chopping) {
+      // along the stroke's handle direction, from the lower hand
+      const dir = this.tmp.copy(this.axeDir);
+      T.place(this.tmp2.copy(b.hand[0]).addScaledVector(dir, -0.03 * HEIGHT), dir, b.right);
+    } else {
+      // carried in the right hand, hanging along the forearm, head down
+      const dir = this.tmp.subVectors(b.hand[1], b.elbow[1]).normalize();
+      T.place(this.tmp2.copy(b.hand[1]).addScaledVector(dir, -0.06 * HEIGHT), dir, b.forward);
+    }
+    T.object.visible = !this.indoors && this.object.visible;
   }
 
-  /** Puts the axe where it is: in the block, in his hands (chopping or carried), or loose (its own physics). */
-  private poseAxe(dt = 0): void {
-    const S = this.sites;
-    if (!S) return;
-    const T = this.tool, b = this.body;
-    const a = this.activity;
-    if (T.state === 'held') {
-      const chopping = a?.kind === 'chop' && (a.phase === 'act' || a.phase === 'leave') && a.w > 0.5;
-      if (chopping) {
-        // along the stroke's handle direction, from the lower hand
-        const dir = this.tmp.copy(this.axeDir);
-        T.place(this.tmp2.copy(b.hand[0]).addScaledVector(dir, -0.03 * HEIGHT), dir, b.right);
-      } else {
-        // carried in the right hand, hanging along the forearm, head down
-        const dir = this.tmp.subVectors(b.hand[1], b.elbow[1]).normalize();
-        T.place(this.tmp2.copy(b.hand[1]).addScaledVector(dir, -0.06 * HEIGHT), dir, b.forward);
+  /** A stick in his right hand, held by its end. */
+  private poseStick(): void {
+    const st = this.village.stick, b = this.body;
+    if (st.state !== 'held' || st.holder !== this) return;
+    const dir = this.tmp.subVectors(b.hand[1], b.elbow[1]).normalize();
+    st.place(this.tmp2.copy(b.hand[1]).addScaledVector(dir, -0.04 * HEIGHT), dir, b.forward);
+    st.object.visible = !this.indoors && this.object.visible;
+  }
+
+  // ── company
+
+  /** His turn to speak (they take turns; the other one listens). */
+  private talking(): boolean {
+    const mate = this.activity?.partner ?? this.company();
+    const first = !mate || this.name < mate.name;
+    return Math.sin(this.clock * 0.8 + (first ? 0 : Math.PI)) > 0;
+  }
+
+  /** Talking with his hands: in front of the chest, moving with the words. */
+  private gesture(pose: Body['pose'], k: number): void {
+    const b = this.body, fwd = b.forward, right = b.right, t = this.clock;
+    for (let s = 0; s < 2; s++) {
+      if (s === 0 && Math.sin(t * 0.7) < 0) continue; // often only one hand
+      const h = this.handGoal[s].copy(b.neck).addScaledVector(fwd, (0.13 + 0.04 * Math.sin(t * 4.3 + s)) * HEIGHT * k);
+      h.addScaledVector(right, (s ? 1 : -1) * (0.08 + 0.03 * Math.sin(t * 2.9 + 2 * s)) * HEIGHT);
+      h.y -= (0.16 - 0.05 * Math.sin(t * 3.7 + s)) * HEIGHT;
+      pose.hands[s] = h;
+    }
+  }
+
+  private talk(a: Activity, pose: Body['pose'], dt: number): void {
+    const o = a.partner;
+    const theirs = o?.activity;
+    const together = !!o && theirs?.kind === 'talk' && theirs.partner === this && theirs.phase !== 'leave' && !o.tumble;
+    if (!together && a.phase === 'act') this.phase(a, 'leave');
+    if (!o) return;
+    this.turnTo(o.body.pos, dt);
+    const near = Math.hypot(o.body.pos.x - this.body.pos.x, o.body.pos.z - this.body.pos.z) < 0.07;
+    const look = this.tmp2.copy(o.body.head);
+    if (near && a.phase === 'act' && theirs?.phase === 'act') {
+      if (this.talking()) this.gesture(pose, a.w);
+      // the listener nods now and then
+      else look.y += Math.max(0, Math.sin(this.clock * 5)) * 0.012 * HEIGHT * smooth(0.6, 1, Math.sin(this.clock * 0.9));
+    }
+    pose.look = look.clone();
+  }
+
+  /** Scratching the dog: crouched beside it, a hand stroking its back. */
+  private pet(a: Activity, pose: Body['pose']): void {
+    const d = this.village.dog, b = this.body, w = a.w;
+    if (a.phase === 'act' && (a.t > 1.5 && Math.hypot(d.pos.x - b.pos.x, d.pos.z - b.pos.z) > 0.06)) return this.phase(a, 'leave');
+    this.turnTo(d.pos, 0.016);
+    pose.crouch = 1.25 * w;
+    pose.lean = 0.55 * w;
+    pose.look = d.head;
+    if (w > 0.3) {
+      const side = b.right.dot(this.tmp.subVectors(d.pos, b.pos)) > 0 ? 1 : 0;
+      const at = d.backPoint(0.5 + 0.35 * Math.sin(this.clock * 2.4), this.handGoal[side]);
+      pose.hands[side] = at;
+      this.contacts.push(at);
+    }
+  }
+
+  /**
+   * Playing fetch: a stick from the woodpile, out into the open, wait for the dog to sit, throw; it runs
+   * after it and brings it back to his feet; he picks it up and throws again, a few times.
+   */
+  private play(a: Activity, pose: Body['pose'], dt: number): void {
+    const V = this.village, st = V.stick, d = V.dog, b = this.body, S = this.sites!;
+    const fwd = b.forward, w = a.w;
+    a.st = (a.st ?? 0) + dt;
+    const end = (): void => {
+      if (a.phase === 'act') this.phase(a, 'leave');
+    };
+    if (a.phase === 'leave') return;
+    switch (a.stage) {
+      case 'stick': {
+        // bend down to the pile and take one (or pick up the one lying here)
+        pose.crouch = 1.2 * w;
+        pose.lean = 0.8 * w;
+        const lying = st.state === 'loose';
+        if (lying) this.touchAt = st.middle;
+        else if (!this.touchAt) {
+          const from = this.tmp2.copy(b.pos).addScaledVector(fwd, 0.2 * HEIGHT);
+          from.y += 0.5 * HEIGHT;
+          this.touchAt = b.reach(from, this.tmp.subVectors(S.pile, from).normalize(), 0.8 * HEIGHT)?.clone() ?? null;
+        }
+        if (this.touchAt) pose.hands[1] = this.touchAt;
+        pose.look = lying ? st.middle : S.pile;
+        if (a.t > 1.1 && a.phase === 'act') {
+          this.touchAt = null;
+          st.state = 'held';
+          st.holder = this;
+          // out into the open to throw it
+          const spot = this.meadowSpot();
+          const route = spot && this.nav.findPath(b.pos.x, b.pos.z, spot.x, spot.z);
+          if (!route) return end();
+          this.setRoute(route);
+          a.goal.set(route.path[route.path.length - 2], 0, route.path[route.path.length - 1]);
+          a.face = null;
+          a.stage = 'throw';
+          a.target = undefined;
+          this.phase(a, 'travel');
+          a.st = 0;
+        }
+        break;
       }
-      T.object.visible = !this.indoors;
-    } else if (T.state === 'block') {
-      // stuck in the block: the head in it, the handle sticking up and out
-      const up = this.tmp.set(-0.35, 1, 0.25).normalize();
-      const at = this.tmp2.copy(S.block).addScaledVector(up, 0.36 * HEIGHT);
-      at.y += 0.002;
-      T.place(at, up.negate(), new THREE.Vector3(0, 0, 1));
-      T.object.visible = true;
-    } else T.update(dt, this.body.gravityUp, this.solids, this.width);
+      case 'throw': {
+        if (st.holder !== this) return end();
+        if (!a.target) {
+          a.target = this.throwSpot() ?? undefined;
+          if (!a.target) return end();
+          a.st = 0;
+        }
+        const ready = d.readyFor(this);
+        if (!ready) {
+          // wait for the dog to come and sit; hold the stick up for it to see
+          this.turnTo(a.target, dt);
+          pose.look = d.head;
+          pose.hands[1] = this.handGoal[1].copy(b.shoulder[1]).addScaledVector(fwd, 0.12 * HEIGHT).addScaledVector(UP, 0.05 * HEIGHT);
+          if (a.st > 14) end();
+          this.windUp = 0;
+          break;
+        }
+        // wind up, and throw
+        if (!this.turnTo(a.target, dt) && this.windUp === 0) break;
+        this.windUp += dt;
+        const u = this.windUp;
+        const back = smooth(0, 0.4, u) * (1 - smooth(0.45, 0.6, u));
+        const over = smooth(0.42, 0.6, u);
+        const h = this.handGoal[1].copy(b.shoulder[1]);
+        h.addScaledVector(fwd, (-0.16 * back + 0.28 * over) * HEIGHT).addScaledVector(UP, (0.22 * back + 0.12 * over) * HEIGHT);
+        pose.hands[1] = h;
+        pose.lean = -0.1 * back + 0.25 * over;
+        pose.look = a.target;
+        if (u > 0.56) {
+          st.drop(this.lob(b.hand[1], a.target));
+          V.stickThrown = true;
+          a.throws = (a.throws ?? 0) + 1;
+          a.stage = 'wait';
+          a.st = 0;
+          this.windUp = 0;
+        }
+        break;
+      }
+      case 'wait': {
+        // watch it fly and the dog run; it comes back to his feet
+        pose.look = st.state === 'held' ? d.head : st.middle;
+        this.turnTo(st.state === 'held' ? d.pos : st.middle, dt);
+        if (st.state === 'block' || st.state === 'house' || d.gaveUp || a.st > 30) return end();
+        if (st.state === 'loose' && st.still && st.middle.distanceTo(b.pos) < 0.07) {
+          a.stage = 'pick';
+          a.st = 0;
+          this.touchAt = null;
+        }
+        break;
+      }
+      case 'pick': {
+        const at = st.middle;
+        if (st.state !== 'loose' || at.distanceTo(b.pos) > 0.09) {
+          a.stage = 'wait';
+          break;
+        }
+        this.turnTo(at, dt);
+        pose.crouch = 1.4 * Math.min(1, a.st * 2);
+        pose.lean = 0.9 * Math.min(1, a.st * 2);
+        pose.hands[1] = at;
+        pose.look = at;
+        this.contacts.push(at);
+        if (a.st > 1.1) {
+          st.state = 'held';
+          st.holder = this;
+          // enough? then put it down and go on with the day
+          if ((a.throws ?? 0) >= 3 + Math.floor(this.needs.roam * 3)) return end();
+          a.stage = 'throw';
+          a.target = undefined;
+          a.st = 0;
+        }
+        break;
+      }
+    }
+  }
+  private windUp = 0;
+
+  /** Somewhere open, 0.1 to 0.17 off, the dog can get to. */
+  private throwSpot(): THREE.Vector3 | null {
+    const b = this.body.pos;
+    for (let k = 0; k < 30; k++) {
+      const ang = Math.random() * Math.PI * 2, r = 0.1 + Math.random() * 0.07;
+      const x = b.x + Math.sin(ang) * r, z = b.z + Math.cos(ang) * r;
+      if (Math.abs(x) > this.width / 2 - 0.05 || z < 0.08 || z > DEPTH - 0.05) continue;
+      if (!this.nav.free(x, z) || !this.nav.free(x + 0.02, z) || !this.nav.free(x - 0.02, z) || !this.nav.free(x, z + 0.02) || !this.nav.free(x, z - 0.02)) continue;
+      return new THREE.Vector3(x, this.standAt(x, z), z);
+    }
+    return null;
+  }
+
+  /** The velocity that lobs something from `from` to land at `to` (real gravity, as loose things fall). */
+  private lob(from: THREE.Vector3, to: THREE.Vector3): THREE.Vector3 {
+    const up = this.body.gravityUp;
+    const h = this.tmp.subVectors(to, from);
+    const rise = h.dot(up);
+    h.addScaledVector(up, -rise);
+    const d = h.length(), T = 0.45 + d * 1.6;
+    return h.divideScalar(T).addScaledVector(up, (rise + 0.5 * 0.44 * T * T) / T).clone();
   }
 
   // ── walking
@@ -1075,15 +1462,42 @@ export class Character {
       ahead *= 0.6;
       this.pointAt(this.along + ahead, this.carrot);
     }
-    const want = Math.atan2(this.carrot.x - b.pos.x, this.carrot.z - b.pos.z);
+    let want = Math.atan2(this.carrot.x - b.pos.x, this.carrot.z - b.pos.z);
+    // round whoever is in the way
+    const dodge = this.dodge(want);
+    want += dodge.turn;
     const err = wrap(want - b.heading);
     b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * dt, TURN * dt));
     // slow for sharp turns and on the way in
-    const target = max * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.25 + left / 0.05);
+    const target = max * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.25 + left / 0.05) * dodge.slow;
     this.speed += THREE.MathUtils.clamp(target - this.speed, -ACCEL * 2 * dt, ACCEL * dt);
     this.move(b.forward.multiplyScalar(this.speed * dt));
     b.vel.copy(b.forward).multiplyScalar(this.speed);
     return false;
+  }
+
+  /**
+   * Others ahead, near his line: turn aside (away from the side they are on), and slow if one is right in
+   * front. Who gives way on a head-on meeting is settled by name, so they do not both step the same way.
+   */
+  private dodge(want: number): { turn: number; slow: number } {
+    const b = this.body;
+    const fx = Math.sin(want), fz = Math.cos(want);
+    let turn = 0, slow = 1;
+    for (const o of this.village.agents) {
+      if (o === this || o.indoors) continue;
+      const rx = o.pos.x - b.pos.x, rz = o.pos.z - b.pos.z;
+      const ahead = rx * fx + rz * fz;
+      if (ahead <= 0 || ahead > 0.07) continue;
+      // positive: on his right
+      const lat = -rx * Math.cos(want) + rz * Math.sin(want);
+      const need = this.radius + o.radius + 0.008;
+      if (Math.abs(lat) >= need) continue;
+      const side = Math.abs(lat) > 0.001 ? Math.sign(lat) : this.name < o.name ? 1 : -1;
+      turn += side * Math.atan2(need - Math.abs(lat), ahead) * 0.9;
+      if (ahead < need + 0.006) slow = Math.min(slow, 0.35);
+    }
+    return { turn: THREE.MathUtils.clamp(turn, -0.9, 0.9), slow };
   }
 
   /** Moves by `d` (xz), never from walkable ground onto blocked: slides along the edge instead. */

@@ -1,0 +1,203 @@
+/**
+ * The people of the slab and their dog, and what they share: the walkable grid, the cabin door, the axe,
+ * a stick to throw, the seats on the log. Each of them decides for themselves (character.ts, dog.ts); the
+ * village only keeps them from doing the same one-person thing at once and from walking through each
+ * other:
+ *
+ *  - claims: a one-person task (chopping, the door, a seat, a dry spot, fetching the axe, the dog's
+ *    attention) is claimed by whoever starts it and freed when they stop; others see it taken and pick
+ *    something else
+ *  - keeping apart: bodies that come too close are pushed apart (never onto blocked ground); walkers dodge
+ *    around each other (character.ts); everyone is a solid shape for the others' limbs (bodySolids.ts), so
+ *    a falling villager can catch himself on another
+ *  - the door and the loose things (axe, stick) are posed here, once, whoever uses them
+ */
+import * as THREE from 'three';
+import { NavGrid, type Obstacle } from './nav';
+import { BodySolids, type SolidShape } from './bodySolids';
+import { Axe } from './axe';
+import { BODY_RADIUS, HEIGHT, LOOKS } from './body';
+import { Character, type CharacterEnv, type CharacterSites } from './character';
+import { Dog, type KennelSite } from './dog';
+
+/** How far the door swings open (radians). */
+const DOOR_OPEN = 1.45;
+const ease = (t: number) => t * t * (3 - 2 * t);
+
+/** Anyone who walks about: something to keep apart from and to see. */
+export interface Agent {
+  readonly name: string;
+  readonly pos: THREE.Vector3;
+  readonly radius: number;
+  readonly indoors: boolean;
+  /** Can be pushed aside now (walking or standing; not seated, down, or in a doorway). */
+  readonly pushable: boolean;
+  /** Moves by d (xz), staying on walkable ground. */
+  nudge(d: THREE.Vector3): void;
+  /** Its stand-in for the others' limbs, or null (indoors). */
+  shape(): SolidShape | null;
+}
+
+export class Village {
+  readonly nav = new NavGrid();
+  readonly people: Character[];
+  readonly dog: Dog;
+  readonly axe = new Axe('axe');
+  readonly stick = new Axe('stick');
+  /** The stick is in the air or lying where it was thrown (not just dropped): the dog goes after it. */
+  stickThrown = false;
+  /** The cabin door: 0 shut .. 1 open. */
+  door = 0;
+  sites: CharacterSites | null = null;
+  kennel: KennelSite | null = null;
+  width = 1;
+  /** What loose things land on and slide against. */
+  private things = new BodySolids();
+  private claims = new Map<string, object>();
+  private tmp = new THREE.Vector3();
+
+  constructor() {
+    this.people = [new Character(this, 'Tor', LOOKS[0]), new Character(this, 'Ylva', LOOKS[1])];
+    this.dog = new Dog(this);
+    this.stick.state = 'block';
+  }
+
+  /** Everything to add to the bridge surface. */
+  get objects(): THREE.Object3D[] {
+    return [...this.people.map((p) => p.object), this.dog.object, this.axe.object, this.stick.object];
+  }
+
+  get agents(): Agent[] {
+    return [...this.people, this.dog];
+  }
+
+  // ── claims on one-person things
+
+  /** Takes `key` for `who` if nobody else has it; true if `who` has it now. */
+  claim(key: string, who: object): boolean {
+    const h = this.claims.get(key);
+    if (h && h !== who) return false;
+    this.claims.set(key, who);
+    return true;
+  }
+  /** Nobody else has `key`. */
+  free(key: string, who: object): boolean {
+    const h = this.claims.get(key);
+    return !h || h === who;
+  }
+  holder(key: string): object | undefined {
+    return this.claims.get(key);
+  }
+  release(key: string, who: object): void {
+    if (this.claims.get(key) === who) this.claims.delete(key);
+  }
+  releaseAll(who: object): void {
+    for (const [k, h] of this.claims) if (h === who) this.claims.delete(k);
+  }
+
+  /** The other villagers. */
+  others(me: Character): Character[] {
+    return this.people.filter((p) => p !== me);
+  }
+
+  /** Rebuilds the walkable grid and tells everyone about the new slab. */
+  layout(
+    width: number,
+    height: (x: number, z: number) => number,
+    stand: (x: number, z: number) => number,
+    path: (x: number, z: number) => number,
+    obstacles: Obstacle[],
+    solids: SolidShape[],
+    sites: CharacterSites,
+    kennel: KennelSite,
+  ): void {
+    this.width = width;
+    this.sites = sites;
+    this.kennel = kennel;
+    this.nav.build(width, height, path, obstacles, BODY_RADIUS);
+    this.things.ground = stand;
+    this.things.shapes = solids;
+    this.claims.clear();
+    this.door = 0;
+    this.axe.state = 'block';
+    this.axe.holder = null;
+    this.stick.state = 'block';
+    this.stick.holder = null;
+    // they start at home at different times of their day: one about to come out, one resting a while
+    this.people.forEach((p, i) => {
+      p.layout(width, stand, solids, sites);
+      if (i === 1) Object.assign(p.needs, { rest: 0.75, chores: 0.3, roam: 0.3, social: 0.2 });
+    });
+    this.dog.layout(stand, solids);
+    this.poseThings(0);
+  }
+
+  update(dt: number, env: CharacterEnv, active: boolean, rise: number): void {
+    if (!this.sites) return;
+    if (!active) {
+      this.claims.clear();
+      this.door = 0;
+    }
+    // everyone is solid for the others' limbs
+    for (const a of this.agents) {
+      const moving: SolidShape[] = [];
+      for (const o of this.agents) {
+        if (o === a) continue;
+        const s = o.shape();
+        if (s) moving.push(s);
+      }
+      if (a instanceof Character) a.solids.moving = moving;
+      else this.dog.solids.moving = moving;
+    }
+    for (const p of this.people) p.update(dt, env, active, rise);
+    this.dog.update(dt, env, active);
+    if (active) this.keepApart();
+    this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);
+    this.poseThings(dt, env.up);
+  }
+
+  /** Bodies that overlap are pushed apart; one that can not move (seated, down) pushes the other. */
+  private keepApart(): void {
+    const A = this.agents;
+    for (let i = 0; i < A.length; i++) {
+      for (let j = i + 1; j < A.length; j++) {
+        const a = A[i], b = A[j];
+        if (a.indoors || b.indoors) continue;
+        const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz);
+        const min = a.radius + b.radius + 0.003;
+        if (d >= min) continue;
+        const over = min - d;
+        const nx = d > 1e-6 ? dx / d : 1, nz = d > 1e-6 ? dz / d : 0;
+        const pa = a.pushable, pb = b.pushable;
+        if (!pa && !pb) continue;
+        const ka = pa && pb ? 0.5 : pa ? 1 : 0, kb = 1 - ka;
+        // gently: a fraction of the overlap a frame
+        if (ka) a.nudge(this.tmp.set(-nx * over * ka * 0.5, 0, -nz * over * ka * 0.5));
+        if (kb) b.nudge(this.tmp.set(nx * over * kb * 0.5, 0, nz * over * kb * 0.5));
+      }
+    }
+  }
+
+  /** The axe in its block, and whatever is loose (falling, lying, fading); held things are posed by their holder. */
+  private poseThings(dt: number, up = new THREE.Vector3(0, 1, 0)): void {
+    const S = this.sites;
+    if (!S) return;
+    const ax = this.axe;
+    if (ax.state === 'block') {
+      // stuck in the block: the head in it, the handle sticking up and out
+      const dir = this.tmp.set(-0.35, 1, 0.25).normalize();
+      const at = new THREE.Vector3().copy(S.block).addScaledVector(dir, 0.36 * HEIGHT);
+      at.y += 0.002;
+      ax.place(at, dir.negate(), new THREE.Vector3(0, 0, 1));
+      ax.object.visible = true;
+    } else if (ax.state !== 'held') ax.update(dt, up, this.things, this.width);
+    const st = this.stick;
+    if (st.state === 'loose' || st.state === 'gone') st.update(dt, up, this.things, this.width);
+    st.object.visible = st.state === 'held' ? st.object.visible : st.state === 'loose' || st.state === 'gone';
+    if (st.state === 'house') st.state = 'block'; // lost: there are more sticks in the woodpile
+  }
+
+  dispose(): void {
+    for (const o of this.objects) o.traverse((m) => (m as THREE.Mesh).geometry?.dispose());
+  }
+}

@@ -46,6 +46,18 @@ export const BODY_RADIUS = 0.1 * H;
 /** His proportions, for the tumble physics (tumble.ts). */
 export const DIMS = { LEG, SPINE, ARM: UPPER_ARM + FOREARM, SHOULDER_W, HIP_W, ANKLE, NECK, HEAD_R };
 
+/** Clothes, skin and hair. */
+export interface Look {
+  tunic: string;
+  trousers: string;
+  skin: string;
+  hair: string;
+}
+export const LOOKS: Look[] = [
+  { tunic: '#8a4b38', trousers: '#4d4437', skin: '#d6ae88', hair: '#5b3f2a' },
+  { tunic: '#4f6a52', trousers: '#5c4a3a', skin: '#c99a76', hair: '#b08a4e' },
+];
+
 /**
  * A pose from outside (falling, lying, getting up: tumble.ts): the pelvis and the top of the spine, which
  * way his chest faces, and where the ankles, hands and (optionally) knees should go. Limbs reach for them
@@ -99,7 +111,7 @@ const _m = new THREE.Matrix4();
 const _sx = new THREE.Vector3(), _sy = new THREE.Vector3(), _sz = new THREE.Vector3();
 
 /** Two-bone IK: from `root` towards `target` with bone lengths l1, l2; the middle joint bends towards `pole`. */
-function ik(root: THREE.Vector3, target: THREE.Vector3, l1: number, l2: number, pole: THREE.Vector3, mid: THREE.Vector3, end: THREE.Vector3): void {
+export function ik(root: THREE.Vector3, target: THREE.Vector3, l1: number, l2: number, pole: THREE.Vector3, mid: THREE.Vector3, end: THREE.Vector3): void {
   const dir = _a.subVectors(target, root);
   let len = dir.length();
   if (len < 1e-6) dir.set(0, -1, 0), (len = 1e-6);
@@ -119,7 +131,7 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = (t: number) => t * t * (3 - 2 * t);
 
 /** A capsule drawn between two joints. */
-class Segment {
+export class Segment {
   readonly mesh: THREE.Mesh;
   constructor(len: number, radius: number, material: THREE.Material, flat = 1) {
     const geo = new THREE.CapsuleGeometry(radius, Math.max(1e-4, len), 3, 8);
@@ -202,12 +214,12 @@ export class Body {
     upper: Segment[]; fore: Segment[]; thigh: Segment[]; shin: Segment[]; foot: Segment[]; handBall: THREE.Mesh[];
   };
 
-  constructor(private ground: (x: number, z: number) => number) {
-    const tunic = mat('#8a4b38');
-    const trousers = mat('#4d4437');
-    const skin = mat('#d6ae88');
+  constructor(private ground: (x: number, z: number) => number, look: Look = LOOKS[0]) {
+    const tunic = mat(look.tunic);
+    const trousers = mat(look.trousers);
+    const skin = mat(look.skin);
     const boots = mat('#3b3027');
-    const hair = mat('#5b3f2a');
+    const hair = mat(look.hair);
     this.materials = [tunic, trousers, skin, boots, hair];
     const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
       const s = new Segment(len, r, m, flat);

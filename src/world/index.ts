@@ -8,9 +8,10 @@ import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
-import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
+import { cabin, campfire, forest, kennel, rocks, storehouse, tufts, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
-import { Character, type CharacterSites } from './character';
+import type { CharacterSites } from './character';
+import { Village } from './village';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -86,6 +87,7 @@ export function createWorld(): World {
     place(storehouse(), SITES.store, -0.45, 0.1, 0.64),
     place(campfire(), SITES.fire, 0, 0.06, 0.7),
     place(woodpile(), SITES.woodpile, 0, 0.05, 0.74),
+    place(kennel(), SITES.kennel, 0, 0.04, 0.78),
   ];
   const trees = forest();
   const grass = tufts();
@@ -167,10 +169,12 @@ export function createWorld(): World {
   for (const p of placed) bridge.surface.add(p.prop.object);
   for (const s of scatters) bridge.surface.add(s.object);
 
-  // ── the villager who lives here (character.ts): walks around the things on the slab, goes about his day
-  const villager = new Character();
-  bridge.surface.add(villager.object, villager.axe);
-  root.userData.debug.character = villager;
+  // ── the people who live here and their dog (village.ts): they walk around the things on the slab and go
+  // about their day
+  const village = new Village();
+  bridge.surface.add(...village.objects);
+  root.userData.debug.village = village;
+  root.userData.debug.character = village.people[0];
   /** A point in a placed prop's own coordinates, on the slab. */
   const onSlab = (it: Placed, v: { x: number; y?: number; z: number }) => {
     const c = Math.cos(it.rot), s = Math.sin(it.rot), k = view.zoom;
@@ -236,7 +240,7 @@ export function createWorld(): World {
         surfaces.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, y: at.y, rot: it.rot });
       }
     }
-    const [cab, store, fire, pile] = placed;
+    const [cab, store, fire, pile, ken] = placed;
     const sp = (it: Placed) => it.prop.object.userData.spots;
     const out = onSlab(cab, { x: 0, z: 1 }).sub(onSlab(cab, { x: 0, z: 0 }));
     const shelters: CharacterSites['shelters'] = [];
@@ -262,7 +266,13 @@ export function createWorld(): World {
       });
     });
     const door = cab.prop.object.userData.door;
-    villager.layout(
+    // two places on the log, along it either side of the middle
+    const seatMid = sp(fire).seat as THREE.Vector3;
+    const logRot = Math.atan2(-0.075, 0.025);
+    const along = new THREE.Vector3(Math.cos(logRot), 0, -Math.sin(logRot));
+    const seats = [-1, 1].map((s) => onSlab(fire, { x: seatMid.x + along.x * 0.019 * s, y: seatMid.y, z: seatMid.z + along.z * 0.019 * s }));
+    const kOut = onSlab(ken, { x: 0, z: 1 }).sub(onSlab(ken, { x: 0, z: 0 }));
+    village.layout(
       W,
       (x, z) => bridge.land.sample(x, z),
       (x, z) => {
@@ -287,10 +297,16 @@ export function createWorld(): World {
         doorHinge: door.hinge,
         doorKnob: door.knob,
         doorKnobIn: door.knobIn,
-        seat: onSlab(fire, sp(fire).seat),
+        seats,
         fire: onSlab(fire, { x: 0, z: 0 }),
+        pile: onSlab(pile, { x: 0, y: 0.03, z: 0 }),
         block: onSlab(pile, sp(pile).block),
         shelters,
+      },
+      {
+        front: onSlab(ken, sp(ken).front),
+        inside: onSlab(ken, sp(ken).inside),
+        out: new THREE.Vector2(kOut.x, kOut.z).normalize(),
       },
     );
   }
@@ -420,7 +436,7 @@ export function createWorld(): World {
       }
       // how hard it rains (on average over the world), for the villager
       const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
-      villager.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
+      village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
     },

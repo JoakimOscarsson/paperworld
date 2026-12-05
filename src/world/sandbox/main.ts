@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWorld, setupRenderer } from '../index';
 import type { Character } from '../character';
+import type { Village } from '../village';
 import { CharMap } from './charMap';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -58,7 +59,7 @@ card.add(world.root);
 world.setPaperColor([0xf4 / 255, 0xf1 / 255, 0xea / 255]);
 
 // ── debug map of the villager, from above
-const charMap = new CharMap(world.root.userData.debug.character as Character);
+const charMap = new CharMap(world.root.userData.debug.village as Village);
 document.body.appendChild(charMap.canvas);
 const villager = world.root.userData.debug.character as Character;
 const follow = $<HTMLInputElement>('follow');

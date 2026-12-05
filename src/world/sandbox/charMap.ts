@@ -7,6 +7,7 @@
  * The slab is drawn with the hinge (paper) at the top and the front edge (towards the viewer) at the bottom.
  */
 import type { Character } from '../character';
+import type { Village } from '../village';
 import { DEPTH } from '../terrain';
 
 export class CharMap {
@@ -15,7 +16,10 @@ export class CharMap {
   private version = -1;
   private ctx = this.canvas.getContext('2d')!;
 
-  constructor(private ch: Character, private widthPx = 320) {
+  /** Whose route, goal and needs are shown (click a name below the map to switch). */
+  private ch: Character;
+  constructor(private village: Village, private widthPx = 320) {
+    this.ch = village.people[0];
     Object.assign(this.canvas.style, {
       position: 'fixed', right: '12px', bottom: '12px', borderRadius: '6px', border: '1px solid #2a2d33',
       background: '#17191d', cursor: 'crosshair', maxWidth: 'calc(100vw - 24px)',
@@ -28,6 +32,11 @@ export class CharMap {
       // the map keeps the slab's proportions, so the same scale works down the page
       const z = ((e.clientY - r.top) / r.width) * W;
       if (z <= DEPTH) this.ch.goTo(x, z);
+      else {
+        // below the map: the names, to pick whom to show
+        const i = Math.floor(((e.clientX - r.left) / r.width) * this.village.people.length);
+        this.ch = this.village.people[Math.min(i, this.village.people.length - 1)] ?? this.ch;
+      }
     });
   }
 
@@ -39,7 +48,7 @@ export class CharMap {
     if (this.canvas.style.display === 'none') return;
     const nav = this.ch.nav;
     const W = nav.width;
-    const mw = this.widthPx, mh = Math.round((mw * DEPTH) / W), info = 92;
+    const mw = this.widthPx, mh = Math.round((mw * DEPTH) / W), info = 140;
     const dpr = Math.min(2, devicePixelRatio);
     if (this.canvas.width !== mw * dpr || this.canvas.height !== (mh + info) * dpr) {
       this.canvas.width = mw * dpr;
@@ -71,7 +80,7 @@ export class CharMap {
       }
       mark(S.door.x, S.door.z, '#c9a26b', 'door');
       mark(S.fire.x, S.fire.z, '#ff7a2a', 'fire');
-      mark(S.seat.x, S.seat.z, '#c9a26b', 'seat');
+      S.seats.forEach((p, i) => mark(p.x, p.z, '#c9a26b', i ? '' : 'seats'));
       mark(S.block.x, S.block.z, '#c9a26b', 'block');
     }
 
@@ -104,16 +113,39 @@ export class CharMap {
       g.stroke();
     }
     const b = this.ch.body;
-    if (!this.ch.indoors) {
-      g.fillStyle = '#ffffff';
-      for (const f of b.footPositions) g.fillRect(X(f.x) - 1, Z(f.z) - 1, 2, 2);
-      g.strokeStyle = '#ffffff';
+    // everyone: the shown one in white, the other villager in green, the dog in tan
+    for (const c of this.village.people) {
+      if (c.indoors) continue;
+      const cb = c.body, me = c === this.ch;
+      g.fillStyle = me ? '#ffffff' : '#8fd18f';
+      for (const f of cb.footPositions) g.fillRect(X(f.x) - 1, Z(f.z) - 1, 2, 2);
+      g.strokeStyle = g.fillStyle;
       g.lineWidth = 1.5;
       g.beginPath();
-      g.arc(X(b.pos.x), Z(b.pos.z), 4, 0, 6.3);
-      g.moveTo(X(b.pos.x), Z(b.pos.z));
-      g.lineTo(X(b.pos.x + Math.sin(b.heading) * 0.03), Z(b.pos.z + Math.cos(b.heading) * 0.03));
+      g.arc(X(c.pos.x), Z(c.pos.z), 4, 0, 6.3);
+      g.moveTo(X(c.pos.x), Z(c.pos.z));
+      g.lineTo(X(c.pos.x + Math.sin(cb.heading) * 0.03), Z(c.pos.z + Math.cos(cb.heading) * 0.03));
       g.stroke();
+    }
+    const dog = this.village.dog;
+    if (!dog.indoors) {
+      const dr = dog.path;
+      if (dr) {
+        g.strokeStyle = 'rgba(214,170,110,0.7)';
+        g.lineWidth = 1;
+        g.beginPath();
+        for (let k = 0; k < dr.path.length; k += 2) (k ? g.lineTo : g.moveTo).call(g, X(dr.path[k]), Z(dr.path[k + 1]));
+        g.stroke();
+      }
+      g.fillStyle = '#d6aa6e';
+      g.beginPath();
+      g.arc(X(dog.pos.x), Z(dog.pos.z), 3, 0, 6.3);
+      g.fill();
+    }
+    const st = this.village.stick;
+    if (st.state === 'loose') {
+      g.fillStyle = '#ffd23f';
+      g.fillRect(X(st.middle.x) - 1.5, Z(st.middle.z) - 1.5, 3, 3);
     }
 
     // ── what he is up to
@@ -126,26 +158,44 @@ export class CharMap {
       g.fillStyle = '#9aa0a6';
       g.fillText(label, 6, y + 8);
       g.fillStyle = '#2a2d33';
-      g.fillRect(62, y, 80, 8);
+      g.fillRect(62, y, 80, 7);
       g.fillStyle = c;
-      g.fillRect(62, y, 80 * Math.max(0, Math.min(1, v)), 8);
+      g.fillRect(62, y, 80 * Math.max(0, Math.min(1, v)), 7);
     };
     const n = this.ch.needs;
-    bar(mh + 24, 'chores', n.chores, '#c9a26b');
-    bar(mh + 36, 'roam', n.roam, '#86964f');
-    bar(mh + 48, 'warmth', n.warmth, '#ff7a2a');
+    bar(mh + 20, 'chores', n.chores, '#c9a26b');
+    bar(mh + 30, 'roam', n.roam, '#86964f');
+    bar(mh + 40, 'warmth', n.warmth, '#ff7a2a');
+    bar(mh + 50, 'rest', n.rest, '#7a8cff');
+    bar(mh + 60, 'social', n.social, '#e07ad0');
     g.fillStyle = '#9aa0a6';
     g.font = '10px ui-monospace, monospace';
     const sc = Object.entries(this.ch.scores)
       .sort((p, q) => (q[1] ?? 0) - (p[1] ?? 0))
       .map(([k, v]) => `${k} ${(v ?? 0).toFixed(2)}`);
     sc.forEach((t, i) => g.fillText(t, 152 + (i % 2) * 84, mh + 32 + Math.floor(i / 2) * 12));
-    g.fillText('click the map to send him there', 6, mh + 84);
+    g.fillText('click the map to send ' + this.ch.name + ' there', 6, mh + 93);
+    // everyone, one line each; click a name to show them
+    this.village.people.forEach((c, i) => {
+      const a = c.activity;
+      const what = c.tumble ? 'down' : a ? `${a.kind}·${a.phase}` : c.indoors ? 'inside' : 'idle';
+      g.fillStyle = c === this.ch ? '#ffffff' : '#9aa0a6';
+      g.fillText(`${c.name}: ${c.indoors ? '(in) ' : ''}${what}`, 6 + (i * mw) / 2, mh + 107);
+    });
+    const dt = dog.task;
+    g.fillStyle = '#d6aa6e';
+    g.fillText(`dog: ${dog.indoors ? '(kennel) ' : ''}${dog.sliding ? 'sliding' : dt ? dt.kind + (dt.going ? ' · going' : '') : 'idle'}  tired ${dog.needs.tired.toFixed(2)} play ${dog.needs.play.toFixed(2)}`, 6, mh + 120);
+    const claims = (['door', 'chop', 'dog', 'stick', 'fetch'] as const).map((k) => {
+      const h = this.village.holder(k) as { name?: string } | undefined;
+      return h ? `${k}:${h.name}` : '';
+    }).filter(Boolean).join(' ');
+    g.fillStyle = '#9aa0a6';
+    g.fillText(claims ? 'claims ' + claims : 'no claims', 6, mh + 133);
     // the ground's tilt: an arrow downhill from his position, and his balance
     const ch = this.ch;
     const deg = (ch.tilt * 180) / Math.PI;
     g.fillStyle = '#e6e6e6';
-    g.fillText(`tilt ${deg.toFixed(0)}°  brace ${ch.brace.toFixed(2)}  off-balance ${(Math.hypot(b.imbalance.x, b.imbalance.z) * 1000).toFixed(1)}`, 6, mh + 66);
+    g.fillText(`tilt ${deg.toFixed(0)}°  brace ${ch.brace.toFixed(2)}  off-balance ${(Math.hypot(b.imbalance.x, b.imbalance.z) * 1000).toFixed(1)}`, 6, mh + 80);
     if (deg > 1 && !ch.indoors) {
       g.strokeStyle = '#ffb000';
       g.lineWidth = 2;

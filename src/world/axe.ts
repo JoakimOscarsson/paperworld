@@ -15,6 +15,8 @@ import type { BodySolids } from './bodySolids';
 import { DEPTH } from './terrain';
 
 export type AxeState = 'block' | 'held' | 'loose' | 'gone' | 'house';
+/** Whoever holds it (a villager, or the dog with a stick in its mouth). */
+export type Holder = object;
 
 export const AXE_LEN = 0.38 * HEIGHT;
 const G = 0.44;
@@ -27,6 +29,10 @@ const FADE_S = 0.8;
 export class Axe {
   readonly object = new THREE.Group();
   state: AxeState = 'block';
+  /** Who has it, while held. */
+  holder: Holder | null = null;
+  /** Length, grip end to head. */
+  readonly len: number;
   /** Grip end and head (slab space), while loose. */
   readonly grip = new THREE.Vector3();
   readonly head = new THREE.Vector3();
@@ -38,15 +44,28 @@ export class Axe {
   private n = new THREE.Vector3();
   private side = new THREE.Vector3(1, 0, 0);
 
-  constructor() {
-    const wood = mat('#8a6a48'), iron = mat('#5a5753', { metalness: 0.5, roughness: 0.5 });
+  /** An axe, or (`stick`) a stick from the woodpile to throw for the dog. */
+  constructor(readonly kind: 'axe' | 'stick' = 'axe') {
+    const wood = mat(kind === 'axe' ? '#8a6a48' : '#6f5a40'), iron = mat('#5a5753', { metalness: 0.5, roughness: 0.5 });
     this.mats = [wood, iron];
     for (const m of this.mats) m.transparent = true; // for fading; set once (changing it recompiles)
-    const handle = new THREE.Mesh(cyl(0.0012, 0.0012, AXE_LEN, 6).translate(0, AXE_LEN / 2, 0), wood);
-    const blade = new THREE.Mesh(box(0.004, 0.009, 0.0015).translate(0.002, 0.36 * HEIGHT, 0), iron);
-    handle.castShadow = blade.castShadow = true;
-    this.object.add(handle, blade);
+    this.len = kind === 'axe' ? AXE_LEN : 0.3 * HEIGHT;
+    const L = this.len;
+    const handle = new THREE.Mesh(cyl(0.0012, kind === 'axe' ? 0.0012 : 0.0009, L, 6).translate(0, L / 2, 0), wood);
+    handle.castShadow = true;
+    this.object.add(handle);
+    if (kind === 'axe') {
+      const blade = new THREE.Mesh(box(0.004, 0.009, 0.0015).translate(0.002, 0.36 * HEIGHT, 0), iron);
+      blade.castShadow = true;
+      this.object.add(blade);
+    } else {
+      // a twig off its side
+      const twig = new THREE.Mesh(cyl(0.0006, 0.0004, 0.06 * HEIGHT, 5).translate(0, 0.03 * HEIGHT, 0).rotateZ(-0.7).translate(0, 0.62 * L, 0), wood);
+      this.object.add(twig);
+    }
+    this.rHead = kind === 'axe' ? R_HEAD : R_GRIP;
   }
+  private rHead: number;
 
   /** Where it lies (its middle), while loose. */
   get middle(): THREE.Vector3 {
@@ -68,9 +87,10 @@ export class Axe {
   /** It flies out of his hands: from where it is now, moving with `vel` (card units / s), spinning a little. */
   drop(vel: THREE.Vector3): void {
     this.state = 'loose';
+    this.holder = null;
     const dir = new THREE.Vector3(0, 1, 0).applyQuaternion(this.object.quaternion);
     this.grip.copy(this.object.position);
-    this.head.copy(this.grip).addScaledVector(dir, AXE_LEN);
+    this.head.copy(this.grip).addScaledVector(dir, this.len);
     const dt = 1 / 60;
     // the head end flung a little harder than the grip: it turns over as it goes
     const spin = new THREE.Vector3(Math.random() - 0.5, 0.5, Math.random() - 0.5).multiplyScalar(0.08);
@@ -99,6 +119,11 @@ export class Axe {
     this.object.visible = this.state !== 'house';
   }
 
+  /** Whether it has come to rest (lying still where it landed). */
+  get still(): boolean {
+    return this.state === 'loose' && this.grip.distanceTo(this.gripPrev) + this.head.distanceTo(this.headPrev) < 1e-5;
+  }
+
   /** Lost for good (e.g. where he can not get to it): it fades and the spare in the cabin is used. */
   lose(): void {
     if (this.state === 'loose') this.state = 'gone';
@@ -119,10 +144,10 @@ export class Axe {
       // rigid
       const d = new THREE.Vector3().subVectors(this.head, this.grip);
       const l = d.length() || 1e-9;
-      const c = (l - AXE_LEN) / l / 2;
+      const c = (l - this.len) / l / 2;
       this.grip.addScaledVector(d, c);
       this.head.addScaledVector(d, -c);
-      for (const [p, q, r] of [[this.grip, this.gripPrev, R_GRIP], [this.head, this.headPrev, R_HEAD]] as const) {
+      for (const [p, q, r] of [[this.grip, this.gripPrev, R_GRIP], [this.head, this.headPrev, this.rHead]] as const) {
         const ground = onSlab(p);
         for (let k = 0; k < 4; k++) {
           const dist = solids.dist(p, ground) - r;
