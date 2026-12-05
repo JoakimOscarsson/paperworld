@@ -79,6 +79,8 @@ export interface DogPose {
   scrabble: number;
   /** head resting (asleep) */
   sleep: number;
+  /** shaking the water off, 0..1 */
+  shake: number;
   look: THREE.Vector3 | null;
 }
 
@@ -89,7 +91,7 @@ export class DogBody {
   heading = 0;
   readonly vel = new THREE.Vector3();
   readonly gravityUp = new THREE.Vector3(0, 1, 0);
-  readonly pose: DogPose = { sit: 0, lie: 0, crouch: 0, sniff: 0, widen: 0, wag: 0, tail: 0, scrabble: 0, sleep: 0, look: null };
+  readonly pose: DogPose = { sit: 0, lie: 0, crouch: 0, sniff: 0, widen: 0, wag: 0, tail: 0, scrabble: 0, sleep: 0, shake: 0, look: null };
   readonly shoulder = new THREE.Vector3();
   readonly hips = new THREE.Vector3();
   readonly head = new THREE.Vector3();
@@ -97,6 +99,8 @@ export class DogBody {
   readonly mouth = new THREE.Vector3();
   readonly headFwd = new THREE.Vector3(0, 0, 1);
   readonly materials: THREE.Material[];
+  /** How wet its coat is, 0..1 (wet.ts). */
+  readonly wet = { value: 0 };
   private up = new THREE.Vector3(0, 1, 0);
   private feet: Foot[] = [0, 1, 2, 3].map(() => ({ pos: new THREE.Vector3(), from: new THREE.Vector3(), to: new THREE.Vector3(), t: 0, swing: false }));
   private placed = false;
@@ -112,6 +116,8 @@ export class DogBody {
   constructor(private ground: (x: number, z: number) => number) {
     const coat = mat('#8b6440'), light = mat('#d1b08a'), dark = mat('#4e3825'), nose = mat('#1d1916');
     this.materials = [coat, light, dark, nose];
+    for (const m of [coat, light, dark]) Object.assign(m.userData, { porosity: 0.85, wetGloss: 0.35, wetSelf: this.wet });
+    nose.userData.noWet = true;
     const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
       const s = new Segment(len, r, m, flat);
       this.object.add(s.mesh);
@@ -246,6 +252,12 @@ export class DogBody {
     if (!this.shoulder.lengthSq()) this.shoulder.copy(S), this.hips.copy(Hp);
     this.shoulder.lerp(S, follow(18, dt));
     this.hips.lerp(Hp, follow(18, dt));
+    // shaking off water: the body twists quickly side to side, most at the shoulders
+    if (p.shake > 0) {
+      const w = Math.sin(this.time * 38) * p.shake;
+      this.shoulder.addScaledVector(right, w * 0.035 * H);
+      this.hips.addScaledVector(right, -w * 0.02 * H);
+    }
     const back = _c.subVectors(this.shoulder, this.hips).normalize();
     this.parts.torso.set(this.hips, this.shoulder, U);
     this.parts.chest.position.copy(this.shoulder).addScaledVector(back, -0.02 * H).addScaledVector(U, -0.01 * H);
@@ -434,7 +446,8 @@ export class Dog implements Agent {
     this.tilt = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(b.gravityUp.y, -1, 1)));
     this.growNeeds(dt);
     this.watchDoor();
-    Object.assign(p, { sit: 0, lie: 0, crouch: 0, sniff: 0, widen: 0, scrabble: 0, sleep: 0, look: null });
+    Object.assign(p, { sit: 0, lie: 0, crouch: 0, sniff: 0, widen: 0, scrabble: 0, sleep: 0, shake: 0, look: null });
+    this.soak(dt, env);
     p.wag = 0.15;
     p.tail = 0.1;
 
@@ -457,6 +470,21 @@ export class Dog implements Agent {
     this.object.visible = !this.indoors;
     if (!this.indoors) b.update(dt);
     this.poseStick();
+  }
+
+  private shaking = 0;
+  /** Wet in the rain; dries in the kennel and slowly outside; out of the rain it shakes itself off. */
+  private soak(dt: number, env: CharacterEnv): void {
+    const wet = this.body.wet;
+    if (!this.indoors && env.rain > 0.02) wet.value = Math.min(1, wet.value + env.rain * 0.09 * dt);
+    else wet.value = Math.max(0, wet.value - (this.indoors ? 1 / 120 : 1 / 400) * dt);
+    if (this.shaking > 0) {
+      this.shaking -= dt;
+      const k = Math.sin(Math.PI * Math.min(1, Math.max(0, 1.1 - this.shaking) / 1.1));
+      this.body.pose.shake = k;
+      wet.value = Math.max(0, wet.value - 0.4 * dt);
+      if (this.shaking <= 0) this.shaking = 0;
+    } else if (!this.indoors && !this.sliding && env.rain < 0.05 && wet.value > 0.3 && this.speed < 0.02 && Math.random() < dt * 0.5) this.shaking = 1.1;
   }
 
   private growNeeds(dt: number): void {

@@ -227,8 +227,8 @@ export class Land {
   private view: View = HUT_VIEW;
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1 };
-  private topMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass });
-  private sideMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil });
+  private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85 } });
+  private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
 
   /** Terrain height at slab (x, z), before the rise animation. */
   heightAt(x: number, z: number): number {

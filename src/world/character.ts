@@ -357,6 +357,17 @@ export class Character implements Agent {
     n.chores = Math.min(1, n.chores + 0.008 * dt);
     n.roam = Math.min(1, n.roam + 0.01 * dt);
     n.warmth = Math.min(1, n.warmth + (0.005 + 0.008 * env.wind + 0.012 * env.rain + 0.006 * env.night) * dt);
+    // out in the rain his clothes soak (not under shelter); they dry at home, faster by the fire, slowly
+    // outside. Wet, he feels the cold more.
+    const wet = this.body.wet;
+    const a0 = this.activity;
+    const sheltered = this.indoors || (a0?.kind === 'shelter' && a0.phase !== 'travel' && a0.phase !== 'turn');
+    if (!sheltered && env.rain > 0.02) wet.value = Math.min(1, wet.value + env.rain * 0.07 * dt);
+    else {
+      const byFire = a0?.kind === 'fire' && a0.phase === 'act';
+      wet.value = Math.max(0, wet.value - (this.indoors ? 1 / 90 : byFire ? 1 / 35 : 1 / 300) * dt);
+    }
+    n.warmth = Math.min(1, n.warmth + 0.012 * wet.value * dt);
     // tired from being out and about; rested at home. Wanting company grows while alone.
     n.rest = THREE.MathUtils.clamp(n.rest + (this.indoors ? -0.012 : 0.0035) * dt, 0, 1);
     n.social = Math.min(1, n.social + 0.006 * dt);

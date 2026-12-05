@@ -65,7 +65,7 @@ const T = textures();
 const M = {
   log: mat('#8a6e52', { map: T.wood, tile: 10 }),
   log2: mat('#7c6249', { map: T.wood, tile: 10 }),
-  core: mat('#1d1610'),
+  core: Object.assign(mat('#1d1610'), { userData: { tile: 8, noWet: true } }),
   plank: mat('#866a4e', { map: T.wood, tile: 9 }),
   plank2: mat('#765d45', { map: T.wood, tile: 9 }),
   door: mat('#4f3c2b', { map: T.wood, tile: 12 }),
@@ -629,6 +629,7 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
     }
   }
   const crownMat = mat('#ffffff', { vertexColors: true, map: T.grass, roughness: 0.95 });
+  Object.assign(crownMat.userData, { porosity: 0.35, wetGloss: 0.7 });
   // own materials (not the shared bark): trees bend in their shader, the cabin's logs must not
   const trunks = {
     spruce: { geo: cyl(0.03, 0.055, 0.4, 8).translate(0, 0.2, 0), mat: mat('#5a4636', { map: T.bark, tile: 14 }) },
@@ -708,5 +709,5 @@ export function tufts(): Scatter {
     const h = 0.014 + R() * 0.02;
     items.push({ lx, lz, rot: R() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R() * 0.2, sink: 0.1, color: greens[Math.floor(R() * 4)] });
   }
-  return new Scatter([{ geo, mat: mat('#ffffff'), shadow: false }], items, 0.15);
+  return new Scatter([{ geo, mat: Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8 } }), shadow: false }], items, 0.15);
 }

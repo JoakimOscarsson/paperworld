@@ -12,6 +12,7 @@ import { cabin, campfire, forest, kennel, rocks, storehouse, tufts, woodpile, ty
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
+import { Wetness } from './wet';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -135,7 +136,12 @@ export function createWorld(): World {
   const cloudShadows = new CloudShadows();
   const shadowSync = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }));
   shadowSync.frustumCulled = false;
-  shadowSync.onBeforeRender = () => cloudShadows.worldToCard.copy(root.matrixWorld).invert();
+  // things get wet in the rain and dry after (wet.ts); which way is up for the water, in world space
+  const wetness = new Wetness();
+  shadowSync.onBeforeRender = () => {
+    cloudShadows.worldToCard.copy(root.matrixWorld).invert();
+    wetness.up.value.copy(sky.up).transformDirection(root.matrixWorld);
+  };
   root.add(shadowSync);
   let cloudCover = 0.3;
   let rainAmount = 0;
@@ -364,6 +370,8 @@ export function createWorld(): World {
   const paper = new PaperTint();
   paper.apply(root);
   cloudShadows.apply(root);
+  wetness.apply(root);
+  root.userData.debug.wetness = wetness;
   apply(0);
 
   return {
@@ -437,6 +445,7 @@ export function createWorld(): World {
       // how hard it rains (on average over the world), for the villager
       const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
       village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
+      wetness.update(dt, p >= 0.97 ? rainFelt : 0, (1 - sky.night) * (1 - clouds.overcast), wind.strength);
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
     },

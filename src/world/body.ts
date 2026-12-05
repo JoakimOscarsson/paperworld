@@ -206,6 +206,8 @@ export class Body {
 
   /** His materials (the host may set clipping planes on them). */
   readonly materials: THREE.Material[];
+  /** How wet his clothes are, 0..1 (wet.ts). */
+  readonly wet = { value: 0 };
   /** Posed from outside (falling, lying, getting up) rather than standing. */
   limpMode = false;
   private headQ = new THREE.Quaternion();
@@ -221,6 +223,13 @@ export class Body {
     const boots = mat('#3b3027');
     const hair = mat(look.hair);
     this.materials = [tunic, trousers, skin, boots, hair];
+    // how they take the rain (wet.ts): cloth soaks dark and stays dull, skin and hair glisten
+    Object.assign(tunic.userData, { porosity: 1, wetGloss: 0.15 });
+    Object.assign(trousers.userData, { porosity: 1, wetGloss: 0.15 });
+    Object.assign(skin.userData, { porosity: 0.15, wetGloss: 0.6 });
+    Object.assign(boots.userData, { porosity: 0.6, wetGloss: 0.5 });
+    Object.assign(hair.userData, { porosity: 0.8, wetGloss: 0.7 });
+    for (const m of this.materials) m.userData.wetSelf = this.wet;
     const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
       const s = new Segment(len, r, m, flat);
       this.object.add(s.mesh);
