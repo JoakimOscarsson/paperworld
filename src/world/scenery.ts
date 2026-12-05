@@ -22,6 +22,12 @@ export interface Solid {
   ridge: number;
 }
 
+/**
+ * The ground a prop takes up, in its own coordinates (the character walks around it): circles and boxes
+ * (`rot` turns a box about y, as Object3D.rotation.y does).
+ */
+export type Footprint = { x: number; z: number; r: number } | { x: number; z: number; hx: number; hz: number; rot?: number };
+
 /** What a prop's animation may react to. Vectors are in the prop's parent space (the bridge surface). */
 export interface PropEnv {
   /** 0 by day, 1 at night */
@@ -117,6 +123,9 @@ export function cabin(): Prop {
   const g = b.build();
   g.userData.smokeFrom = new THREE.Vector3(chx, chTop + 0.006, chz);
   g.userData.solid = { halfX: W / 2 + 0.045, halfZ: (D + 2 * r) / 2 + 0.045, eave: top, ridge: ridgeY } satisfies Solid;
+  g.userData.footprint = [{ x: 0, z: 0, hx: (W + 0.045) / 2, hz: (D + 2 * r + 0.02) / 2 }] satisfies Footprint[];
+  // the door (its foot, on the front wall), and dry spots under the front eaves
+  g.userData.spots = { door: new THREE.Vector3(-0.04, 0, zf), eaves: [new THREE.Vector3(0.085, 0, zf + 0.032), new THREE.Vector3(-0.115, 0, zf + 0.032)] };
   return {
     object: g,
     tick(t, shown, { night }) {
@@ -155,6 +164,11 @@ export function storehouse(): Prop {
   for (const s of [-1, 1]) b.add(box(0.005, 0.07, 0.006), M.log2, xf([0.02 + s * 0.019, 0.03, pd / 2 + 0.057], [-0.85, 0, 0]));
   const g = b.build();
   g.userData.solid = { halfX: (pw + 0.03) / 2 + 0.035, halfZ: (pd + 0.03) / 2 + 0.035, eave: y1 + 0.03, ridge } satisfies Solid;
+  g.userData.footprint = [
+    { x: 0, z: 0, hx: 0.06, hz: 0.05 },
+    { x: 0.02, z: pd / 2 + 0.045, hx: 0.02, hz: 0.04 },
+  ] satisfies Footprint[];
+  g.userData.spots = { eaves: [new THREE.Vector3(-0.035, 0, pd / 2 + 0.03), new THREE.Vector3(0, 0, -pd / 2 - 0.03)] };
   return { object: g };
 }
 
@@ -213,6 +227,13 @@ export function campfire(): Prop {
   light.position.y = 0.05;
   g.add(flame, glow, light);
   g.userData.smokeFrom = new THREE.Vector3(0, 0.07, 0);
+  g.userData.footprint = [
+    { x: 0, z: 0, r: 0.046 },
+    { x: -0.075, z: 0.025, hx: 0.038, hz: 0.011, rot: 0.5 },
+    { x: 0.035, z: -0.065, r: 0.014 },
+  ] satisfies Footprint[];
+  // the top of the log, to sit on
+  g.userData.spots = { seat: new THREE.Vector3(-0.075, 0.022, 0.025) };
   return {
     object: g,
     tick(t, shown, { night, up, wind }) {
@@ -241,7 +262,17 @@ export function woodpile(): Prop {
       b.add(log, (k + row) % 2 ? M.bark : M.log2, xf([Math.sin(k * 7 + row) * 0.004, r + row * 2 * r * 0.87, z]));
     }
   });
-  return { object: b.build() };
+  // a chopping block beside the pile
+  const block = { x: -0.045, z: 0.075, h: 0.016 };
+  b.add(cyl(0.012, 0.013, block.h, 10), M.bark, xf([block.x, block.h / 2, block.z]));
+  b.add(cyl(0.0118, 0.0118, 0.001, 10), M.log2, xf([block.x, block.h + 0.0003, block.z]));
+  const g = b.build();
+  g.userData.footprint = [
+    { x: 0, z: 0, hx: 0.028, hz: 0.045 },
+    { x: block.x, z: block.z, r: 0.013 },
+  ] satisfies Footprint[];
+  g.userData.spots = { block: new THREE.Vector3(block.x, block.h, block.z) };
+  return { object: g };
 }
 
 // ── scattered things, drawn as instances

@@ -5,6 +5,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createWorld, setupRenderer } from '../index';
+import type { Character } from '../character';
+import { CharMap } from './charMap';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('view');
@@ -54,6 +56,31 @@ const world = createWorld();
 card.add(world.root);
 // the stand-in paper is drawn untone-mapped, so this is exactly its colour on screen
 world.setPaperColor([0xf4 / 255, 0xf1 / 255, 0xea / 255]);
+
+// ── debug map of the villager, from above
+const charMap = new CharMap(world.root.userData.debug.character as Character);
+document.body.appendChild(charMap.canvas);
+const villager = world.root.userData.debug.character as Character;
+const follow = $<HTMLInputElement>('follow');
+const followAt = new THREE.Vector3();
+/** Keeps the orbit target on the villager (the camera keeps its offset), so you can watch him up close. */
+function followVillager(): void {
+  if (!follow.checked || villager.indoors || !villager.object.visible) return;
+  villager.object.parent!.localToWorld(followAt.copy(villager.body.pelvis));
+  camera.position.add(followAt).sub(controls.target);
+  controls.target.copy(followAt);
+}
+follow.onchange = () => {
+  if (!follow.checked) return;
+  // start close
+  villager.object.parent!.localToWorld(followAt.copy(villager.body.pelvis));
+  controls.target.copy(followAt);
+  camera.position.copy(followAt).add(new THREE.Vector3(0.12, 0.08, 0.25));
+};
+const mapToggle = $<HTMLInputElement>('charMap');
+const showMap = () => (charMap.visible = mapToggle.checked);
+mapToggle.onchange = showMap;
+showMap();
 
 // ── UI
 const toggle = $<HTMLButtonElement>('toggle');
@@ -171,8 +198,10 @@ renderer.setAnimationLoop((now: number) => {
   world.update(dt);
   if (!scrub.checked) progress.value = String(world.progress);
   $('progressOut').textContent = world.progress.toFixed(2);
+  followVillager();
   controls.update();
   renderer.render(scene, camera);
+  charMap.draw();
 });
 
-Object.assign(window, { __world: { world, scene, camera, renderer } });
+Object.assign(window, { __world: { world, scene, camera, renderer, controls, charMap } });

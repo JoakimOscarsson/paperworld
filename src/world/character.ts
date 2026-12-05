@@ -1,0 +1,616 @@
+/**
+ * The character: a villager who lives in the cabin and goes about his day.
+ *
+ * What he does is chosen by needs and circumstances (a small utility AI):
+ *  - needs grow over time: chores (chopping wood), roaming (strolling in the meadow), warmth (sitting by
+ *    the fire; grows faster in wind and rain)
+ *  - circumstances: night sends him home to bed, rain sends him running for the nearest dry spot (under the
+ *    eaves, or under a tree), heavy rain or the evening chill make the fire or home more attractive
+ *  - every half second each activity is scored; he switches when another one beats the current one by a
+ *    margin (so he does not dither), finishing a pose first (standing up before walking off)
+ *
+ * Each activity: walk to its spot (nav.ts finds the route; he steers along it with a limited turn rate,
+ * slowing for sharp turns), turn to face it, do it (posing the body, body.ts), get up and pick the next.
+ * Going home is walking to the door and in; coming out is the reverse.
+ *
+ * Everything is in slab space (the bridge surface). `layout` must be called when the slab changes.
+ */
+import * as THREE from 'three';
+import { Body, BODY_RADIUS, HEIGHT } from './body';
+import { NavGrid, type Obstacle, type Route } from './nav';
+import { mat, box, cyl } from './build';
+import { DEPTH } from './terrain';
+
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto';
+
+/** Places he goes, in slab space. */
+export interface CharacterSites {
+  /** The foot of the cabin door, and which way is out (unit, xz). */
+  door: THREE.Vector3;
+  doorOut: THREE.Vector2;
+  /** The top of the log by the fire, and the fire. */
+  seat: THREE.Vector3;
+  fire: THREE.Vector3;
+  /** The top of the chopping block. */
+  block: THREE.Vector3;
+  /** Dry spots, and a point each faces (outwards). */
+  shelters: { at: THREE.Vector3; face: THREE.Vector3 }[];
+}
+
+export interface CharacterEnv {
+  /** 0 day .. 1 night */
+  night: number;
+  /** 0 dry .. 1 pouring, where he is */
+  rain: number;
+  /** 0 .. 1 */
+  wind: number;
+}
+
+const WALK = 0.06;
+const RUN = 0.12;
+const TURN = 4;
+const ACCEL = 0.25;
+/** How far ahead along the route he steers towards (walking; more when running). */
+const LOOKAHEAD = 0.035;
+const ARRIVE = 0.005;
+
+interface Activity {
+  kind: ActivityKind;
+  phase: 'travel' | 'turn' | 'enter' | 'act' | 'leave';
+  /** time in this phase */
+  t: number;
+  goal: THREE.Vector3;
+  /** what to face once there */
+  face: THREE.Vector3 | null;
+  run: boolean;
+  /** how long to do it (s), at most */
+  span: number;
+  /** blend 0..1 into the activity's pose */
+  w: number;
+  next?: ActivityKind;
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const ease = (t: number) => t * t * (3 - 2 * t);
+const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
+
+export class Character {
+  /** The body (add to the bridge surface), and the axe (lives on the chopping block when not in use). */
+  readonly object = new THREE.Group();
+  readonly axe = new THREE.Group();
+  readonly nav = new NavGrid();
+  readonly body: Body;
+  /** Needs, 0..1. */
+  readonly needs = { chores: 0.7, roam: 0.5, warmth: 0.25 };
+  /** The latest scores, for the debug view. */
+  scores: Partial<Record<ActivityKind, number>> = {};
+  activity: Activity | null = null;
+  route: Route | null = null;
+  /** Inside the cabin (not drawn). */
+  indoors = true;
+  sites: CharacterSites | null = null;
+
+  private ready = false;
+  private speed = 0;
+  private along = 0;
+  private lengths: number[] = [];
+  private think = 0;
+  private lastFail: Partial<Record<ActivityKind, number>> = {};
+  private clock = 0;
+  private dryFor = 0;
+  private gotoTarget: THREE.Vector3 | null = null;
+  private heightAt: (x: number, z: number) => number = () => 0;
+  private width = 1;
+  private readonly carrot = new THREE.Vector3();
+  private tmp = new THREE.Vector3();
+  private tmp2 = new THREE.Vector3();
+
+  constructor() {
+    this.body = new Body((x, z) => this.heightAt(x, z));
+    this.object.add(this.body.object);
+    // an axe: a handle along +y from the grip end, with the head at the top
+    const handle = new THREE.Mesh(cyl(0.0012, 0.0012, 0.38 * HEIGHT, 6).translate(0, 0.19 * HEIGHT, 0), mat('#8a6a48'));
+    const head = new THREE.Mesh(box(0.004, 0.009, 0.0015).translate(0.002, 0.36 * HEIGHT, 0), mat('#5a5753', { metalness: 0.5, roughness: 0.5 }));
+    handle.castShadow = head.castShadow = true;
+    this.axe.add(handle, head);
+    this.object.visible = false;
+    this.axe.visible = false;
+  }
+
+  /** Rebuilds the walkable grid for a new slab. `height` is the terrain, `path` how much a point is on the footpath. */
+  layout(width: number, height: (x: number, z: number) => number, path: (x: number, z: number) => number, obstacles: Obstacle[], sites: CharacterSites): void {
+    this.width = width;
+    this.heightAt = height;
+    this.sites = sites;
+    this.nav.build(width, height, path, obstacles, BODY_RADIUS);
+    this.ready = true;
+    // start over from home
+    this.indoors = true;
+    this.activity = null;
+    this.route = null;
+    this.restAxe();
+  }
+
+  /** Debug: walk to (x, z) and stand there a while. */
+  goTo(x: number, z: number): void {
+    this.gotoTarget = new THREE.Vector3(x, 0, z);
+    this.think = 0;
+  }
+
+  /**
+   * `active` false hides him (the world is folding); he reappears coming out of the door. `rise` is how far
+   * the hills have risen (1 when open), for his height.
+   */
+  update(dt: number, env: CharacterEnv, active: boolean, rise: number): void {
+    if (!this.ready || !this.sites) return;
+    this.clock += dt;
+    if (!active) {
+      this.object.visible = false;
+      this.axe.visible = false;
+      this.indoors = true;
+      this.activity = null;
+      this.route = null;
+      return;
+    }
+    this.axe.visible = true;
+    this.object.position.y = 0;
+    this.object.scale.y = 1;
+    void rise;
+
+    this.growNeeds(dt, env);
+    this.think -= dt;
+    if (this.think <= 0) {
+      this.think = 0.5;
+      this.decide(env);
+    }
+    const a = this.activity;
+    if (a) this.run(a, dt, env);
+    else this.brake(dt);
+
+    if (!this.indoors) {
+      this.body.update(dt);
+      this.object.visible = true;
+    } else this.object.visible = false;
+    this.poseAxe();
+  }
+
+  // ── needs and choices
+
+  private growNeeds(dt: number, env: CharacterEnv): void {
+    const n = this.needs;
+    n.chores = Math.min(1, n.chores + 0.008 * dt);
+    n.roam = Math.min(1, n.roam + 0.01 * dt);
+    n.warmth = Math.min(1, n.warmth + (0.005 + 0.008 * env.wind + 0.012 * env.rain + 0.006 * env.night) * dt);
+    const a = this.activity;
+    if (a?.phase === 'act') {
+      if (a.kind === 'fire') n.warmth = Math.max(0, n.warmth - 0.05 * dt);
+      if (a.kind === 'chop') n.chores = Math.max(0, n.chores - 0.035 * dt);
+      if (a.kind === 'meadow') n.roam = Math.max(0, n.roam - 0.03 * dt);
+    }
+    if (this.indoors) n.warmth = Math.max(0, n.warmth - 0.03 * dt);
+  }
+
+  private score(env: CharacterEnv): Record<ActivityKind, number> {
+    const n = this.needs;
+    const day = 1 - smooth(0.35, 0.6, env.night);
+    const dry = 1 - smooth(0.08, 0.3, env.rain);
+    const evening = smooth(0.1, 0.3, env.night) * (1 - smooth(0.5, 0.7, env.night));
+    const s: Record<ActivityKind, number> = {
+      home: (env.night > 0.55 ? 2 : 0) + (env.rain > 0.6 ? 1.4 : 0) + 0.05,
+      shelter: env.rain > 0.15 ? 1 + env.rain : 0,
+      fire: (0.1 + n.warmth + evening * 0.6) * dry,
+      chop: n.chores * day * dry,
+      meadow: n.roam * day * dry * (1 - 0.3 * env.wind),
+      goto: this.gotoTarget || this.activity?.kind === 'goto' ? 5 : 0,
+    };
+    // spent needs end their activity; something that just failed to route is left alone for a while
+    if (n.warmth < 0.04) s.fire = 0;
+    if (n.chores < 0.04) s.chop = 0;
+    if (n.roam < 0.04) s.meadow = 0;
+    for (const k of Object.keys(s) as ActivityKind[]) if ((this.lastFail[k] ?? -99) > this.clock - 15) s[k] = 0;
+    // sheltering from the rain: stay a little after it stops
+    if (env.rain < 0.1) this.dryFor += 0.5;
+    else this.dryFor = 0;
+    if (this.activity?.kind === 'shelter' && this.dryFor < 3) s.shelter = Math.max(s.shelter, 1);
+    return s;
+  }
+
+  private decide(env: CharacterEnv): void {
+    const s = this.score(env);
+    this.scores = s;
+    const cur = this.activity;
+    if (cur?.phase === 'leave') return;
+    let best: ActivityKind = 'home';
+    for (const k of Object.keys(s) as ActivityKind[]) if (s[k] > s[best]) best = k;
+    // a new debug destination while walking to the last one
+    if (this.gotoTarget && cur?.kind === 'goto') return this.start('goto', env);
+    if (cur && cur.kind === best) return;
+    // an activity in progress keeps a bonus, so small changes do not make him dither
+    const curScore = cur ? s[cur.kind] + (cur.kind === 'meadow' || cur.phase !== 'act' ? 0.25 : 0.3) : -1;
+    if (cur && s[best] < curScore) return;
+    if (cur && cur.phase === 'act' && cur.w > 0.05) {
+      // stand up / put the axe down first
+      cur.phase = 'leave';
+      cur.t = 0;
+      cur.next = best;
+      return;
+    }
+    this.start(best, env);
+  }
+
+  private start(kind: ActivityKind, env: CharacterEnv): void {
+    const S = this.sites!;
+    const b = this.body;
+    const doorStep = this.tmp.set(S.door.x + S.doorOut.x * 0.035, 0, S.door.z + S.doorOut.y * 0.035);
+    let goal: THREE.Vector3 | null = null, face: THREE.Vector3 | null = null;
+    let span = 20 + Math.random() * 10;
+    switch (kind) {
+      case 'home':
+        goal = doorStep.clone();
+        face = S.door.clone();
+        span = Infinity;
+        break;
+      case 'fire': {
+        // beside the log, then shuffle onto it
+        const out = this.tmp2.subVectors(S.seat, S.fire).setY(0).normalize();
+        goal = S.seat.clone().addScaledVector(out, 0.028);
+        face = S.fire.clone();
+        break;
+      }
+      case 'chop': {
+        const side = this.tmp2.set(-1, 0, 0.25).normalize();
+        goal = S.block.clone().addScaledVector(side, 0.034);
+        face = S.block.clone();
+        break;
+      }
+      case 'meadow':
+        goal = this.meadowSpot();
+        face = goal ? goal.clone().add(new THREE.Vector3(Math.random() - 0.5, 0, 0.6)) : null;
+        span = 5 + Math.random() * 5;
+        break;
+      case 'shelter': {
+        let bd = Infinity;
+        for (const sh of S.shelters) {
+          const d = Math.hypot(sh.at.x - b.pos.x, sh.at.z - b.pos.z);
+          if (d < bd) (bd = d), (goal = sh.at.clone()), (face = sh.face.clone());
+        }
+        span = Infinity;
+        break;
+      }
+      case 'goto':
+        goal = this.gotoTarget!.clone();
+        face = null;
+        span = 6;
+        this.gotoTarget = null;
+        break;
+    }
+    void env;
+    if (!goal) {
+      this.lastFail[kind] = this.clock;
+      return;
+    }
+    // coming out of the house first
+    if (this.indoors) {
+      if (kind === 'home') return;
+      this.indoors = false;
+      b.place(S.door.x, S.door.z, Math.atan2(S.doorOut.x, S.doorOut.y));
+      this.speed = 0;
+    }
+    const route = this.nav.findPath(b.pos.x, b.pos.z, goal.x, goal.z);
+    if (!route) {
+      this.lastFail[kind] = this.clock;
+      return;
+    }
+    const end = route.path.length - 2;
+    goal.set(route.path[end], 0, route.path[end + 1]);
+    this.setRoute(route);
+    this.activity = { kind, phase: 'travel', t: 0, goal, face, run: kind === 'shelter', span, w: 0 };
+  }
+
+  private meadowSpot(): THREE.Vector3 | null {
+    const b = this.body.pos;
+    for (let t = 0; t < 60; t++) {
+      const x = (Math.random() - 0.5) * (this.width - 0.12), z = DEPTH * (0.45 + Math.random() * 0.5);
+      if (Math.hypot(x - b.x, z - b.z) < 0.15) continue;
+      const c = this.nav.costAt(x, z);
+      if (c > 1.4) continue;
+      // with room around it
+      if (![[0.03, 0], [-0.03, 0], [0, 0.03], [0, -0.03]].every(([dx, dz]) => this.nav.free(x + dx, z + dz))) continue;
+      return new THREE.Vector3(x, 0, z);
+    }
+    return null;
+  }
+
+  // ── doing it
+
+  private run(a: Activity, dt: number, env: CharacterEnv): void {
+    const S = this.sites!;
+    const b = this.body;
+    a.t += dt;
+    const pose = b.pose;
+    pose.seat = null;
+    pose.crouch = 0;
+    pose.lean = 0;
+    pose.hands[0] = pose.hands[1] = null;
+    pose.feet[0] = pose.feet[1] = null;
+    pose.look = null;
+    switch (a.phase) {
+      case 'travel': {
+        a.w = 0;
+        const arrived = this.steer(dt, a.run ? RUN : WALK);
+        if (env.rain > 0.15 && !a.run) pose.lean = 0.1; // hunched in the rain
+        if (arrived) this.phase(a, 'turn');
+        break;
+      }
+      case 'turn': {
+        this.brake(dt);
+        const done = !a.face || this.turnTo(a.face, dt);
+        if (done || a.t > 2) this.phase(a, a.kind === 'home' ? 'enter' : 'act');
+        break;
+      }
+      case 'enter': {
+        // through the door
+        const to = this.tmp.set(S.door.x, 0, S.door.z);
+        const d = Math.hypot(to.x - b.pos.x, to.z - b.pos.z);
+        this.speed = WALK * 0.6;
+        b.heading += wrap(Math.atan2(to.x - b.pos.x, to.z - b.pos.z) - b.heading) * Math.min(1, dt * 8);
+        if (d > 0.004) b.pos.addScaledVector(b.forward, Math.min(d, this.speed * dt));
+        b.vel.copy(b.forward).multiplyScalar(this.speed);
+        if (d <= 0.004 || a.t > 3) {
+          this.indoors = true;
+          this.speed = 0;
+          b.vel.set(0, 0, 0);
+          this.phase(a, 'act');
+        }
+        break;
+      }
+      case 'act':
+        a.w = Math.min(1, a.w + dt / 0.8);
+        this.brake(dt);
+        this.perform(a, dt);
+        if (a.t > a.span) {
+          a.phase = 'leave';
+          a.t = 0;
+        }
+        break;
+      case 'leave':
+        a.w = Math.max(0, a.w - dt / 0.7);
+        this.brake(dt);
+        this.perform(a, dt);
+        if (a.w <= 0) {
+          this.activity = null;
+          const next = a.next;
+          this.think = 0;
+          if (next) this.start(next, env);
+        }
+        break;
+    }
+  }
+
+  private phase(a: Activity, p: Activity['phase']): void {
+    a.phase = p;
+    a.t = 0;
+  }
+
+  /** The pose for an activity, blended in by a.w. */
+  private perform(a: Activity, _dt: number): void {
+    const S = this.sites!;
+    const b = this.body, pose = b.pose, w = a.w;
+    const fwd = b.forward, right = b.right;
+    const t = this.clock;
+    switch (a.kind) {
+      case 'fire': {
+        // shuffle onto the log and sit, facing the fire; now and then hold the hands out to it
+        if (w > 0.3) pose.seat = S.seat;
+        const sitAt = this.tmp.copy(S.seat).lerp(a.goal, 1 - smooth(0.0, 0.6, w));
+        b.pos.x = sitAt.x;
+        b.pos.z = sitAt.z;
+        if (w > 0.3) {
+          for (let s = 0; s < 2; s++) pose.feet[s] = new THREE.Vector3().copy(S.seat).addScaledVector(fwd, 0.22 * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.075 * HEIGHT);
+          const warm = smooth(0.2, 0.5, Math.sin(t * 0.35) * 0.5 + 0.5);
+          if (warm > 0.05) {
+            for (let s = 0; s < 2; s++) {
+              pose.hands[s] = new THREE.Vector3().copy(S.seat).addScaledVector(fwd, (0.18 + 0.12 * warm) * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.06 * HEIGHT);
+              pose.hands[s]!.y += (0.32 + 0.1 * warm) * HEIGHT;
+            }
+          }
+        }
+        pose.look = S.fire;
+        break;
+      }
+      case 'chop':
+        this.chop(w, pose);
+        break;
+      case 'meadow': {
+        // look about; stretch now and then
+        const look = this.tmp.copy(b.pos).addScaledVector(fwd, 0.3).addScaledVector(right, Math.sin(t * 0.5) * 0.3);
+        look.y += 0.05;
+        pose.look = look;
+        const stretch = smooth(0.85, 1, Math.sin(t * 0.4 + 1)) * w;
+        if (stretch > 0.05) {
+          for (let s = 0; s < 2; s++) {
+            pose.hands[s] = b.shoulder[s].clone().addScaledVector(UP, (0.3 * HEIGHT) * stretch).addScaledVector(right, (s ? 1 : -1) * 0.02 * HEIGHT);
+          }
+        }
+        if (a.phase === 'act' && a.t > a.span && this.needs.roam > 0.1) {
+          // another spot
+          this.activity = null;
+          this.think = 0;
+        }
+        break;
+      }
+      case 'shelter': {
+        // arms folded, hunched, watching the rain
+        pose.lean = 0.12 * w;
+        const chest = this.tmp.copy(b.neck).addScaledVector(fwd, 0.09 * HEIGHT);
+        chest.y -= 0.12 * HEIGHT;
+        if (w > 0.1) for (let s = 0; s < 2; s++) pose.hands[s] = chest.clone().addScaledVector(right, (s ? -1 : 1) * 0.06 * HEIGHT);
+        pose.look = this.tmp2.copy(b.pos).addScaledVector(fwd, 0.3).addScaledVector(right, Math.sin(t * 0.3) * 0.2);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /** The axe stroke: raise over the head, swing down onto the block, pull it out, again. */
+  private axeGrip = new THREE.Vector3();
+  private axeDir = new THREE.Vector3(0, 1, 0);
+  private chop(w: number, pose: Body['pose']): void {
+    const S = this.sites!;
+    const b = this.body;
+    const fwd = b.forward;
+    const base = this.tmp.copy(b.pos);
+    // where the hands must be for the axe head to land on the block, for a handle direction (front, up)
+    const onBlock = (d0: number, d1: number) => {
+      const len = Math.hypot(d0, d1), reach = 0.34 * HEIGHT;
+      const front = (S.block.x - base.x) * fwd.x + (S.block.z - base.z) * fwd.z - (d0 / len) * reach;
+      const up = S.block.y + 0.002 - base.y - (d1 / len) * reach;
+      return [front / HEIGHT, up / HEIGHT];
+    };
+    // keyframes of (grip in front / up, handle direction in front / up), in body heights
+    const K = [
+      { u: 0, g: onBlock(0.45, -0.6), d: [0.45, -0.6] }, // axe resting in the block
+      { u: 0.42, g: [0.0, 1.02], d: [-0.6, 0.6] }, // raised over the head
+      { u: 0.52, g: [0.02, 1.05], d: [-0.4, 0.9] },
+      { u: 0.62, g: onBlock(0.7, -0.5), d: [0.7, -0.5] }, // strike
+      { u: 0.8, g: onBlock(0.55, -0.6), d: [0.55, -0.6] },
+      { u: 1, g: onBlock(0.45, -0.6), d: [0.45, -0.6] },
+    ];
+    const u = (this.clock * 0.55) % 1;
+    let i = 0;
+    while (i < K.length - 2 && K[i + 1].u <= u) i++;
+    const k0 = K[i], k1 = K[i + 1];
+    const f = ease((u - k0.u) / (k1.u - k0.u));
+    const g = [k0.g[0] + (k1.g[0] - k0.g[0]) * f, k0.g[1] + (k1.g[1] - k0.g[1]) * f];
+    const d = [k0.d[0] + (k1.d[0] - k0.d[0]) * f, k0.d[1] + (k1.d[1] - k0.d[1]) * f];
+    const strike = u > 0.55 && u < 0.85 ? 1 : 0;
+    const grip = this.axeGrip.copy(base).addScaledVector(fwd, g[0] * HEIGHT);
+    grip.y += g[1] * HEIGHT;
+    this.axeDir.copy(fwd).multiplyScalar(d[0]).addScaledVector(UP, d[1]).normalize();
+    if (w > 0.5) {
+      pose.hands[0] = grip.clone();
+      pose.hands[1] = grip.clone().addScaledVector(this.axeDir, 0.12 * HEIGHT);
+    } else {
+      // reach for it on the block
+      const at = this.tmp2.copy(S.block);
+      at.y += 0.3 * HEIGHT;
+      pose.hands[1] = at.clone();
+    }
+    pose.lean = 0.1 + strike * 0.25 * w - (u > 0.35 && u < 0.55 ? 0.08 : 0);
+    pose.crouch = 0.15 * w + strike * 0.15 * w;
+    pose.look = S.block;
+    for (let s = 0; s < 2; s++) pose.feet[s] = b.pos.clone().addScaledVector(b.right, (s ? 1 : -1) * 0.1 * HEIGHT).addScaledVector(fwd, (s ? -0.03 : 0.04) * HEIGHT);
+  }
+
+  private restAxe(): void {
+    this.poseAxe();
+  }
+
+  private poseAxe(): void {
+    const S = this.sites;
+    if (!S) return;
+    const held = !this.indoors && this.activity?.kind === 'chop' && (this.activity.phase === 'act' || this.activity.phase === 'leave') && this.activity.w > 0.5;
+    if (held) {
+      const b = this.body;
+      // along the stroke's handle direction, from the lower hand
+      const dir = this.tmp.copy(this.axeDir);
+      this.axe.position.copy(b.hand[0]).addScaledVector(dir, -0.03 * HEIGHT);
+      this.orientAxe(dir, b.right);
+    } else {
+      // stuck in the block: the head in it, the handle sticking up and out
+      const up = this.tmp.set(-0.35, 1, 0.25).normalize();
+      this.axe.position.copy(S.block).addScaledVector(up, 0.36 * HEIGHT);
+      this.axe.position.y += 0.002;
+      this.orientAxe(up.negate(), this.tmp2.set(0, 0, 1));
+    }
+  }
+
+  private orientAxe(dir: THREE.Vector3, side: THREE.Vector3): void {
+    const y = dir;
+    const x = side.clone().addScaledVector(y, -side.dot(y)).normalize();
+    const z = new THREE.Vector3().crossVectors(x, y);
+    this.axe.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  }
+
+  // ── walking
+
+  private setRoute(r: Route): void {
+    this.route = r;
+    this.along = 0;
+    const p = r.path;
+    this.lengths = [0];
+    for (let k = 2; k < p.length; k += 2) this.lengths.push(this.lengths[this.lengths.length - 1] + Math.hypot(p[k] - p[k - 2], p[k + 1] - p[k - 1]));
+  }
+
+  /** Point at distance s along the route. */
+  private pointAt(s: number, out: THREE.Vector3): THREE.Vector3 {
+    const p = this.route!.path, L = this.lengths;
+    if (s >= L[L.length - 1]) return out.set(p[p.length - 2], 0, p[p.length - 1]);
+    let i = 0;
+    while (i < L.length - 2 && L[i + 1] < s) i++;
+    const f = (s - L[i]) / Math.max(1e-9, L[i + 1] - L[i]);
+    return out.set(p[2 * i] + (p[2 * i + 2] - p[2 * i]) * f, 0, p[2 * i + 1] + (p[2 * i + 3] - p[2 * i + 1]) * f);
+  }
+
+  /** Steers along the route towards a point a little ahead (pure pursuit). True once there. */
+  private steer(dt: number, max: number): boolean {
+    const b = this.body, r = this.route;
+    if (!r) return true;
+    const p = r.path, L = this.lengths;
+    // progress: the closest point on the route, not going backwards
+    let best = this.along, bd = Infinity;
+    for (let i = 0; i < L.length - 1; i++) {
+      if (L[i + 1] < this.along - 0.01) continue;
+      const ax = p[2 * i], az = p[2 * i + 1], dx = p[2 * i + 2] - ax, dz = p[2 * i + 3] - az;
+      const len2 = dx * dx + dz * dz || 1e-9;
+      const f = THREE.MathUtils.clamp(((b.pos.x - ax) * dx + (b.pos.z - az) * dz) / len2, 0, 1);
+      const d = Math.hypot(ax + dx * f - b.pos.x, az + dz * f - b.pos.z);
+      if (d < bd - 1e-6) (bd = d), (best = L[i] + f * Math.sqrt(len2));
+      if (L[i] > this.along + 0.15) break;
+    }
+    this.along = Math.max(this.along, best);
+    const total = L[L.length - 1];
+    const end = this.pointAt(total, this.tmp2);
+    const left = Math.hypot(end.x - b.pos.x, end.z - b.pos.z);
+    if (left < ARRIVE) {
+      this.brake(dt);
+      return this.speed < 0.01;
+    }
+    this.pointAt(this.along + (max > WALK ? 1.5 : 1) * LOOKAHEAD, this.carrot);
+    const want = Math.atan2(this.carrot.x - b.pos.x, this.carrot.z - b.pos.z);
+    const err = wrap(want - b.heading);
+    b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * dt, TURN * dt));
+    // slow for sharp turns and on the way in
+    const target = max * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.25 + left / 0.05);
+    this.speed += THREE.MathUtils.clamp(target - this.speed, -ACCEL * 2 * dt, ACCEL * dt);
+    b.pos.addScaledVector(b.forward, this.speed * dt);
+    b.vel.copy(b.forward).multiplyScalar(this.speed);
+    return false;
+  }
+
+  private brake(dt: number): void {
+    const b = this.body;
+    this.speed = Math.max(0, this.speed - ACCEL * 3 * dt);
+    if (this.speed > 0) b.pos.addScaledVector(b.forward, this.speed * dt);
+    b.vel.copy(b.forward).multiplyScalar(this.speed);
+  }
+
+  /** Turns towards a point; true once facing it. */
+  private turnTo(p: THREE.Vector3, dt: number): boolean {
+    const b = this.body;
+    const err = wrap(Math.atan2(p.x - b.pos.x, p.z - b.pos.z) - b.heading);
+    b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * 0.6 * dt, TURN * 0.6 * dt));
+    return Math.abs(err) < 0.08;
+  }
+
+  /** For debug views: the steering target. */
+  get lookahead(): THREE.Vector3 | null {
+    return this.activity?.phase === 'travel' ? this.carrot : null;
+  }
+
+  dispose(): void {
+    this.object.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+  }
+}

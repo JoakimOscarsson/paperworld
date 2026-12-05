@@ -7,8 +7,10 @@ import * as THREE from 'three';
 import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
-import { HUT_VIEW, SITES, DEPTH, INSET, BASE, toSlab } from './terrain';
-import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Prop, type Scatter } from './scenery';
+import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
+import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Footprint, type Prop, type Scatter } from './scenery';
+import { Character, type CharacterSites } from './character';
+import type { Obstacle } from './nav';
 import { Sky } from './sky';
 import { PaperTint } from './paper';
 import { Smoke, type SmokeSource } from './smoke';
@@ -153,6 +155,78 @@ export function createWorld(): World {
   for (const p of placed) bridge.surface.add(p.prop.object);
   for (const s of scatters) bridge.surface.add(s.object);
 
+  // ── the villager who lives here (character.ts): walks around the things on the slab, goes about his day
+  const villager = new Character();
+  bridge.surface.add(villager.object, villager.axe);
+  root.userData.debug.character = villager;
+  /** A point in a placed prop's own coordinates, on the slab. */
+  const onSlab = (it: Placed, v: { x: number; y?: number; z: number }) => {
+    const c = Math.cos(it.rot), s = Math.sin(it.rot), k = view.zoom;
+    return new THREE.Vector3(it.x + (v.x * c + v.z * s) * k, it.y + (v.y ?? 0) * k, it.z + (-v.x * s + v.z * c) * k);
+  };
+  function layoutVillager(W: number): void {
+    const obstacles: Obstacle[] = [];
+    for (const it of placed) {
+      if (!it.inside) continue;
+      for (const f of (it.prop.object.userData.footprint ?? []) as Footprint[]) {
+        const at = onSlab(it, f);
+        if ('r' in f) obstacles.push({ x: at.x, z: at.z, r: f.r * view.zoom });
+        else obstacles.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, rot: it.rot + (f.rot ?? 0) });
+      }
+    }
+    // tree trunks (and the low branches of the conifers) and rocks
+    for (const sc of scatters) {
+      if (sc === grass) continue;
+      const kind = (sc as Scatter & { kind?: string }).kind;
+      sc.items.forEach((item, i) => {
+        const at = sc.slab[i];
+        if (!at.inside) return;
+        const r = (kind === 'conifer' ? 0.16 * item.s[0] : kind === 'birch' ? 0.05 * item.s[0] : 0.85 * Math.max(item.s[0], item.s[2])) * view.zoom;
+        obstacles.push({ x: at.x, z: at.z, r });
+      });
+    }
+    const [cab, store, fire, pile] = placed;
+    const sp = (it: Placed) => it.prop.object.userData.spots;
+    const door = onSlab(cab, sp(cab).door);
+    const out = onSlab(cab, { x: 0, z: 1 }).sub(onSlab(cab, { x: 0, z: 0 }));
+    const shelters: CharacterSites['shelters'] = [];
+    for (const it of [cab, store]) {
+      if (!it.inside) continue;
+      const centre = onSlab(it, { x: 0, z: 0 });
+      for (const e of sp(it).eaves as THREE.Vector3[]) {
+        const at = onSlab(it, e);
+        shelters.push({ at, face: at.clone().multiplyScalar(2).sub(centre) });
+      }
+    }
+    // under the bigger trees at the edge of the woods
+    for (const sc of scatters) {
+      if ((sc as Scatter & { kind?: string }).kind === undefined) continue;
+      sc.items.forEach((item, i) => {
+        const at = sc.slab[i];
+        if (!at.inside || item.s[0] < 0.11 || at.z < 0.15) return;
+        const spot = new THREE.Vector3(at.x, 0, at.z + item.s[0] * 0.3);
+        shelters.push({ at: spot, face: spot.clone().add(new THREE.Vector3(0, 0, 1)) });
+      });
+    }
+    villager.layout(
+      W,
+      (x, z) => bridge.land.sample(x, z),
+      (x, z) => {
+        const [lx, lz] = toLand(view, x, z);
+        return ground(lx, lz).path;
+      },
+      obstacles,
+      {
+        door,
+        doorOut: new THREE.Vector2(out.x, out.z).normalize(),
+        seat: onSlab(fire, sp(fire).seat),
+        fire: onSlab(fire, { x: 0, z: 0 }),
+        block: onSlab(pile, sp(pile).block),
+        shelters,
+      },
+    );
+  }
+
   let aspect = 0;
   let open = false;
   let progress = 0;
@@ -182,6 +256,7 @@ export function createWorld(): World {
     rain.slabBottom = -0.5 + INSET - BASE - DECK;
     rain.layout(W, DEPTH);
     clouds.layout(W, DEPTH, (rain.slabTop + rain.slabBottom) / 2);
+    layoutVillager(W);
   }
 
   function apply(p: number): void {
@@ -275,6 +350,9 @@ export function createWorld(): World {
         cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
         cloudShadows.light.copy(sky.lightDir);
       }
+      // how hard it rains (on average over the world), for the villager
+      const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
+      villager.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength }, p >= 0.97, bridge.rise);
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
     },

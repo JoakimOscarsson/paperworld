@@ -1,0 +1,387 @@
+/**
+ * The character's body: a stand-in "rag doll" of capsules on a skeleton of joint positions, posed
+ * procedurally every frame. No keyframed clips: the pose is built from what he is doing, in layers:
+ *
+ *  1. stepping: each foot is planted on the terrain and stays put until it steps; a step is triggered when
+ *     a foot is too far from where it should be (walking makes that happen every half stride, alternating;
+ *     turning on the spot or shifting stance makes small steps). So feet never slide over the ground.
+ *  2. pelvis and torso: the pelvis follows the body's position at hip height (lowered so both legs reach
+ *     their feet, bobbing with the steps, dropping into a seat or a crouch); the torso leans with speed.
+ *  3. limbs: legs reach from the hips to the planted ankles and arms from the shoulders to their hand
+ *     targets, by two-bone IK (knees bend forward, elbows back).
+ *  4. smoothing: pelvis, lean and hand targets follow their targets through exponential springs, so
+ *     changes of pose blend instead of snapping.
+ *
+ * The controller (character.ts) moves `pos`, `heading` and `vel` and fills in `pose`. Everything is in
+ * slab space (the bridge surface: y up from the soil top), where `ground(x, z)` is the terrain height.
+ */
+import * as THREE from 'three';
+import { mat } from './build';
+
+/** Standing height, card units: a little over the cabin door's 0.09 would be to scale; a touch larger reads better. */
+export const HEIGHT = 0.078;
+const H = HEIGHT;
+const ANKLE = 0.035 * H;
+const THIGH = 0.235 * H;
+const SHIN = 0.235 * H;
+const LEG = THIGH + SHIN;
+const HIP_W = 0.055 * H;
+/** Pelvis centre above the hip joints. */
+const PELVIS_UP = 0.02 * H;
+const SPINE = 0.28 * H;
+const SHOULDER_W = 0.115 * H;
+const UPPER_ARM = 0.165 * H;
+const FOREARM = 0.16 * H;
+const NECK = 0.04 * H;
+const HEAD_R = 0.062 * H;
+const FOOT_W = 0.06 * H;
+const FOOT_L = 0.13 * H;
+/** How far the body reaches out from its centre line (for keeping clear of things). */
+export const BODY_RADIUS = 0.1 * H;
+
+/** What the controller asks of the body this frame (all optional; null / 0 = default walking or standing). */
+export interface PoseInput {
+  /** 0..1 how far to crouch. */
+  crouch: number;
+  /** Sit on this point (slab space) instead of standing. */
+  seat: THREE.Vector3 | null;
+  /** Extra forward lean of the torso, radians-ish. */
+  lean: number;
+  /** Where the hands should go (slab space), or null to swing them naturally. */
+  hands: [THREE.Vector3 | null, THREE.Vector3 | null];
+  /** Where the feet should stand (ground points), or null for a normal stance under the body. */
+  feet: [THREE.Vector3 | null, THREE.Vector3 | null];
+  /** A point to look at, or null to look ahead. */
+  look: THREE.Vector3 | null;
+}
+
+interface Foot {
+  /** Ground point under the ankle. */
+  pos: THREE.Vector3;
+  yaw: number;
+  swing: boolean;
+  t: number;
+  dur: number;
+  from: THREE.Vector3;
+  fromYaw: number;
+}
+
+const UP = new THREE.Vector3(0, 1, 0);
+const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+const _sx = new THREE.Vector3(), _sy = new THREE.Vector3(), _sz = new THREE.Vector3();
+
+/** Two-bone IK: from `root` towards `target` with bone lengths l1, l2; the middle joint bends towards `pole`. */
+function ik(root: THREE.Vector3, target: THREE.Vector3, l1: number, l2: number, pole: THREE.Vector3, mid: THREE.Vector3, end: THREE.Vector3): void {
+  const dir = _a.subVectors(target, root);
+  let len = dir.length();
+  if (len < 1e-6) dir.set(0, -1, 0), (len = 1e-6);
+  dir.divideScalar(len);
+  len = Math.min(l1 + l2 - 1e-5, Math.max(Math.abs(l1 - l2) + 1e-5, len));
+  end.copy(root).addScaledVector(dir, len);
+  const ca = (l1 * l1 + len * len - l2 * l2) / (2 * l1 * len);
+  const sa = Math.sqrt(Math.max(0, 1 - ca * ca));
+  const bend = _b.copy(pole).addScaledVector(dir, -pole.dot(dir));
+  if (bend.lengthSq() < 1e-10) bend.set(0, 0, 1).addScaledVector(dir, -dir.z);
+  bend.normalize();
+  mid.copy(root).addScaledVector(dir, l1 * ca).addScaledVector(bend, l1 * sa);
+}
+
+const follow = (k: number, dt: number) => 1 - Math.exp(-k * dt);
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+const ease = (t: number) => t * t * (3 - 2 * t);
+
+/** A capsule drawn between two joints. */
+class Segment {
+  readonly mesh: THREE.Mesh;
+  constructor(len: number, radius: number, material: THREE.Material, flat = 1) {
+    const geo = new THREE.CapsuleGeometry(radius, Math.max(1e-4, len), 3, 8);
+    geo.scale(1, 1, flat);
+    this.mesh = new THREE.Mesh(geo, material);
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+  }
+  /** Spans a → b; `front` (optional) turns its flat side to face that way. */
+  set(a: THREE.Vector3, b: THREE.Vector3, front?: THREE.Vector3): void {
+    // own scratch vectors: a and b are often the shared ones
+    this.mesh.position.addVectors(a, b).multiplyScalar(0.5);
+    const y = _sy.subVectors(b, a).normalize();
+    const z = front ? _sz.copy(front) : Math.abs(y.z) < 0.9 ? _sz.set(0, 0, 1) : _sz.set(1, 0, 0);
+    z.addScaledVector(y, -z.dot(y)).normalize();
+    _m.makeBasis(_sx.crossVectors(y, z), y, z);
+    this.mesh.quaternion.setFromRotationMatrix(_m);
+  }
+}
+
+export class Body {
+  readonly object = new THREE.Group();
+  /** The point on the ground under the body's centre, and which way he faces (0 = +z, the viewer). */
+  readonly pos = new THREE.Vector3();
+  heading = 0;
+  /** Ground velocity, for stepping and leaning. */
+  readonly vel = new THREE.Vector3();
+  readonly pose: PoseInput = { crouch: 0, seat: null, lean: 0, hands: [null, null], feet: [null, null], look: null };
+
+  // joints, slab space
+  readonly pelvis = new THREE.Vector3();
+  readonly neck = new THREE.Vector3();
+  readonly head = new THREE.Vector3();
+  readonly shoulder = [new THREE.Vector3(), new THREE.Vector3()];
+  readonly elbow = [new THREE.Vector3(), new THREE.Vector3()];
+  readonly hand = [new THREE.Vector3(), new THREE.Vector3()];
+  readonly hip = [new THREE.Vector3(), new THREE.Vector3()];
+  readonly knee = [new THREE.Vector3(), new THREE.Vector3()];
+  readonly ankle = [new THREE.Vector3(), new THREE.Vector3()];
+  readonly toe = [new THREE.Vector3(), new THREE.Vector3()];
+
+  private feet: Foot[] = [0, 1].map(() => ({ pos: new THREE.Vector3(), yaw: 0, swing: false, t: 0, dur: 0.4, from: new THREE.Vector3(), fromYaw: 0 }));
+  private lastStep = 1;
+  private sit = 0;
+  private crouch = 0;
+  private lean = 0;
+  private handT = [new THREE.Vector3(), new THREE.Vector3()];
+  private handW = [0, 0];
+  private lookYaw = 0;
+  private bob = 0;
+  private time = 0;
+  private placed = false;
+
+  private parts: {
+    torso: Segment; hips: Segment; head: THREE.Mesh; nose: THREE.Mesh;
+    upper: Segment[]; fore: Segment[]; thigh: Segment[]; shin: Segment[]; foot: Segment[]; handBall: THREE.Mesh[];
+  };
+
+  constructor(private ground: (x: number, z: number) => number) {
+    const tunic = mat('#8a4b38');
+    const trousers = mat('#4d4437');
+    const skin = mat('#d6ae88');
+    const boots = mat('#3b3027');
+    const hair = mat('#5b3f2a');
+    const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
+      const s = new Segment(len, r, m, flat);
+      this.object.add(s.mesh);
+      return s;
+    };
+    const ball = (r: number, m: THREE.Material) => {
+      const b = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), m);
+      b.castShadow = b.receiveShadow = true;
+      this.object.add(b);
+      return b;
+    };
+    const head = ball(HEAD_R, skin);
+    // a mop of hair and a nose, so which way he looks reads at a glance
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(HEAD_R * 1.08, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, HEAD_R * 0.12, -HEAD_R * 0.12), hair);
+    cap.castShadow = true;
+    head.add(cap);
+    const nose = new THREE.Mesh(new THREE.SphereGeometry(HEAD_R * 0.28, 6, 4), skin);
+    nose.position.set(0, -HEAD_R * 0.05, HEAD_R * 0.95);
+    head.add(nose);
+    this.parts = {
+      torso: seg(SPINE - 0.11 * H, 0.105 * H, tunic, 0.72),
+      hips: seg(2 * HIP_W, 0.07 * H, tunic, 0.8),
+      head,
+      nose,
+      upper: [0, 1].map(() => seg(UPPER_ARM, 0.035 * H, tunic)),
+      fore: [0, 1].map(() => seg(FOREARM - 0.02 * H, 0.03 * H, tunic)),
+      thigh: [0, 1].map(() => seg(THIGH, 0.045 * H, trousers)),
+      shin: [0, 1].map(() => seg(SHIN, 0.036 * H, trousers)),
+      foot: [0, 1].map(() => seg(FOOT_L, 0.03 * H, boots)),
+      handBall: [0, 1].map(() => ball(0.035 * H, skin)),
+    };
+  }
+
+  /** Puts him at `pos` facing `heading`, feet planted, with no blending (appearing, or after a relayout). */
+  place(x: number, z: number, heading: number): void {
+    this.pos.set(x, this.ground(x, z), z);
+    this.heading = heading;
+    this.vel.set(0, 0, 0);
+    for (let s = 0; s < 2; s++) {
+      const f = this.feet[s];
+      this.stance(s, f.pos);
+      f.yaw = heading;
+      f.swing = false;
+    }
+    this.placed = false;
+  }
+
+  get forward(): THREE.Vector3 {
+    return new THREE.Vector3(Math.sin(this.heading), 0, Math.cos(this.heading));
+  }
+  /** His right (the viewer's left when he faces the viewer). */
+  get right(): THREE.Vector3 {
+    return new THREE.Vector3(-Math.cos(this.heading), 0, Math.sin(this.heading));
+  }
+  /** 0 = left, 1 = right. */
+  private sign(s: number): number {
+    return s === 0 ? -1 : 1;
+  }
+
+  /** Where foot s should stand now (ground point), ignoring stepping. */
+  private stance(s: number, out: THREE.Vector3): THREE.Vector3 {
+    const o = this.pose.feet[s];
+    if (o) out.copy(o);
+    else out.copy(this.pos).addScaledVector(this.right, this.sign(s) * FOOT_W);
+    out.y = this.ground(out.x, out.z);
+    return out;
+  }
+
+  update(dt: number): void {
+    this.time += dt;
+    const fwd = this.forward, right = this.right;
+    const speed = Math.hypot(this.vel.x, this.vel.z);
+    const run = THREE.MathUtils.smoothstep(speed, 0.07, 0.11);
+    this.pos.y = this.ground(this.pos.x, this.pos.z);
+
+    // ── 1. stepping
+    const dur = THREE.MathUtils.clamp(0.62 - speed * 3, 0.24, 0.5);
+    const want = _a;
+    let swinging = -1;
+    for (let s = 0; s < 2; s++) {
+      const f = this.feet[s];
+      if (!f.swing) continue;
+      swinging = s;
+      f.t = Math.min(1, f.t + dt / f.dur);
+      // aim where the foot should be when it lands, plus half a step's lead, so it lands ahead of the body
+      this.stance(s, want).addScaledVector(this.vel, (1 - f.t) * f.dur + f.dur * 0.5);
+      want.y = this.ground(want.x, want.z);
+      const e = ease(f.t);
+      const lift = (0.07 + 0.05 * run) * H + Math.max(0, Math.max(f.from.y, want.y) - THREE.MathUtils.lerp(f.from.y, want.y, e));
+      f.pos.lerpVectors(f.from, want, e);
+      f.pos.y += lift * Math.sin(Math.PI * f.t);
+      f.yaw = f.fromYaw + wrap(this.heading - f.fromYaw) * e;
+      if (f.t >= 1) {
+        f.swing = false;
+        f.pos.copy(want);
+        this.lastStep = s;
+        swinging = -1;
+      }
+    }
+    if (swinging < 0) {
+      // walking: the feet take turns; standing: whichever is furthest off steps, if it is far enough off
+      const moving = speed > 0.004;
+      const err = [0, 0];
+      for (let s = 0; s < 2; s++) {
+        const f = this.feet[s];
+        this.stance(s, want).addScaledVector(this.vel, dur * 0.5);
+        err[s] = Math.hypot(want.x - f.pos.x, want.z - f.pos.z) + 0.12 * H * Math.abs(wrap(this.heading - f.yaw));
+        if (err[s] > 0.6 * H) {
+          // far off (just appeared, or relaid out): put it there
+          f.pos.copy(want);
+          f.yaw = this.heading;
+          err[s] = 0;
+        }
+      }
+      const pick = moving ? 1 - this.lastStep : err[0] > err[1] ? 0 : 1;
+      if (err[pick] > (moving ? 0.002 : 0.09 * H)) {
+        const f = this.feet[pick];
+        f.swing = true;
+        f.t = 0;
+        f.dur = moving ? dur : 0.3;
+        f.from.copy(f.pos);
+        f.fromYaw = f.yaw;
+      }
+    }
+
+    // ── 2. pelvis and torso
+    const p = this.pose;
+    const k = follow(10, dt);
+    this.sit += ((p.seat ? 1 : 0) - this.sit) * follow(4, dt);
+    this.crouch += (p.crouch - this.crouch) * follow(6, dt);
+    const swing = this.feet.find((f) => f.swing);
+    const bobT = swing ? Math.sin(Math.PI * swing.t) : 0;
+    this.bob += (bobT - this.bob) * follow(20, dt);
+    const target = _b.copy(this.pos);
+    target.y += LEG + ANKLE + PELVIS_UP - 0.03 * H - this.crouch * 0.22 * H + (this.bob - 0.5) * 0.02 * H * Math.min(1, speed / 0.03);
+    target.addScaledVector(fwd, -this.crouch * 0.05 * H);
+    if (p.seat) {
+      _c.copy(p.seat);
+      _c.y += 0.05 * H;
+      target.lerp(_c, this.sit);
+    } else if (this.sit > 0.01) target.y -= this.sit * 0.3 * H;
+    if (!this.placed) this.pelvis.copy(target);
+    else this.pelvis.lerp(target, k);
+    // both legs must reach their feet: drop the pelvis if needed
+    for (let s = 0; s < 2; s++) {
+      const a = this.feet[s].pos;
+      const hx = this.pelvis.x + right.x * this.sign(s) * HIP_W - a.x, hz = this.pelvis.z + right.z * this.sign(s) * HIP_W - a.z;
+      const reach = LEG * 0.995;
+      const top = a.y + ANKLE + PELVIS_UP + Math.sqrt(Math.max(0, reach * reach - hx * hx - hz * hz));
+      if (this.pelvis.y > top) this.pelvis.y = top;
+    }
+    const leanTarget = 0.05 + speed * 1.6 + run * 0.12 + p.lean + this.crouch * 0.35 + this.sit * 0.08;
+    this.lean += (leanTarget - this.lean) * follow(6, dt);
+    const spine = _c.copy(UP).addScaledVector(fwd, Math.tan(Math.min(1.2, this.lean))).normalize();
+    // breathing
+    const breathe = 1 + 0.01 * Math.sin(this.time * 1.7);
+    this.neck.copy(this.pelvis).addScaledVector(spine, SPINE * breathe);
+    // head: turned towards what he looks at (within reason)
+    let yaw = 0;
+    if (p.look) yaw = THREE.MathUtils.clamp(wrap(Math.atan2(p.look.x - this.pelvis.x, p.look.z - this.pelvis.z) - this.heading), -1.3, 1.3);
+    this.lookYaw += (yaw - this.lookYaw) * follow(5, dt);
+    const headUp = _d.copy(spine).lerp(UP, 0.5).normalize();
+    this.head.copy(this.neck).addScaledVector(headUp, NECK + HEAD_R);
+    for (let s = 0; s < 2; s++) {
+      const sg = this.sign(s);
+      this.hip[s].copy(this.pelvis).addScaledVector(right, sg * HIP_W).addScaledVector(UP, -PELVIS_UP);
+      this.shoulder[s].copy(this.neck).addScaledVector(right, sg * SHOULDER_W).addScaledVector(spine, -0.035 * H);
+    }
+
+    // ── 3. limbs
+    const pole = new THREE.Vector3();
+    for (let s = 0; s < 2; s++) {
+      const sg = this.sign(s);
+      const f = this.feet[s];
+      const ankleAt = _a.copy(f.pos);
+      ankleAt.y += ANKLE;
+      pole.copy(fwd).addScaledVector(right, sg * 0.15);
+      ik(this.hip[s], ankleAt, THIGH, SHIN, pole, this.knee[s], this.ankle[s]);
+      const fy = f.yaw;
+      this.toe[s].set(this.ankle[s].x + Math.sin(fy) * FOOT_L * 0.8, this.ankle[s].y - ANKLE * 0.6, this.ankle[s].z + Math.cos(fy) * FOOT_L * 0.8);
+
+      // hands: swinging opposite to the leg on the same side, or reaching for a target
+      const swingT = _b.copy(this.shoulder[s]);
+      const off = THREE.MathUtils.clamp((f.pos.x - this.pos.x) * fwd.x + (f.pos.z - this.pos.z) * fwd.z, -0.25 * H, 0.25 * H);
+      swingT.y -= (UPPER_ARM + FOREARM) * (0.93 - 0.3 * run);
+      swingT.addScaledVector(fwd, -off * 0.9 + run * 0.08 * H).addScaledVector(right, sg * 0.03 * H);
+      if (this.sit > 0.5) swingT.copy(this.knee[s]).addScaledVector(UP, 0.02 * H);
+      const want = p.hands[s];
+      this.handW[s] += ((want ? 1 : 0) - this.handW[s]) * follow(6, dt);
+      if (want) this.handT[s].lerp(want, this.placed ? follow(14, dt) : 1);
+      const goal = _b.lerp(this.handT[s], this.handW[s]);
+      pole.copy(fwd).multiplyScalar(-1).addScaledVector(right, sg * 0.6).addScaledVector(UP, -0.4);
+      ik(this.shoulder[s], goal, UPPER_ARM, FOREARM, pole, this.elbow[s], this.hand[s]);
+    }
+    this.placed = true;
+    this.draw(fwd, spine);
+  }
+
+  private draw(fwd: THREE.Vector3, spine: THREE.Vector3): void {
+    const P = this.parts;
+    const chestTop = _a.copy(this.neck).addScaledVector(spine, -0.055 * H);
+    const chestBot = _b.copy(this.pelvis).addScaledVector(spine, 0.055 * H);
+    P.torso.set(chestBot, chestTop, fwd);
+    P.hips.set(this.hip[0], this.hip[1], fwd);
+    P.hips.mesh.position.addScaledVector(UP, 0.02 * H);
+    P.head.position.copy(this.head);
+    P.head.rotation.set(0, this.heading + this.lookYaw, 0);
+    P.head.rotation.x = 0;
+    for (let s = 0; s < 2; s++) {
+      P.upper[s].set(this.shoulder[s], this.elbow[s]);
+      P.fore[s].set(this.elbow[s], this.hand[s]);
+      P.handBall[s].position.copy(this.hand[s]);
+      P.thigh[s].set(this.hip[s], this.knee[s]);
+      P.shin[s].set(this.knee[s], this.ankle[s]);
+      const heel = _c.copy(this.ankle[s]);
+      heel.y -= ANKLE * 0.5;
+      const fy = this.feet[s].yaw;
+      heel.x -= Math.sin(fy) * FOOT_L * 0.2;
+      heel.z -= Math.cos(fy) * FOOT_L * 0.2;
+      P.foot[s].set(heel, this.toe[s]);
+    }
+  }
+
+  /** The planted (or swinging) foot positions, for debug views. */
+  get footPositions(): THREE.Vector3[] {
+    return this.feet.map((f) => f.pos);
+  }
+}
