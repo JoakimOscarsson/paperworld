@@ -28,6 +28,15 @@ export interface Solid {
  */
 export type Footprint = { x: number; z: number; r: number } | { x: number; z: number; hx: number; hz: number; rot?: number };
 
+/** A flat raised top (in the prop's own coordinates, height y above its base) to walk on. */
+export interface Surface {
+  x: number;
+  z: number;
+  hx: number;
+  hz: number;
+  y: number;
+}
+
 /** What a prop's animation may react to. Vectors are in the prop's parent space (the bridge surface). */
 export interface PropEnv {
   /** 0 by day, 1 at night */
@@ -49,7 +58,7 @@ const T = textures();
 const M = {
   log: mat('#8a6e52', { map: T.wood, tile: 10 }),
   log2: mat('#7c6249', { map: T.wood, tile: 10 }),
-  core: mat('#3a2c20'),
+  core: mat('#1d1610'),
   plank: mat('#866a4e', { map: T.wood, tile: 9 }),
   plank2: mat('#765d45', { map: T.wood, tile: 9 }),
   door: mat('#4f3c2b', { map: T.wood, tile: 12 }),
@@ -90,12 +99,27 @@ export function cabin(): Prop {
   const logZ = cyl(r, r, 1).rotateX(Math.PI / 2);
   const R = rng(3);
   b.add(box(W + 0.035, f, D + 0.035), M.stone, xf([0, f / 2, 0]));
-  b.add(box(W - 0.01, H + r - f, D - 0.01), M.core, xf([0, (H + r + f) / 2, 0]));
+  // the doorway: an opening through the front wall's lower logs into a dark entry behind it
+  const dx = -0.04, dw = 0.058, dh = 0.092, half = dw / 2 + 0.002;
+  const cw = W - 0.01, cd = D - 0.01, ch = H + r - f, entry = 0.068;
+  const coreBox = (x0: number, x1: number, z0: number, z1: number, y0: number, y1: number) =>
+    b.add(box(x1 - x0, y1 - y0, z1 - z0), M.core, xf([(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2]));
+  coreBox(-cw / 2, dx - half, -cd / 2, cd / 2, f, f + ch);
+  coreBox(dx + half, cw / 2, -cd / 2, cd / 2, f, f + ch);
+  coreBox(dx - half, dx + half, -cd / 2, cd / 2 - entry, f, f + ch);
+  coreBox(dx - half, dx + half, cd / 2 - entry, cd / 2, f + dh, f + ch);
   for (let i = 0; i < rows; i++) {
     for (const s of [-1, 1]) {
       // logs vary a little in thickness and length, like hewn timber
       const k = 0.94 + R() * 0.1;
-      b.add(logX, R() < 0.5 ? M.log : M.log2, xf([(R() - 0.5) * 0.01, f + r + i * 2 * r, (s * D) / 2], [0, 0, 0], [W + 0.045 + R() * 0.02, k, k]));
+      const x0 = (R() - 0.5) * 0.01, len = W + 0.045 + R() * 0.02, m = R() < 0.5 ? M.log : M.log2;
+      const y = f + r + i * 2 * r;
+      if (s > 0 && y - r < f + dh - 0.002) {
+        // cut for the doorway
+        const a = x0 - len / 2, e = x0 + len / 2;
+        b.add(logX, m, xf([(a + dx - half) / 2, y, (s * D) / 2], [0, 0, 0], [dx - half - a, k, k]));
+        b.add(logX, m, xf([(dx + half + e) / 2, y, (s * D) / 2], [0, 0, 0], [e - dx - half, k, k]));
+      } else b.add(logX, m, xf([x0, y, (s * D) / 2], [0, 0, 0], [len, k, k]));
       b.add(logZ, R() < 0.5 ? M.log2 : M.log, xf([(s * W) / 2, f + 2 * r + i * 2 * r, (R() - 0.5) * 0.01], [0, 0, 0], [k, k, D + 0.045 + R() * 0.02]));
     }
   }
@@ -109,23 +133,39 @@ export function cabin(): Prop {
 
   // door with frame and handle, a window, a step stone
   const zf = D / 2 + r + 0.002;
-  b.add(box(0.058, 0.092, 0.008), M.door, xf([-0.04, f + 0.046, zf]));
-  for (const s of [-1, 1]) b.add(box(0.008, 0.1, 0.01), M.trim, xf([-0.04 + s * 0.033, f + 0.05, zf + 0.001]));
-  b.add(box(0.074, 0.01, 0.01), M.trim, xf([-0.04, f + 0.1, zf + 0.001]));
-  b.add(new THREE.SphereGeometry(0.004, 8, 6), M.iron, xf([-0.02, f + 0.045, zf + 0.006]));
+  for (const s of [-1, 1]) b.add(box(0.008, 0.1, 0.01), M.trim, xf([dx + s * 0.033, f + 0.05, zf + 0.001]));
+  b.add(box(0.074, 0.01, 0.01), M.trim, xf([dx, f + 0.1, zf + 0.001]));
   const glass = mat('#2a2622', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.3 });
   b.add(box(0.046, 0.038, 0.008), glass, xf([0.075, f + 0.08, zf]));
   b.add(box(0.05, 0.005, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
   b.add(box(0.005, 0.042, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
   b.add(box(0.056, 0.008, 0.016), M.trim, xf([0.075, f + 0.058, zf + 0.004]));
-  b.add(box(0.075, 0.01, 0.035), M.stone, xf([-0.04, 0.005, D / 2 + 0.04]));
+  b.add(box(0.075, 0.01, 0.035), M.stone, xf([dx, 0.005, D / 2 + 0.04]));
 
   const g = b.build();
+  // the door leaf, hinged on its left edge in the middle of the wall; it swings inwards (rotation.y > 0)
+  const hinge = new THREE.Group();
+  hinge.position.set(dx - dw / 2, f, D / 2 + 0.002);
+  const leaf = new THREE.Mesh(box(dw, dh, 0.008).translate(dw / 2, dh / 2, 0), M.door);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.004, 8, 6), M.iron);
+  knob.position.set(dw - 0.01, 0.045, 0.006);
+  const knobIn = new THREE.Object3D();
+  knobIn.position.set(dw - 0.01, 0.045, -0.006);
+  leaf.add(knob, knobIn);
+  leaf.castShadow = leaf.receiveShadow = knob.castShadow = true;
+  hinge.add(leaf);
+  g.add(hinge);
+  g.userData.door = { hinge, knob, knobIn };
   g.userData.smokeFrom = new THREE.Vector3(chx, chTop + 0.006, chz);
   g.userData.solid = { halfX: W / 2 + 0.045, halfZ: (D + 2 * r) / 2 + 0.045, eave: top, ridge: ridgeY } satisfies Solid;
   g.userData.footprint = [{ x: 0, z: 0, hx: (W + 0.045) / 2, hz: (D + 2 * r + 0.02) / 2 }] satisfies Footprint[];
   // the door (its foot, on the front wall), and dry spots under the front eaves
-  g.userData.spots = { door: new THREE.Vector3(-0.04, 0, zf), eaves: [new THREE.Vector3(0.085, 0, zf + 0.032), new THREE.Vector3(-0.115, 0, zf + 0.032)] };
+  // raised ground he walks on: the stone footing (indoors) and the step stone
+  g.userData.surfaces = [
+    { x: 0, z: 0, hx: (W + 0.035) / 2, hz: (D + 0.035) / 2, y: f },
+    { x: dx, z: D / 2 + 0.04, hx: 0.0375, hz: 0.0175, y: 0.01 },
+  ] satisfies Surface[];
+  g.userData.spots = { door: new THREE.Vector3(dx, 0, zf), inside: new THREE.Vector3(dx, 0, D / 2 - 0.04), eaves: [new THREE.Vector3(0.085, 0, zf + 0.032), new THREE.Vector3(-0.115, 0, zf + 0.032)] };
   return {
     object: g,
     tick(t, shown, { night }) {
@@ -203,8 +243,9 @@ export function campfire(): Prop {
     const a = (k * Math.PI) / 2 + 0.4;
     b.within(xf([Math.cos(a) * 0.014, 0, Math.sin(a) * 0.014], [0, -a, 0]), () => b.add(cyl(0.0045, 0.0045, 0.055, 8), M.bark, xf([0, 0.022, 0], [0, 0, 0.45])));
   }
-  // a log to sit on and a stump
-  b.add(cyl(0.011, 0.011, 0.075).rotateZ(Math.PI / 2), M.bark, xf([-0.075, 0.011, 0.025], [0, 0.5, 0]));
+  // a log to sit on, lying across the line to the fire (so whoever sits on it faces the fire), and a stump
+  const logRot = Math.atan2(-0.075, 0.025);
+  b.add(cyl(0.011, 0.011, 0.075).rotateZ(Math.PI / 2), M.bark, xf([-0.075, 0.011, 0.025], [0, logRot, 0]));
   b.add(cyl(0.013, 0.014, 0.022), M.bark, xf([0.035, 0.011, -0.065]));
   const g = b.build();
 
@@ -229,7 +270,7 @@ export function campfire(): Prop {
   g.userData.smokeFrom = new THREE.Vector3(0, 0.07, 0);
   g.userData.footprint = [
     { x: 0, z: 0, r: 0.046 },
-    { x: -0.075, z: 0.025, hx: 0.038, hz: 0.011, rot: 0.5 },
+    { x: -0.075, z: 0.025, hx: 0.038, hz: 0.011, rot: logRot },
     { x: 0.035, z: -0.065, r: 0.014 },
   ] satisfies Footprint[];
   // the top of the log, to sit on

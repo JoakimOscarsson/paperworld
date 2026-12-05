@@ -43,8 +43,11 @@ export const BODY_RADIUS = 0.1 * H;
 export interface PoseInput {
   /** 0..1 how far to crouch. */
   crouch: number;
-  /** Sit on this point (slab space) instead of standing. */
+  /** The seat (slab space) to sit on, and how far down onto it he is: 0 standing .. 1 seated. */
   seat: THREE.Vector3 | null;
+  sit: number;
+  /** Getting up rather than sitting down (the motion differs: weight forward first, then up). */
+  rising: boolean;
   /** Extra forward lean of the torso, radians-ish. */
   lean: number;
   /** Where the hands should go (slab space), or null to swing them naturally. */
@@ -120,7 +123,7 @@ export class Body {
   heading = 0;
   /** Ground velocity, for stepping and leaning. */
   readonly vel = new THREE.Vector3();
-  readonly pose: PoseInput = { crouch: 0, seat: null, lean: 0, hands: [null, null], feet: [null, null], look: null };
+  readonly pose: PoseInput = { crouch: 0, seat: null, sit: 0, rising: false, lean: 0, hands: [null, null], feet: [null, null], look: null };
 
   // joints, slab space
   readonly pelvis = new THREE.Vector3();
@@ -146,6 +149,8 @@ export class Body {
   private time = 0;
   private placed = false;
 
+  /** His materials (the host may set clipping planes on them). */
+  readonly materials: THREE.Material[];
   private parts: {
     torso: Segment; hips: Segment; head: THREE.Mesh; nose: THREE.Mesh;
     upper: Segment[]; fore: Segment[]; thigh: Segment[]; shin: Segment[]; foot: Segment[]; handBall: THREE.Mesh[];
@@ -157,6 +162,7 @@ export class Body {
     const skin = mat('#d6ae88');
     const boots = mat('#3b3027');
     const hair = mat('#5b3f2a');
+    this.materials = [tunic, trousers, skin, boots, hair];
     const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
       const s = new Segment(len, r, m, flat);
       this.object.add(s.mesh);
@@ -285,7 +291,6 @@ export class Body {
     // ── 2. pelvis and torso
     const p = this.pose;
     const k = follow(10, dt);
-    this.sit += ((p.seat ? 1 : 0) - this.sit) * follow(4, dt);
     this.crouch += (p.crouch - this.crouch) * follow(6, dt);
     const swing = this.feet.find((f) => f.swing);
     const bobT = swing ? Math.sin(Math.PI * swing.t) : 0;
@@ -293,13 +298,25 @@ export class Body {
     const target = _b.copy(this.pos);
     target.y += LEG + ANKLE + PELVIS_UP - 0.03 * H - this.crouch * 0.22 * H + (this.bob - 0.5) * 0.02 * H * Math.min(1, speed / 0.03);
     target.addScaledVector(fwd, -this.crouch * 0.05 * H);
-    if (p.seat) {
-      _c.copy(p.seat);
-      _c.y += 0.05 * H;
-      target.lerp(_c, this.sit);
-    } else if (this.sit > 0.01) target.y -= this.sit * 0.3 * H;
+    // sitting down: hips go back over the seat while the knees bend and the chest comes forward to keep the
+    // weight over the feet, then settle; getting up: chest forward first (nose over toes), weight onto the
+    // feet, then up
+    const s = p.seat ? p.sit : 0;
+    this.sit = s;
+    let sitLean = 0;
+    if (p.seat && s > 0) {
+      const u = 1 - s;
+      const back = p.rising ? 1 - THREE.MathUtils.smoothstep(u, 0.1, 0.55) : THREE.MathUtils.smoothstep(s, 0, 0.8);
+      const down = p.rising ? 1 - THREE.MathUtils.smoothstep(u, 0.3, 1) : THREE.MathUtils.smoothstep(s, 0.1, 1);
+      const seatY = p.seat.y + 0.055 * H;
+      target.x += (p.seat.x - target.x) * back;
+      target.z += (p.seat.z - target.z) * back;
+      target.y += (seatY - target.y) * down;
+      sitLean = p.rising ? 0.75 * Math.sin(Math.PI * Math.min(1, u / 0.7)) * (u < 0.7 ? 1 : 0) + 0.1 * s : 0.5 * Math.sin(Math.PI * s) + 0.1 * s;
+    }
+    // the sit motion is timed by the controller, so the pelvis follows it closely
     if (!this.placed) this.pelvis.copy(target);
-    else this.pelvis.lerp(target, k);
+    else this.pelvis.lerp(target, s > 0 ? follow(25, dt) : k);
     // both legs must reach their feet: drop the pelvis if needed
     for (let s = 0; s < 2; s++) {
       const a = this.feet[s].pos;
@@ -308,8 +325,8 @@ export class Body {
       const top = a.y + ANKLE + PELVIS_UP + Math.sqrt(Math.max(0, reach * reach - hx * hx - hz * hz));
       if (this.pelvis.y > top) this.pelvis.y = top;
     }
-    const leanTarget = 0.05 + speed * 1.6 + run * 0.12 + p.lean + this.crouch * 0.35 + this.sit * 0.08;
-    this.lean += (leanTarget - this.lean) * follow(6, dt);
+    const leanTarget = 0.05 + speed * 1.6 + run * 0.12 + p.lean + this.crouch * 0.35 + sitLean;
+    this.lean += (leanTarget - this.lean) * follow(this.sit > 0 ? 14 : 6, dt);
     const spine = _c.copy(UP).addScaledVector(fwd, Math.tan(Math.min(1.2, this.lean))).normalize();
     // breathing
     const breathe = 1 + 0.01 * Math.sin(this.time * 1.7);
@@ -343,7 +360,8 @@ export class Body {
       const off = THREE.MathUtils.clamp((f.pos.x - this.pos.x) * fwd.x + (f.pos.z - this.pos.z) * fwd.z, -0.25 * H, 0.25 * H);
       swingT.y -= (UPPER_ARM + FOREARM) * (0.93 - 0.3 * run);
       swingT.addScaledVector(fwd, -off * 0.9 + run * 0.08 * H).addScaledVector(right, sg * 0.03 * H);
-      if (this.sit > 0.5) swingT.copy(this.knee[s]).addScaledVector(UP, 0.02 * H);
+      // sitting down and getting up: hands on the knees (pushing off them on the way up)
+      if (this.sit > 0) swingT.lerp(_d.copy(this.knee[s]).addScaledVector(UP, 0.03 * H).addScaledVector(fwd, 0.01 * H), THREE.MathUtils.smoothstep(this.sit, 0, 0.35));
       const want = p.hands[s];
       this.handW[s] += ((want ? 1 : 0) - this.handW[s]) * follow(6, dt);
       if (want) this.handT[s].lerp(want, this.placed ? follow(14, dt) : 1);

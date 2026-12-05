@@ -25,9 +25,14 @@ export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'go
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
-  /** The foot of the cabin door, and which way is out (unit, xz). */
+  /** The foot of the cabin door (outside face), a spot just inside, and which way is out (unit, xz). */
   door: THREE.Vector3;
+  inside: THREE.Vector3;
   doorOut: THREE.Vector2;
+  /** The door leaf's hinge (rotation.y > 0 swings it in), and its handle outside and inside. */
+  doorHinge: THREE.Object3D;
+  doorKnob: THREE.Object3D;
+  doorKnobIn: THREE.Object3D;
   /** The top of the log by the fire, and the fire. */
   seat: THREE.Vector3;
   fire: THREE.Vector3;
@@ -56,7 +61,7 @@ const ARRIVE = 0.005;
 
 interface Activity {
   kind: ActivityKind;
-  phase: 'travel' | 'turn' | 'enter' | 'act' | 'leave';
+  phase: 'travel' | 'turn' | 'open' | 'enter' | 'close' | 'act' | 'leave';
   /** time in this phase */
   t: number;
   goal: THREE.Vector3;
@@ -71,6 +76,24 @@ interface Activity {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+/** How far the door swings open (radians), and how long opening and closing take. */
+const DOOR_OPEN = 1.45;
+const DOOR_S = 0.9;
+/** Seconds to sit down and to get up. */
+const SIT_S = 1.4;
+const RISE_S = 1.5;
+/** Inside the doorway he fades into the dark (fully dark this far in), and is cut off a little deeper. */
+const DARK_DEPTH = 0.03;
+const CLIP_DEPTH = 0.034;
+/** Clip plane that clips nothing. */
+const NO_CLIP = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e6);
+
+/** Coming out of the cabin: open the door from inside, step out, turn round, close it, go. */
+interface Exit {
+  phase: 'open' | 'walk' | 'turn' | 'close';
+  t: number;
+  next: ActivityKind;
+}
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = (t: number) => t * t * (3 - 2 * t);
 const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
@@ -100,15 +123,23 @@ export class Character {
   private clock = 0;
   private dryFor = 0;
   private gotoTarget: THREE.Vector3 | null = null;
-  private heightAt: (x: number, z: number) => number = () => 0;
+  private standAt: (x: number, z: number) => number = () => 0;
+  private exit: Exit | null = null;
+  /** 0 shut .. 1 open. */
+  private door = 0;
+  /** Cuts him off at the doorway (world space), while he walks through it. */
+  private clip = new THREE.Plane().copy(NO_CLIP);
+  private clipping = false;
   private width = 1;
   private readonly carrot = new THREE.Vector3();
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
 
   constructor() {
-    this.body = new Body((x, z) => this.heightAt(x, z));
+    this.body = new Body((x, z) => this.standAt(x, z));
     this.object.add(this.body.object);
+    // one clip plane, always there (adding one later would recompile the shaders); far away unless needed
+    for (const m of this.body.materials) m.clippingPlanes = [this.clip];
     // an axe: a handle along +y from the grip end, with the head at the top
     const handle = new THREE.Mesh(cyl(0.0012, 0.0012, 0.38 * HEIGHT, 6).translate(0, 0.19 * HEIGHT, 0), mat('#8a6a48'));
     const head = new THREE.Mesh(box(0.004, 0.009, 0.0015).translate(0.002, 0.36 * HEIGHT, 0), mat('#5a5753', { metalness: 0.5, roughness: 0.5 }));
@@ -118,10 +149,20 @@ export class Character {
     this.axe.visible = false;
   }
 
-  /** Rebuilds the walkable grid for a new slab. `height` is the terrain, `path` how much a point is on the footpath. */
-  layout(width: number, height: (x: number, z: number) => number, path: (x: number, z: number) => number, obstacles: Obstacle[], sites: CharacterSites): void {
+  /**
+   * Rebuilds the walkable grid for a new slab. `height` is the terrain, `stand` what his feet stand on (the
+   * terrain or a raised top: a step, the cabin floor), `path` how much a point is on the footpath.
+   */
+  layout(
+    width: number,
+    height: (x: number, z: number) => number,
+    stand: (x: number, z: number) => number,
+    path: (x: number, z: number) => number,
+    obstacles: Obstacle[],
+    sites: CharacterSites,
+  ): void {
     this.width = width;
-    this.heightAt = height;
+    this.standAt = stand;
     this.sites = sites;
     this.nav.build(width, height, path, obstacles, BODY_RADIUS);
     this.ready = true;
@@ -129,6 +170,8 @@ export class Character {
     this.indoors = true;
     this.activity = null;
     this.route = null;
+    this.exit = null;
+    this.door = 0;
     this.restAxe();
   }
 
@@ -151,6 +194,9 @@ export class Character {
       this.indoors = true;
       this.activity = null;
       this.route = null;
+      this.exit = null;
+      this.door = 0;
+      this.swingDoor();
       return;
     }
     this.axe.visible = true;
@@ -164,9 +210,14 @@ export class Character {
       this.think = 0.5;
       this.decide(env);
     }
+    this.clipping = false;
     const a = this.activity;
-    if (a) this.run(a, dt, env);
+    if (this.exit) this.comeOut(this.exit, dt, env);
+    else if (a) this.run(a, dt, env);
     else this.brake(dt);
+    this.swingDoor();
+    this.updateClip();
+    this.shade();
 
     if (!this.indoors) {
       this.body.update(dt);
@@ -220,14 +271,17 @@ export class Character {
     const s = this.score(env);
     this.scores = s;
     const cur = this.activity;
-    if (cur?.phase === 'leave') return;
+    if (cur?.phase === 'leave' || this.exit) return;
+    // going in: see it through
+    if (cur?.kind === 'home' && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
     let best: ActivityKind = 'home';
     for (const k of Object.keys(s) as ActivityKind[]) if (s[k] > s[best]) best = k;
     // a new debug destination while walking to the last one
     if (this.gotoTarget && cur?.kind === 'goto') return this.start('goto', env);
     if (cur && cur.kind === best) return;
     // an activity in progress keeps a bonus, so small changes do not make him dither
-    const curScore = cur ? s[cur.kind] + (cur.kind === 'meadow' || cur.phase !== 'act' ? 0.25 : 0.3) : -1;
+    // (but a spent need ends it)
+    const curScore = cur && s[cur.kind] > 0 ? s[cur.kind] + (cur.kind === 'meadow' || cur.phase !== 'act' ? 0.25 : 0.3) : -1;
     if (cur && s[best] < curScore) return;
     if (cur && cur.phase === 'act' && cur.w > 0.05) {
       // stand up / put the axe down first
@@ -242,6 +296,11 @@ export class Character {
   private start(kind: ActivityKind, env: CharacterEnv): void {
     const S = this.sites!;
     const b = this.body;
+    // coming out of the house first
+    if (this.indoors) {
+      if (kind !== 'home') this.exit = { phase: 'open', t: 0, next: kind };
+      return;
+    }
     const doorStep = this.tmp.set(S.door.x + S.doorOut.x * 0.035, 0, S.door.z + S.doorOut.y * 0.035);
     let goal: THREE.Vector3 | null = null, face: THREE.Vector3 | null = null;
     let span = 20 + Math.random() * 10;
@@ -252,9 +311,9 @@ export class Character {
         span = Infinity;
         break;
       case 'fire': {
-        // beside the log, then shuffle onto it
-        const out = this.tmp2.subVectors(S.seat, S.fire).setY(0).normalize();
-        goal = S.seat.clone().addScaledVector(out, 0.028);
+        // in front of the log, back to it, facing the fire; then sit down onto it
+        const toFire = this.tmp2.subVectors(S.fire, S.seat).setY(0).normalize();
+        goal = S.seat.clone().addScaledVector(toFire, 0.03);
         face = S.fire.clone();
         break;
       }
@@ -290,13 +349,6 @@ export class Character {
       this.lastFail[kind] = this.clock;
       return;
     }
-    // coming out of the house first
-    if (this.indoors) {
-      if (kind === 'home') return;
-      this.indoors = false;
-      b.place(S.door.x, S.door.z, Math.atan2(S.doorOut.x, S.doorOut.y));
-      this.speed = 0;
-    }
     const route = this.nav.findPath(b.pos.x, b.pos.z, goal.x, goal.z);
     if (!route) {
       this.lastFail[kind] = this.clock;
@@ -330,6 +382,8 @@ export class Character {
     a.t += dt;
     const pose = b.pose;
     pose.seat = null;
+    pose.sit = 0;
+    pose.rising = false;
     pose.crouch = 0;
     pose.lean = 0;
     pose.hands[0] = pose.hands[1] = null;
@@ -346,27 +400,40 @@ export class Character {
       case 'turn': {
         this.brake(dt);
         const done = !a.face || this.turnTo(a.face, dt);
-        if (done || a.t > 2) this.phase(a, a.kind === 'home' ? 'enter' : 'act');
+        if (done || a.t > 2) this.phase(a, a.kind === 'home' ? 'open' : 'act');
+        break;
+      }
+      case 'open': {
+        // hand on the handle, push the door open, leaning in after it
+        this.brake(dt);
+        this.door = Math.min(1, a.t / DOOR_S);
+        pose.hands[1] = this.knob(S.doorKnob);
+        pose.lean = 0.12 * Math.sin(Math.PI * this.door);
+        pose.look = S.door;
+        if (this.door >= 1) this.phase(a, 'enter');
         break;
       }
       case 'enter': {
-        // through the door
-        const to = this.tmp.set(S.door.x, 0, S.door.z);
-        const d = Math.hypot(to.x - b.pos.x, to.z - b.pos.z);
-        this.speed = WALK * 0.6;
-        b.heading += wrap(Math.atan2(to.x - b.pos.x, to.z - b.pos.z) - b.heading) * Math.min(1, dt * 8);
-        if (d > 0.004) b.pos.addScaledVector(b.forward, Math.min(d, this.speed * dt));
-        b.vel.copy(b.forward).multiplyScalar(this.speed);
-        if (d <= 0.004 || a.t > 3) {
+        // through the doorway and in, cut off at the door as he passes it
+        this.clipping = true;
+        const done = this.walkStraight(S.inside, dt, WALK * 0.7);
+        // let go of the door once through
+        if (this.distOut(b.pos) > -0.01) pose.hands[1] = this.knob(S.doorKnobIn);
+        if (done || a.t > 5) {
           this.indoors = true;
           this.speed = 0;
           b.vel.set(0, 0, 0);
-          this.phase(a, 'act');
+          this.phase(a, 'close');
         }
         break;
       }
+      case 'close':
+        // the door shuts behind him
+        this.door = Math.max(0, 1 - a.t / DOOR_S);
+        if (this.door <= 0) this.phase(a, 'act');
+        break;
       case 'act':
-        a.w = Math.min(1, a.w + dt / 0.8);
+        a.w = Math.min(1, a.w + dt / (a.kind === 'fire' ? SIT_S : 0.8));
         this.brake(dt);
         this.perform(a, dt);
         if (a.t > a.span) {
@@ -375,7 +442,7 @@ export class Character {
         }
         break;
       case 'leave':
-        a.w = Math.max(0, a.w - dt / 0.7);
+        a.w = Math.max(0, a.w - dt / (a.kind === 'fire' ? RISE_S : 0.7));
         this.brake(dt);
         this.perform(a, dt);
         if (a.w <= 0) {
@@ -388,6 +455,118 @@ export class Character {
     }
   }
 
+  private sitFeet = [new THREE.Vector3(), new THREE.Vector3()];
+  private handGoal = [new THREE.Vector3(), new THREE.Vector3()];
+  private warm = 0;
+
+  /** Where a door handle is now, in slab space. */
+  private knob(o: THREE.Object3D): THREE.Vector3 {
+    o.updateWorldMatrix(true, false);
+    const v = o.getWorldPosition(new THREE.Vector3());
+    return this.object.parent ? this.object.parent.worldToLocal(v) : v;
+  }
+
+  /** Signed distance of a point out of the door's plane (negative: inside the cabin). */
+  private distOut(p: THREE.Vector3): number {
+    const S = this.sites!;
+    return (p.x - S.door.x) * S.doorOut.x + (p.z - S.door.z) * S.doorOut.y;
+  }
+
+  /** Walks straight at a point (no route: through the doorway); true once there. */
+  private walkStraight(to: THREE.Vector3, dt: number, speed: number): boolean {
+    const b = this.body;
+    const d = Math.hypot(to.x - b.pos.x, to.z - b.pos.z);
+    if (d < 0.003) {
+      this.brake(dt);
+      return true;
+    }
+    const err = wrap(Math.atan2(to.x - b.pos.x, to.z - b.pos.z) - b.heading);
+    b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * dt, TURN * dt));
+    const target = speed * Math.max(0, Math.cos(err)) * Math.min(1, 0.3 + d / 0.03);
+    this.speed += THREE.MathUtils.clamp(target - this.speed, -ACCEL * 2 * dt, ACCEL * dt);
+    b.pos.addScaledVector(b.forward, Math.min(d, this.speed * dt));
+    b.vel.copy(b.forward).multiplyScalar(this.speed);
+    return false;
+  }
+
+  /** Coming out: the door opens, he steps out, turns round, pulls it shut and goes on. */
+  private comeOut(e: Exit, dt: number, env: CharacterEnv): void {
+    const S = this.sites!;
+    const b = this.body, pose = b.pose;
+    e.t += dt;
+    pose.seat = null;
+    pose.sit = 0;
+    pose.crouch = 0;
+    pose.lean = 0;
+    pose.hands[0] = pose.hands[1] = pose.feet[0] = pose.feet[1] = null;
+    pose.look = null;
+    const outward = Math.atan2(S.doorOut.x, S.doorOut.y);
+    const step = this.tmp.set(S.door.x + S.doorOut.x * 0.04, 0, S.door.z + S.doorOut.y * 0.04);
+    switch (e.phase) {
+      case 'open':
+        this.door = Math.min(1, e.t / DOOR_S);
+        if (this.door > 0.45 && this.indoors) {
+          // he is there behind it, pulling it open
+          this.indoors = false;
+          b.place(S.inside.x, S.inside.z, outward);
+          this.speed = 0;
+        }
+        this.clipping = true;
+        if (!this.indoors) pose.hands[0] = this.knob(S.doorKnobIn);
+        if (this.door >= 1) (e.phase = 'walk'), (e.t = 0);
+        break;
+      case 'walk':
+        this.clipping = true;
+        if (this.walkStraight(step, dt, WALK * 0.7) || e.t > 5) (e.phase = 'turn'), (e.t = 0);
+        break;
+      case 'turn': {
+        this.brake(dt);
+        if (this.turnTo(S.door, dt) || e.t > 2) (e.phase = 'close'), (e.t = 0);
+        break;
+      }
+      case 'close':
+        this.brake(dt);
+        this.door = Math.max(0, 1 - e.t / DOOR_S);
+        pose.hands[1] = this.knob(S.doorKnob);
+        pose.lean = 0.1 * Math.sin(Math.PI * this.door);
+        pose.look = S.door;
+        if (this.door <= 0) {
+          this.exit = null;
+          this.think = 0.4;
+          this.start(e.next, env);
+        }
+        break;
+    }
+  }
+
+  private baseColors: THREE.Color[] | null = null;
+  /** Darkens him as he goes into the dark of the doorway (lights do not know about walls). */
+  private shade(): void {
+    const mats = this.body.materials as THREE.MeshStandardMaterial[];
+    this.baseColors ??= mats.map((m) => m.color.clone());
+    const dark = this.indoors || !this.sites ? 1 : smooth(0, DARK_DEPTH, -this.distOut(this.body.pos) - 0.004);
+    mats.forEach((m, i) => m.color.copy(this.baseColors![i]).multiplyScalar(1 - 0.93 * dark));
+  }
+
+  private swingDoor(): void {
+    if (this.sites) this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);
+  }
+
+  /** While he walks through the doorway, everything of him inside the wall is cut away. */
+  private updateClip(): void {
+    const S = this.sites, parent = this.object.parent;
+    if (!this.clipping || !S || !parent) {
+      this.clip.copy(NO_CLIP);
+      return;
+    }
+    // the door's plane (just behind the leaf), outward normal; in world space
+    const n = this.tmp.set(S.doorOut.x, 0, S.doorOut.y);
+    const at = this.tmp2.copy(S.door).addScaledVector(n, -CLIP_DEPTH);
+    this.clip.setFromNormalAndCoplanarPoint(n, at);
+    parent.updateWorldMatrix(true, false);
+    this.clip.applyMatrix4(parent.matrixWorld);
+  }
+
   private phase(a: Activity, p: Activity['phase']): void {
     a.phase = p;
     a.t = 0;
@@ -395,25 +574,26 @@ export class Character {
 
   /** The pose for an activity, blended in by a.w. */
   private perform(a: Activity, _dt: number): void {
+    void _dt;
     const S = this.sites!;
     const b = this.body, pose = b.pose, w = a.w;
     const fwd = b.forward, right = b.right;
     const t = this.clock;
     switch (a.kind) {
       case 'fire': {
-        // shuffle onto the log and sit, facing the fire; now and then hold the hands out to it
-        if (w > 0.3) pose.seat = S.seat;
-        const sitAt = this.tmp.copy(S.seat).lerp(a.goal, 1 - smooth(0.0, 0.6, w));
-        b.pos.x = sitAt.x;
-        b.pos.z = sitAt.z;
-        if (w > 0.3) {
-          for (let s = 0; s < 2; s++) pose.feet[s] = new THREE.Vector3().copy(S.seat).addScaledVector(fwd, 0.22 * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.075 * HEIGHT);
-          const warm = smooth(0.2, 0.5, Math.sin(t * 0.35) * 0.5 + 0.5);
-          if (warm > 0.05) {
-            for (let s = 0; s < 2; s++) {
-              pose.hands[s] = new THREE.Vector3().copy(S.seat).addScaledVector(fwd, (0.18 + 0.12 * warm) * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.06 * HEIGHT);
-              pose.hands[s]!.y += (0.32 + 0.1 * warm) * HEIGHT;
-            }
+        // sit down onto the log behind him (and get up again), feet staying put; once seated, now and then
+        // hold the hands out to the fire
+        pose.seat = S.seat;
+        pose.sit = w;
+        pose.rising = a.phase === 'leave';
+        for (let s = 0; s < 2; s++) pose.feet[s] = this.sitFeet[s].copy(S.seat).addScaledVector(fwd, 0.26 * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.075 * HEIGHT);
+        const warm = a.phase === 'act' && w >= 1 ? smooth(0.2, 0.5, Math.sin((a.t - SIT_S) * 0.35 - 1.2) * 0.5 + 0.5) : 0;
+        this.warm += (warm - this.warm) * Math.min(1, _dt * 3);
+        if (this.warm > 0.05) {
+          for (let s = 0; s < 2; s++) {
+            const h = this.handGoal[s].copy(S.seat).addScaledVector(fwd, (0.2 + 0.14 * this.warm) * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.06 * HEIGHT);
+            h.y += (0.3 + 0.1 * this.warm) * HEIGHT;
+            pose.hands[s] = h;
           }
         }
         pose.look = S.fire;
@@ -578,22 +758,38 @@ export class Character {
       this.brake(dt);
       return this.speed < 0.01;
     }
-    this.pointAt(this.along + (max > WALK ? 1.5 : 1) * LOOKAHEAD, this.carrot);
+    // the point ahead must be in clear sight, or he would cut a corner through something
+    let ahead = (max > WALK ? 1.5 : 1) * LOOKAHEAD;
+    this.pointAt(this.along + ahead, this.carrot);
+    while (ahead > 0.004 && !Number.isFinite(this.nav.segmentCost(b.pos.x, b.pos.z, this.carrot.x, this.carrot.z))) {
+      ahead *= 0.6;
+      this.pointAt(this.along + ahead, this.carrot);
+    }
     const want = Math.atan2(this.carrot.x - b.pos.x, this.carrot.z - b.pos.z);
     const err = wrap(want - b.heading);
     b.heading = wrap(b.heading + THREE.MathUtils.clamp(err, -TURN * dt, TURN * dt));
     // slow for sharp turns and on the way in
     const target = max * Math.max(0, Math.cos(err)) ** 2 * Math.min(1, 0.25 + left / 0.05);
     this.speed += THREE.MathUtils.clamp(target - this.speed, -ACCEL * 2 * dt, ACCEL * dt);
-    b.pos.addScaledVector(b.forward, this.speed * dt);
+    this.move(b.forward.multiplyScalar(this.speed * dt));
     b.vel.copy(b.forward).multiplyScalar(this.speed);
     return false;
+  }
+
+  /** Moves by `d` (xz), never from walkable ground onto blocked: slides along the edge instead. */
+  private move(d: THREE.Vector3): void {
+    const p = this.body.pos, nav = this.nav;
+    if (!nav.free(p.x, p.z) || nav.free(p.x + d.x, p.z + d.z)) {
+      p.x += d.x;
+      p.z += d.z;
+    } else if (nav.free(p.x + d.x, p.z)) p.x += d.x;
+    else if (nav.free(p.x, p.z + d.z)) p.z += d.z;
   }
 
   private brake(dt: number): void {
     const b = this.body;
     this.speed = Math.max(0, this.speed - ACCEL * 3 * dt);
-    if (this.speed > 0) b.pos.addScaledVector(b.forward, this.speed * dt);
+    if (this.speed > 0) this.move(b.forward.multiplyScalar(this.speed * dt));
     b.vel.copy(b.forward).multiplyScalar(this.speed);
   }
 

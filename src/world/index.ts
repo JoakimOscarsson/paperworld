@@ -8,8 +8,9 @@ import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
-import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Footprint, type Prop, type Scatter } from './scenery';
+import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
 import { Character, type CharacterSites } from './character';
+import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
 import { PaperTint } from './paper';
@@ -24,6 +25,14 @@ import { smooth } from './terrain';
 
 export type { World } from './types';
 
+/** How far from its axis a (unit) geometry reaches below height y. */
+function reachBelow(geo: THREE.BufferGeometry, y: number): number {
+  const p = geo.attributes.position;
+  let r = 0;
+  for (let i = 0; i < p.count; i++) if (p.getY(i) < y) r = Math.max(r, Math.hypot(p.getX(i), p.getZ(i)));
+  return r;
+}
+
 /** Seconds for a full unfold / fold back. */
 const OPEN_S = 2.4;
 const CLOSE_S = 0.8;
@@ -35,6 +44,8 @@ export function setupRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
+  // the villager is cut off at the doorway as he walks in and out (character.ts)
+  renderer.localClippingEnabled = true;
 }
 
 interface Placed {
@@ -174,20 +185,37 @@ export function createWorld(): World {
         else obstacles.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, rot: it.rot + (f.rot ?? 0) });
       }
     }
-    // tree trunks (and the low branches of the conifers) and rocks
-    for (const sc of scatters) {
-      if (sc === grass) continue;
+    // trees: whatever of trunk and crown is lower than his head (a spruce's low branches reach far out,
+    // a pine is bare up there); rocks: their size
+    const treeRadius: number[][] = [];
+    scatters.forEach((sc, si) => {
+      treeRadius[si] = [];
+      if (sc === grass) return;
       const kind = (sc as Scatter & { kind?: string }).kind;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
         if (!at.inside) return;
-        const r = (kind === 'conifer' ? 0.16 * item.s[0] : kind === 'birch' ? 0.05 * item.s[0] : 0.85 * Math.max(item.s[0], item.s[2])) * view.zoom;
+        let r: number;
+        if (kind) {
+          const below = (HEIGHT * 1.15) / (item.s[1] * view.zoom);
+          r = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, below))) * Math.max(item.s[0], item.s[2]) * view.zoom;
+          // leaning moves the crown over; sway a little more
+          r += HEIGHT * Math.hypot(...(item.lean ?? [0, 0])) + 0.003;
+        } else r = 0.85 * Math.max(item.s[0], item.s[2]) * view.zoom;
+        treeRadius[si][i] = r;
         obstacles.push({ x: at.x, z: at.z, r });
       });
+    });
+    const surfaces: (Surface & { rot: number })[] = [];
+    for (const it of placed) {
+      if (!it.inside) continue;
+      for (const f of (it.prop.object.userData.surfaces ?? []) as Surface[]) {
+        const at = onSlab(it, { x: f.x, y: f.y, z: f.z });
+        surfaces.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, y: at.y, rot: it.rot });
+      }
     }
     const [cab, store, fire, pile] = placed;
     const sp = (it: Placed) => it.prop.object.userData.spots;
-    const door = onSlab(cab, sp(cab).door);
     const out = onSlab(cab, { x: 0, z: 1 }).sub(onSlab(cab, { x: 0, z: 0 }));
     const shelters: CharacterSites['shelters'] = [];
     for (const it of [cab, store]) {
@@ -198,27 +226,43 @@ export function createWorld(): World {
         shelters.push({ at, face: at.clone().multiplyScalar(2).sub(centre) });
       }
     }
-    // under the bigger trees at the edge of the woods
-    for (const sc of scatters) {
-      if ((sc as Scatter & { kind?: string }).kind === undefined) continue;
+    // under trees he fits beneath (bare low down, a wide crown higher up), at the edge of the woods
+    scatters.forEach((sc, si) => {
+      if (!(sc as Scatter & { kind?: string }).kind) return;
       sc.items.forEach((item, i) => {
-        const at = sc.slab[i];
-        if (!at.inside || item.s[0] < 0.11 || at.z < 0.15) return;
-        const spot = new THREE.Vector3(at.x, 0, at.z + item.s[0] * 0.3);
+        const at = sc.slab[i], low = treeRadius[si][i];
+        if (!at.inside || at.z < 0.15 || low > 0.02) return;
+        const crown = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, 1))) * item.s[0] * view.zoom;
+        if (crown < low + 0.02) return;
+        const spot = new THREE.Vector3(at.x, 0, at.z + low + 0.011);
         shelters.push({ at: spot, face: spot.clone().add(new THREE.Vector3(0, 0, 1)) });
       });
-    }
+    });
+    const door = cab.prop.object.userData.door;
     villager.layout(
       W,
       (x, z) => bridge.land.sample(x, z),
+      (x, z) => {
+        // the terrain, or a raised top he can step onto (the cabin's footing, the step stone)
+        let h = bridge.land.sample(x, z);
+        for (const f of surfaces) {
+          const dx = x - f.x, dz = z - f.z, c = Math.cos(f.rot), s = Math.sin(f.rot);
+          if (Math.abs(dx * c - dz * s) < f.hx && Math.abs(dx * s + dz * c) < f.hz) h = Math.max(h, f.y);
+        }
+        return h;
+      },
       (x, z) => {
         const [lx, lz] = toLand(view, x, z);
         return ground(lx, lz).path;
       },
       obstacles,
       {
-        door,
+        door: onSlab(cab, sp(cab).door),
+        inside: onSlab(cab, sp(cab).inside),
         doorOut: new THREE.Vector2(out.x, out.z).normalize(),
+        doorHinge: door.hinge,
+        doorKnob: door.knob,
+        doorKnobIn: door.knobIn,
         seat: onSlab(fire, sp(fire).seat),
         fire: onSlab(fire, { x: 0, z: 0 }),
         block: onSlab(pile, sp(pile).block),

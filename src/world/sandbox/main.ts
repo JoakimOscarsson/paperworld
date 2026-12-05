@@ -204,4 +204,23 @@ renderer.setAnimationLoop((now: number) => {
   charMap.draw();
 });
 
-Object.assign(window, { __world: { world, scene, camera, renderer, controls, charMap } });
+/**
+ * Console helpers for stepping the world by hand (e.g. from an automated browser whose page is throttled):
+ * `__world.manual()` stops the render loop; `step(s)` advances s seconds at 30 fps; `shot(from, at)` renders
+ * from a camera at `from` looking at `at`, both in the bridge surface's (slab) space.
+ */
+const manual = {
+  manual: () => renderer.setAnimationLoop(null),
+  step: (s: number) => {
+    for (let i = 0; i < Math.round(s * 30); i++) world.update(1 / 30);
+  },
+  shot: (from: [number, number, number], at: [number, number, number]) => {
+    const surface = villager.object.parent!;
+    camera.position.copy(surface.localToWorld(new THREE.Vector3(...from)));
+    camera.lookAt(surface.localToWorld(new THREE.Vector3(...at)));
+    camera.updateMatrixWorld();
+    renderer.render(scene, camera);
+    charMap.draw();
+  },
+};
+Object.assign(window, { __world: { world, scene, camera, renderer, controls, charMap, ...manual } });
