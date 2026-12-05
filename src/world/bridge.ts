@@ -13,12 +13,14 @@ const WIDTH_STEP = 0.02;
 /** Chain link spacing and the most links one chain can need. */
 const PITCH = 0.03;
 const MAX_LINKS = 64;
-/** Winches sit on the paper just above the rectangle, clear of its drawn line. */
-const ANCHOR_Y = 0.56;
+/**
+ * The drawn rectangle's lines become a frame of iron bars (radius, card units), lying on the paper exactly
+ * over the drawn line; the chains hang from rings on the top bar.
+ */
+export const BAR_R = 0.014;
+export const TOP_Y = 0.5;
 /** The hinge: on the rectangle's bottom edge, just inside the drawn line. */
 const HINGE_Y = -0.5 + INSET;
-/** Where a chain leaves its winch drum, relative to the winch. */
-const DRUM_EXIT: [number, number] = [-0.013, 0.03];
 /** Chain eyelets: just outside the slab's sides, near the front, level with the deck. */
 const EYE_OUT = 0.013;
 const EYE_Y = -BASE - DECK / 2;
@@ -37,12 +39,16 @@ function lower(t: number): number {
 }
 
 const iron = mat('#34312e', { metalness: 0.5, roughness: 0.55, map: textures().stone, tile: 20 });
+/** The frame starts out as the drawn line itself, so it is ink-dark and never paper-tinted. */
+const frameIron = mat('#211f1d', { metalness: 0.45, roughness: 0.5, map: textures().stone, tile: 24 });
+frameIron.userData.paperTint = true;
 const planks = [mat('#7a6249', { map: textures().wood, tile: 6 }), mat('#6c5641', { map: textures().wood, tile: 6 })];
 
 /**
- * A slab of landscape on a plank deck, hinged on the rectangle's bottom edge and held by two chains running
- * up to winches on the paper. Folded (p = 0) it lies flat over the rectangle; open (p = 1) it sticks straight
- * out of the card. Things standing on the landscape go into `surface` (y = 0 is the top of the soil base).
+ * A slab of landscape on a plank deck, hinged on the rectangle's bottom edge and held by two chains hanging
+ * from the top bar of a frame of iron bars that rises out of the drawn rectangle's lines. Folded (p = 0) it
+ * lies flat over the rectangle; open (p = 1) it sticks straight out of the card. Things standing on the
+ * landscape go into `surface` (y = 0 is the top of the soil base).
  */
 export class Drawbridge {
   readonly group = new THREE.Group();
@@ -56,7 +62,10 @@ export class Drawbridge {
   private thick = 1;
   private deck = new THREE.Group();
   private chains: THREE.InstancedMesh;
-  private anchors: THREE.Group[] = [];
+  /** The bars on the drawn lines, with the rings for the chains. */
+  readonly frame = new THREE.Group();
+  /** The rectangle's width / height the frame was built for. */
+  aspect = 1;
 
   constructor() {
     this.surface.position.y = HINGE_Y;
@@ -66,32 +75,30 @@ export class Drawbridge {
     // oval links, long axis along y
     const link = new THREE.TorusGeometry(0.0105, 0.003, 6, 12);
     link.scale(1, 1.5, 1);
-    this.chains = new THREE.InstancedMesh(link, iron, 2 * MAX_LINKS);
+    // hanging from the frame, the chains start as specks on the drawn line: dark like it, never paper-tinted
+    this.chains = new THREE.InstancedMesh(link, frameIron, 2 * MAX_LINKS);
     this.chains.castShadow = true;
     this.chains.frustumCulled = false;
     this.group.add(this.chains);
 
-    const winch = this.winch();
-    for (let s = 0; s < 2; s++) {
-      const a = s ? winch.clone() : winch;
-      this.anchors.push(a);
-      this.group.add(a);
-    }
+    this.group.add(this.frame);
   }
 
-  /** Iron winch on the paper: back plate, two cheeks and a drum with chain wound on it. */
-  private winch(): THREE.Group {
+  /** Iron bars along the drawn rectangle (corner to corner, joints at the corners) and the chain rings. */
+  private buildFrame(aspect: number, w: number): void {
+    this.frame.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+    this.frame.clear();
+    this.aspect = aspect;
     const b = new Builder();
-    b.add(box(0.064, 0.072, 0.006), iron, xf([0, 0, 0.003]));
-    for (const s of [-1, 1]) {
-      b.add(box(0.007, 0.042, 0.04), iron, xf([s * 0.022, 0, 0.022]));
-      for (const t of [-1, 1]) b.add(new THREE.SphereGeometry(0.0045, 6, 4), iron, xf([s * 0.025, t * 0.029, 0.006]));
-    }
-    b.add(cyl(0.015, 0.015, 0.034, 12), planks[0], xf([0, 0, 0.026], [0, 0, Math.PI / 2]));
-    b.add(cyl(0.0175, 0.0175, 0.026, 10), iron, xf([0, 0, 0.026], [0, 0, Math.PI / 2]));
-    const g = b.build();
-    g.position.y = ANCHOR_Y;
-    return g;
+    const a = aspect / 2;
+    const bar = cyl(BAR_R, BAR_R, 1, 10);
+    for (const y of [-0.5, TOP_Y]) b.add(bar, frameIron, xf([0, y, BAR_R], [0, 0, Math.PI / 2], [1, aspect, 1]));
+    for (const x of [-a, a]) b.add(bar, frameIron, xf([x, 0, BAR_R], [0, 0, 0], [1, 1, 1]));
+    for (const x of [-a, a]) for (const y of [-0.5, TOP_Y]) b.add(new THREE.SphereGeometry(BAR_R * 1.25, 12, 8), frameIron, xf([x, y, BAR_R]));
+    // a ring round the top bar for each chain
+    const ring = new THREE.TorusGeometry(BAR_R + 0.007, 0.0035, 6, 14);
+    for (const s of [-1, 1]) b.add(ring, frameIron, xf([s * (w / 2 + EYE_OUT), TOP_Y, BAR_R], [0, Math.PI / 2, 0]));
+    this.frame.add(b.build());
   }
 
   /** Lays the bridge out for a rectangle of this aspect. Returns true if the slab was rebuilt. */
@@ -101,9 +108,7 @@ export class Drawbridge {
     this.width = w;
     this.land.build(w, view);
     this.buildDeck(w);
-    const xa = w / 2 + EYE_OUT;
-    this.anchors[0].position.x = -xa;
-    this.anchors[1].position.x = xa;
+    this.buildFrame(aspect, w);
     return true;
   }
 
@@ -131,12 +136,12 @@ export class Drawbridge {
   apply(p: number): void {
     const b = lower(segment(p, 0, 0.42));
     this.surface.rotation.x = (-Math.PI / 2) * (1 - b);
-    // folded, the bridge is a flat flap of paper; it gains its thickness as it swings out, and the winches
-    // rise out of the paper
+    // folded, the bridge is a flat flap of paper; it gains its thickness as it swings out, and the frame
+    // rises out of the drawn lines (flat and ink-dark at first, so it is the line)
     this.thick = 0.02 + 0.98 * easeOutCubic(segment(p, 0, 0.3));
     this.surface.scale.y = this.thick;
     const w = 0.02 + 0.98 * easeOutCubic(segment(p, 0, 0.16));
-    for (const a of this.anchors) a.scale.z = w;
+    this.frame.scale.z = w;
     this.linkScale.setScalar(w);
     this.rise = easeOutCubic(segment(p, 0.38, 0.24));
     this.land.group.scale.y = Math.max(1e-3, this.rise);
@@ -150,7 +155,7 @@ export class Drawbridge {
   private q2 = new THREE.Quaternion();
   private turn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2);
   private up = new THREE.Vector3(0, 1, 0);
-  /** Chain links grow out of the paper along with the winches. */
+  /** Chain links grow out of the paper along with the frame. */
   private linkScale = new THREE.Vector3(1, 1, 1);
   private zero = new THREE.Matrix4().makeScale(0, 0, 0);
   private e = new THREE.Vector3();
@@ -158,7 +163,7 @@ export class Drawbridge {
   private d = new THREE.Vector3();
   private p = new THREE.Vector3();
 
-  /** Each chain runs taut from its eyelet to the winch; links are paid out from the winch as the bridge lowers. */
+  /** Each chain runs taut from its eyelet up to its ring on the top bar, paying out through the ring as the bridge lowers. */
   private updateChains(): void {
     const th = this.surface.rotation.x, c = Math.cos(th), s = Math.sin(th);
     const xa = this.width / 2 + EYE_OUT;
@@ -166,7 +171,7 @@ export class Drawbridge {
       const x = side ? xa : -xa;
       const ey = EYE_Y * this.thick;
       this.e.set(x, ey * c - EYE_Z * s + HINGE_Y, ey * s + EYE_Z * c);
-      this.a.set(x, ANCHOR_Y + DRUM_EXIT[0], DRUM_EXIT[1]);
+      this.a.set(x, TOP_Y, BAR_R * this.frame.scale.z);
       this.d.subVectors(this.a, this.e);
       const len = this.d.length();
       this.d.divideScalar(len || 1);

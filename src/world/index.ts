@@ -55,15 +55,8 @@ export function createWorld(): World {
   root.add(...sky.objects);
 
   // Shadows fall only on the world itself, never on the paper or the room around it (nothing outside the
-  // world receives them). The paper does block light though: when the sun is behind the card, the world
-  // lies in the paper's shadow. The blocker is invisible and only casts.
-  const blocker = new THREE.Mesh(
-    new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, side: THREE.DoubleSide }),
-  );
-  blocker.castShadow = true;
-  blocker.position.set(0, -0.15, -0.004);
-  root.add(blocker);
+  // world receives them). The paper is not solid either: light and smoke pass it; only the frame of bars on
+  // the drawn lines (bridge.ts) casts shadows and stops smoke.
 
   const bridge = new Drawbridge();
   root.add(bridge.group);
@@ -152,10 +145,9 @@ export function createWorld(): World {
   function setAspect(a: number): void {
     if (!(a > 0.2 && a < 5) || Math.abs(a - aspect) < 1e-3) return;
     aspect = a;
-    blocker.scale.set(a * 1.6 + 0.4, 2.3, 1);
     if (!bridge.layout(a, view)) return;
     const W = bridge.width;
-    // shadows must cover the slab, the chains and winches, and the paper right around them
+    // shadows must cover the slab, the chains and the frame of bars on the drawn lines
     sky.setBounds(new THREE.Vector3(0, -0.15, 0.45), Math.hypot(W / 2 + 0.12, 0.75, 0.6));
     const heightAt = (x: number, z: number) => bridge.land.heightAt(x, z);
     for (const p of placed) {
@@ -233,7 +225,8 @@ export function createWorld(): World {
       if (p === 0) smoke.clear();
       else {
         solids.update();
-        smoke.update(dt, sky.up, sky.night, windInCard);
+        // once the world starts folding, let the smoke fade out quickly rather than linger over the card
+        smoke.update(dt, sky.up, sky.night, windInCard, p < 0.97 ? 6 : 1);
       }
     },
     dispose() {

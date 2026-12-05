@@ -45,11 +45,11 @@ paper towards the viewer. 1 unit = the rectangle's height; it spans x ∈ [−as
 | File | |
 | --- | --- |
 | `index.ts` | `createWorld()`: lights (shadows fall only on the world itself; an invisible plane lets the paper block light from behind), the drawbridge, prop placement and the open/close timing |
-| `bridge.ts` | `Drawbridge`: plank deck hinged on the rectangle's bottom edge, two chains (instanced links) running taut to winches on the paper; `apply(progress)` drives the fold and the hills rising |
+| `bridge.ts` | `Drawbridge`: plank deck hinged on the rectangle's bottom edge; the drawn rectangle's lines become a frame of iron bars (`frame`, on the paper exactly over the line, ink-dark so at the start of the unfold it *is* the line, then rising out of it) and two chains (instanced links) hang from rings on its top bar. `apply(progress)` drives the fold and the hills rising |
 | `terrain.ts` | The landscape: analytic height field, path, colours, landmarks (`SITES`), and `Land`, which builds the slab's terrain mesh and hatched soil sides. `View` picks which window of the landscape the slab shows |
 | `sky.ts` | `Sky` (also the gravity source: `up` is real-world up in card space, smoothed; anything that should respond to gravity reads it): the sun's arc is fixed in the real world (rises left 6:00, high and in front at noon, sets right 18:00) and turned into card space with the orientation, so tilting the card moves the shadows. One shadow-casting light is the sun by day and the moon by night; hemisphere light and colours follow the time; `night` drives the window glow and fire |
 | `smoke.ts` | `Smoke`: particles from the chimney and campfire (`userData.smokeFrom`). Buoyancy along real-world up (`Sky.up`, card space, from the orientation), fading as the puff cools, plus drag and turbulence; older puffs keep their momentum, so tilting the card bends the plume. It flows around solids (`solids.ts`) instead of through them. One `THREE.Points` draw, ~120 puffs, < 0.1 ms per frame |
-| `solids.ts` | `WorldSolids`: what floating or falling things must not pass through: the paper plane, the slab (terrain from the drawn height grid, sides, underside) and buildings with a `userData.solid` outline (walls + gable roof). `collide` pushes a point out the shortest way and removes velocity into the surface, so things slide along it. Trees are left porous. Over 12 random card orientations, 20 % of puffs ended inside something without it, 0 % with it |
+| `solids.ts` | `WorldSolids`: what floating or falling things must not pass through: the frame's bars (capsules), the slab (terrain from the drawn height grid, sides, underside) and buildings with a `userData.solid` outline (walls + gable roof). The paper itself is not solid: smoke and light pass it. `collide` pushes a point out the shortest way and removes velocity into the surface, so things slide along it. Trees are left porous |
 | `sway.ts` | `Sway`: trees (birches have their own, livelier settings) and grass bend in their vertex shader (tip most, base not at all; shadows too). Every plant has its own damped spring on the CPU (frequency from its height plus random variation, its own damping and stiffness), driven by gravity's sideways pull and the wind *at that plant*; the bend reaches the shader as a per-instance attribute. Neighbours meet a gust at different moments and answer at their own pace (pairwise correlation of tree motion: median −0.07, was 1.0 with one shared spring). ~500 springs ≈ 0.1 ms per frame |
 | `wind.ts` | `Wind`: the breeze in the real-world frame (turned into card space with the orientation, like the sun and gravity), as a field: gust fronts travel downwind across the scene with some sideways eddies, so plants and smoke puffs each feel the wind at their own place and moment |
 | `textures.ts` | Procedural tileable detail textures (wood, bark, shingle, stone, soil, grass), light grey so materials set the hue |
@@ -60,8 +60,8 @@ paper towards the viewer. 1 unit = the rectangle's height; it spans x ∈ [−as
 | `sandbox/main.ts` | The standalone page (`world.html`) |
 
 Choreography over progress 0 → 1: at 0 the bridge is a flat flap lying just inside the drawn line, drawn in
-the paper's colour, so nothing appears to spawn. Over 0–0.3 it gains its thickness, the winches (on the paper
-just above the rectangle) and chains grow out of the paper, and the paper tint fades out by 0.22. The bridge lowers 0–0.42 (accelerating, then caught by the chains with a
+the paper's colour, so nothing appears to spawn. Over 0–0.3 it gains its thickness, the frame of bars rises out
+of the drawn lines and the chains grow out of it, and the paper tint fades out by 0.22. The bridge lowers 0–0.42 (accelerating, then caught by the chains with a
 small rebound), the hills rise out of the flat slab 0.38–0.62, the cabin and other props pop in from 0.56 and
 the trees grow from the cabin outwards. Opening takes 2.4 s, folding back 0.8 s.
 

@@ -40,7 +40,7 @@ using constant-velocity prediction.
 
 When a rectangle is tracked, a small 3D world unfolds out of it: a slab of landscape (a log cabin, campfire,
 storehouse on stilts, pines and rocks) lowers like a drawbridge from the rectangle's bottom edge, held by
-chains from winches on the paper above. It folds back when tracking is lost. The sun is fixed in the room
+chains from a frame of iron bars that rises out of the drawn rectangle's lines. It folds back when tracking is lost. The sun is fixed in the room
 (the camera's frame), so tilting the card moves the shadows; the **time** slider in the toolbar sets the time
 of day, and **cycle** runs a day in 90 s (night has moonlight, a lit window and the campfire). Smoke from
 the chimney and the campfire rises against real gravity, so it bends when the card is tilted, and flows

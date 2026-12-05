@@ -58,6 +58,8 @@ export class Smoke {
   collide: Collider | null = null;
   private P = new THREE.Vector3();
   private windAt: WindAt | null = null;
+  /** >1 while the world folds away: puffs age (fade) faster instead of hanging over the folded card. */
+  private ageRate = 1;
   private W = new THREE.Vector3();
   private V = new THREE.Vector3();
   private n = 0;
@@ -157,7 +159,8 @@ export class Smoke {
    * velocity at a point in card space (card units / s), which each puff is carried along by, so gusts push
    * puffs in pulses; `night` 0..1 darkens the smoke to match the light.
    */
-  update(dt: number, up: THREE.Vector3, night: number, windAt: WindAt | null = null): void {
+  update(dt: number, up: THREE.Vector3, night: number, windAt: WindAt | null = null, fadeFaster = 1): void {
+    this.ageRate = fadeFaster;
     this.windAt = windAt;
     // at night smoke is barely lit: darker, and fainter rather than a heavy grey
     this.mat.uniforms.uColor.value.copy(this.day).lerp(this.dusk, night);
@@ -178,7 +181,7 @@ export class Smoke {
     const { pos, vel } = this;
     let i = 0;
     while (i < this.n) {
-      this.age[i] += dt;
+      this.age[i] += dt * this.ageRate;
       const k = i * 3;
       const far = Math.hypot(pos[k], pos[k + 1], pos[k + 2]) > FAR;
       if (this.age[i] >= this.life[i] || far) {

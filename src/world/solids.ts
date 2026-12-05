@@ -1,7 +1,7 @@
 /**
  * The solid parts of the world, for things that float or fall through it (smoke now, rain later) to flow
  * around rather than pass through:
- *  - the paper: nothing goes behind the card's plane (z = 0 in card space)
+ *  - the frame of bars on the drawn rectangle (capsules); the paper itself is not solid
  *  - the slab: its terrain surface (the drawn height grid), its sides, front edge and underside
  *  - buildings with a `userData.solid` outline: walls plus a gable roof
  * Trees are left out on purpose: smoke drifts through branches.
@@ -10,7 +10,7 @@
  * out) and removes the part of its velocity that points into the surface, so it slides along it.
  */
 import * as THREE from 'three';
-import { DECK, type Drawbridge } from './bridge';
+import { BAR_R, DECK, TOP_Y, type Drawbridge } from './bridge';
 import { BASE, DEPTH } from './terrain';
 import type { Solid } from './scenery';
 import type { Collider } from './smoke';
@@ -55,12 +55,8 @@ export class WorldSolids {
 
   readonly collide: Collider = (p, v, r) => {
     let hit = false;
-    // the paper
-    if (p.z < r) {
-      p.z = r;
-      if (v.z < 0) v.z = 0;
-      hit = true;
-    }
+    // the bars of the frame on the drawn lines
+    if (this.bars(p, v, r)) hit = true;
     // everything else lives on the bridge: work in slab space (y up from the soil top, z out from the hinge)
     const pl = this.pl.copy(p).applyMatrix4(this.toSlab);
     const vl = this.vl.copy(v).applyMatrix3(this.toSlab3);
@@ -77,14 +73,14 @@ export class WorldSolids {
   /** The slab: a solid block from the deck's underside up to the terrain. */
   private slab(pl: THREE.Vector3, vl: THREE.Vector3, r: number): boolean {
     const half = this.bridge.width / 2;
-    if (Math.abs(pl.x) > half + r || pl.z < 0 || pl.z > DEPTH + r) return false;
+    if (Math.abs(pl.x) > half + r || pl.z < -r || pl.z > DEPTH + r) return false;
     const land = this.bridge.land, rise = this.bridge.rise;
     const top = land.sample(pl.x, pl.z) * rise;
     const bottom = -BASE - DECK;
     if (pl.y > top + r || pl.y < bottom - r) return false;
-    // shortest way out (the back face lies on the paper, so not that way)
-    const dTop = top + r - pl.y, dBot = pl.y - (bottom - r), dX = half + r - Math.abs(pl.x), dZ = DEPTH + r - pl.z;
-    const m = Math.min(dTop, dBot, dX, dZ);
+    // shortest way out (the paper is not solid, so out of the back face too)
+    const dTop = top + r - pl.y, dBot = pl.y - (bottom - r), dX = half + r - Math.abs(pl.x), dZ = DEPTH + r - pl.z, dBack = pl.z + r;
+    const m = Math.min(dTop, dBot, dX, dZ, dBack);
     const n = this.n;
     if (m === dTop) {
       pl.y = top + r;
@@ -99,12 +95,38 @@ export class WorldSolids {
       const s = Math.sign(pl.x) || 1;
       pl.x = s * (half + r);
       n.set(s, 0, 0);
-    } else {
+    } else if (m === dZ) {
       pl.z = DEPTH + r;
       n.set(0, 0, 1);
+    } else {
+      pl.z = -r;
+      n.set(0, 0, -1);
     }
     slide(vl, n);
     return true;
+  }
+
+  /** The frame's four bars as capsules (card space), from the bridge's frame geometry. */
+  private bars(p: THREE.Vector3, v: THREE.Vector3, r: number): boolean {
+    const a = this.bridge.aspect / 2;
+    const z = BAR_R * this.bridge.frame.scale.z;
+    const R = BAR_R * Math.max(0.05, this.bridge.frame.scale.z) + r;
+    let hit = false;
+    // top and bottom run along x, the sides along y; nearest point on each segment
+    const segs: [number, number, number, number][] = [[-a, -0.5, a, -0.5], [-a, TOP_Y, a, TOP_Y], [-a, -0.5, -a, TOP_Y], [a, -0.5, a, TOP_Y]];
+    for (const [x0, y0, x1, y1] of segs) {
+      const cx = Math.min(Math.max(p.x, Math.min(x0, x1)), Math.max(x0, x1));
+      const cy = Math.min(Math.max(p.y, Math.min(y0, y1)), Math.max(y0, y1));
+      const n = this.n.set(p.x - cx, p.y - cy, p.z - z);
+      const d = n.length();
+      if (d >= R) continue;
+      if (d < 1e-6) n.set(0, 0, 1);
+      else n.divideScalar(d);
+      p.set(cx, cy, z).addScaledVector(n, R);
+      slide(v, n);
+      hit = true;
+    }
+    return hit;
   }
 
   /** A building: walls up to the eaves, then a gable roof (ridge along its x). */
