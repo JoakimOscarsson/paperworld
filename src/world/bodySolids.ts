@@ -36,10 +36,10 @@ export class BodySolids {
     });
   }
 
-  /** Distance from p to the nearest solid surface (negative inside). */
-  dist(p: THREE.Vector3): number {
+  /** Distance from p to the nearest solid surface (negative inside); `ground` false leaves the ground out. */
+  dist(p: THREE.Vector3, ground = true): number {
     // the ground: height above it, a good enough distance where it is not steep
-    let d = p.y - this.ground(p.x, p.z);
+    let d = ground ? p.y - this.ground(p.x, p.z) : Infinity;
     for (const s of this.near) {
       const k = shapeDist(s, p.x, p.y, p.z);
       if (k < d) d = k;
@@ -48,11 +48,11 @@ export class BodySolids {
   }
 
   /** Outward direction at p (the distance field's gradient). */
-  normal(p: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
+  normal(p: THREE.Vector3, out: THREE.Vector3, ground = true): THREE.Vector3 {
     const h = 0.0008, e = this.e;
-    const dx = this.dist(e.set(p.x + h, p.y, p.z)) - this.dist(e.set(p.x - h, p.y, p.z));
-    const dy = this.dist(e.set(p.x, p.y + h, p.z)) - this.dist(e.set(p.x, p.y - h, p.z));
-    const dz = this.dist(e.set(p.x, p.y, p.z + h)) - this.dist(e.set(p.x, p.y, p.z - h));
+    const dx = this.dist(e.set(p.x + h, p.y, p.z), ground) - this.dist(e.set(p.x - h, p.y, p.z), ground);
+    const dy = this.dist(e.set(p.x, p.y + h, p.z), ground) - this.dist(e.set(p.x, p.y - h, p.z), ground);
+    const dz = this.dist(e.set(p.x, p.y, p.z + h), ground) - this.dist(e.set(p.x, p.y, p.z - h), ground);
     out.set(dx, dy, dz);
     return out.lengthSq() > 1e-12 ? out.normalize() : out.set(0, 1, 0);
   }

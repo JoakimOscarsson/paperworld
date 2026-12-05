@@ -27,6 +27,8 @@ const H = HEIGHT;
 const G = 0.44;
 /** Friction between him and the ground: holds him up to atan(MU) ≈ 31°. */
 const MU = 0.6;
+/** Rolling: far less (he rolls on slopes from ~14°, just steeper than he gets up on). */
+const ROLL_MU = 0.25;
 /** Body thickness around the core points. */
 const CORE_R = 0.085 * H;
 const HEAD_R = 0.07 * H;
@@ -92,6 +94,12 @@ export class Tumble {
   };
   private kneePole = new THREE.Vector3();
   private spine = new THREE.Vector3(0, 1, 0);
+  private rollN = new THREE.Vector3();
+  private going = new THREE.Vector3();
+  private probe = new THREE.Vector3();
+  private rollG = new THREE.Vector3();
+  /** 0..1 how much he is rolling (for debug views). */
+  rolling = 0;
   private gravity = new THREE.Vector3();
 
   /**
@@ -175,7 +183,18 @@ export class Tumble {
       if (S.push(head, HEAD_R) > 0) N.x.add(head.sub(was));
     }
 
-    // ── friction where touching (static up to MU), and a speed cap
+    // ── rolling: lying across the slope (spine level, at right angles to downhill), he rolls rather than
+    // slides: much less friction, and his chest turns round his spine as he goes
+    const spineNow = _c.subVectors(N.x, P.x).normalize();
+    let roll = 0;
+    if (this.phase === 'down' && !this.grip && P.touching && N.touching) {
+      const n = this.rollN.addVectors(P.n, N.n).normalize();
+      const along = this.rollG.copy(this.gravity).addScaledVector(n, -this.gravity.dot(n));
+      if (along.lengthSq() > 1e-8) roll = smooth(0.55, 0.9, 1 - Math.abs(spineNow.dot(along.normalize())));
+    }
+    this.rolling = roll;
+    const mu = MU * (1 - roll) + ROLL_MU * roll;
+    // ── friction where touching (static up to mu), and a speed cap
     for (const p of [P, N]) {
       const v = p.vel(dt, _a);
       if (p.touching) {
@@ -184,7 +203,7 @@ export class Tumble {
         // how hard gravity presses him on, and how hard it pulls along
         const press = Math.max(0, -this.gravity.dot(p.n));
         const vt = v.length();
-        const slow = MU * press * dt * (this.phase === 'rise' ? 3 : 1);
+        const slow = mu * press * dt * (this.phase === 'rise' ? 3 : 1);
         if (vt <= slow) v.set(0, 0, 0);
         else v.multiplyScalar(1 - slow / vt);
       }
@@ -194,6 +213,12 @@ export class Tumble {
 
     // keep the chest's facing across the spine (it turns with the body)
     const spine = this.spine.subVectors(N.x, P.x).normalize();
+    if (roll > 0) {
+      // turning round the spine as fast as the body rolls along the ground (ω = n × v / r)
+      const v = P.vel(dt, _a).add(N.vel(dt, this.rollG)).multiplyScalar(0.5);
+      const w = _b.crossVectors(this.rollN, v).divideScalar(CORE_R);
+      this.front.applyAxisAngle(spine, w.dot(spine) * dt * roll);
+    }
     this.front.addScaledVector(spine, -this.front.dot(spine)).normalize();
 
     const speed = Math.max(P.vel(dt, _a).length(), N.vel(dt, _c).length());
@@ -215,6 +240,11 @@ export class Tumble {
       if (!this.grip && (groundAway || (sliding && (this.slid > 0.15 || speed > 0.15 || nearEdge)))) this.grabOn(up);
       if (this.grip) this.slid = 0;
       if (this.grip && tiltDeg < 18 && !groundAway) this.grip = null;
+      // the slope has turned so the grip is no longer above him: let go and grab again, uphill
+      if (this.grip && !groundAway && _a.subVectors(this.grip, N.x).dot(up) < -0.15 * H) {
+        this.grip = null;
+        this.grabOn(up);
+      }
       if (sliding) this.hands = [null, null];
       this.stillFor = speed < 0.01 && tiltDeg < 13 && !this.grip ? this.stillFor + dt : 0;
       if (this.stillFor > 0.8) this.startRise(up);
@@ -239,13 +269,23 @@ export class Tumble {
   private reachOut(spine: THREE.Vector3, up: THREE.Vector3, shoulders: THREE.Vector3[], dt: number): void {
     const v = this.neck.vel(dt, _a);
     const S = this.solids;
+    const going = this.going.copy(v);
+    if (going.lengthSq() < 1e-8) going.copy(this.front);
+    going.normalize();
     for (let s = 0; s < 2; s++) {
       if (this.hands[s]) continue;
-      // ahead (the way he is going) and down
-      const dir = _c.copy(v).addScaledVector(up, -Math.max(0.05, v.length())).normalize();
+      // the way he is going (a wall, a trunk, the side of a rock), ahead and down, and down: the nearest
+      // thing an arm can reach
       const from = shoulders[s];
-      const hit = new THREE.Vector3();
-      if (S.ray(from, dir, DIMS.ARM * 1.05, 0.035 * H, hit) !== null) this.hands[s] = hit;
+      let best = Infinity;
+      for (const k of [0, 0.6, 1.6]) {
+        const dir = _c.copy(going).addScaledVector(up, -k).normalize();
+        const t = S.ray(from, dir, DIMS.ARM * 1.05, 0.035 * H, this.probe);
+        if (t !== null && t < best) {
+          best = t;
+          this.hands[s] = this.probe.clone();
+        }
+      }
     }
     void spine;
   }

@@ -20,10 +20,10 @@ import { Body, BODY_RADIUS, HEIGHT } from './body';
 import { NavGrid, type Obstacle, type Route } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
-import { mat, box, cyl } from './build';
+import { Axe } from './axe';
 import { DEPTH } from './terrain';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -117,7 +117,10 @@ const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep
 export class Character {
   /** The body (add to the bridge surface), and the axe (lives on the chopping block when not in use). */
   readonly object = new THREE.Group();
-  readonly axe = new THREE.Group();
+  readonly tool = new Axe();
+  get axe(): THREE.Group {
+    return this.tool.object;
+  }
   readonly nav = new NavGrid();
   readonly body: Body;
   /** What is solid for his body (limbs stay out, hands land on it). */
@@ -158,11 +161,6 @@ export class Character {
     this.object.add(this.body.object);
     // one clip plane, always there (adding one later would recompile the shaders); far away unless needed
     for (const m of this.body.materials) m.clippingPlanes = [this.clip];
-    // an axe: a handle along +y from the grip end, with the head at the top
-    const handle = new THREE.Mesh(cyl(0.0012, 0.0012, 0.38 * HEIGHT, 6).translate(0, 0.19 * HEIGHT, 0), mat('#8a6a48'));
-    const head = new THREE.Mesh(box(0.004, 0.009, 0.0015).translate(0.002, 0.36 * HEIGHT, 0), mat('#5a5753', { metalness: 0.5, roughness: 0.5 }));
-    handle.castShadow = head.castShadow = true;
-    this.axe.add(handle, head);
     this.object.visible = false;
     this.axe.visible = false;
   }
@@ -194,6 +192,7 @@ export class Character {
     this.route = null;
     this.exit = null;
     this.door = 0;
+    this.tool.state = 'block';
     this.restAxe();
   }
 
@@ -249,7 +248,7 @@ export class Character {
         this.think = 0.4;
       }
       this.object.visible = true;
-      this.finishFrame();
+      this.finishFrame(dt);
       return;
     }
 
@@ -264,7 +263,7 @@ export class Character {
     else this.brake(dt);
     if (!this.indoors) this.balance(dt);
     if (this.tumble) {
-      this.finishFrame();
+      this.finishFrame(dt);
       return;
     }
 
@@ -272,15 +271,15 @@ export class Character {
       this.body.update(dt);
       this.object.visible = true;
     } else this.object.visible = false;
-    this.finishFrame();
+    this.finishFrame(dt);
   }
 
-  private finishFrame(): void {
+  private finishFrame(dt: number): void {
     this.swingDoor();
     this.updateClip();
     this.shade();
     this.drawDebug();
-    this.poseAxe();
+    this.poseAxe(dt);
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -295,6 +294,11 @@ export class Character {
   private fall(push: THREE.Vector3): void {
     const b = this.body;
     this.tumble = new Tumble(this.solids, this.width, b.pelvis, b.neck, b.forward, b.footPositions, b.vel, push);
+    // whatever he holds flies out of his hands
+    if (this.tool.state === 'held') {
+      this.poseAxe();
+      this.tool.drop(this.tmp2.copy(b.vel).addScaledVector(push, 1.4).addScaledVector(b.gravityUp, 0.06));
+    }
     this.activity = null;
     this.route = null;
     this.speed = 0;
@@ -328,7 +332,14 @@ export class Character {
       chop: n.chores * day * dry,
       meadow: n.roam * day * dry * (1 - 0.3 * env.wind),
       goto: this.gotoTarget || this.activity?.kind === 'goto' ? 5 : 0,
+      fetch: 0,
     };
+    // chopping needs the axe: if it is lying somewhere he goes for it once up (he wants his tool back);
+    // if it is lost, he takes the spare from the cabin when he next wants to chop
+    const axe = this.tool.state;
+    if (axe === 'loose') s.fetch = Math.max(0.6, s.chop) * day * dry;
+    else if (axe === 'house') s.fetch = s.chop;
+    if (axe !== 'block' && axe !== 'held') s.chop = 0;
     // spent needs end their activity; something that just failed to route is left alone for a while
     if (n.warmth < 0.04) s.fire = 0;
     if (n.chores < 0.04) s.chop = 0;
@@ -354,7 +365,7 @@ export class Character {
     }
     if (this.brace > 0.5 && !this.indoors) return;
     // going in: see it through
-    if (cur?.kind === 'home' && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
+    if ((cur?.kind === 'home' || cur?.kind === 'fetch') && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
     let best: ActivityKind = 'home';
     for (const k of Object.keys(s) as ActivityKind[]) if (s[k] > s[best]) best = k;
     // a new debug destination while walking to the last one
@@ -418,6 +429,20 @@ export class Character {
         span = Infinity;
         break;
       }
+      case 'fetch':
+        if (this.tool.state === 'loose') {
+          // where it lies
+          goal = this.tool.middle;
+          face = goal.clone();
+          this.fetchFrom = 'ground';
+        } else {
+          // the spare, in the cabin
+          goal = doorStep.clone();
+          face = S.door.clone();
+          this.fetchFrom = 'house';
+        }
+        span = 30;
+        break;
       case 'goto':
         goal = this.gotoTarget!.clone();
         face = null;
@@ -431,8 +456,10 @@ export class Character {
       return;
     }
     const route = this.nav.findPath(b.pos.x, b.pos.z, goal.x, goal.z);
-    if (!route) {
-      this.lastFail[kind] = this.clock;
+    if (!route || (kind === 'fetch' && this.fetchFrom === 'ground' && Math.hypot(route.path[route.path.length - 2] - goal.x, route.path[route.path.length - 1] - goal.z) > 0.04)) {
+      // an axe he can not get to is as good as lost: he will take the spare
+      if (kind === 'fetch' && this.fetchFrom === 'ground') this.tool.lose();
+      else this.lastFail[kind] = this.clock;
       return;
     }
     const end = route.path.length - 2;
@@ -482,7 +509,8 @@ export class Character {
       case 'turn': {
         this.brake(dt);
         const done = !a.face || this.turnTo(a.face, dt);
-        if (done || a.t > 2) this.phase(a, a.kind === 'home' ? 'open' : 'act');
+        const door = a.kind === 'home' || (a.kind === 'fetch' && this.fetchFrom === 'house');
+        if (done || a.t > 2) this.phase(a, door ? 'open' : 'act');
         break;
       }
       case 'open': {
@@ -512,7 +540,11 @@ export class Character {
       case 'close':
         // the door shuts behind him
         this.door = Math.max(0, 1 - a.t / DOOR_S);
-        if (this.door <= 0) this.phase(a, 'act');
+        if (this.door <= 0) {
+          // in for the spare axe: he has it when he comes out
+          if (a.kind === 'fetch' && this.tool.state === 'house') this.tool.state = 'held';
+          this.phase(a, 'act');
+        }
         break;
       case 'act':
         a.w = Math.min(1, a.w + dt / (a.kind === 'fire' ? SIT_S : 0.8));
@@ -538,6 +570,8 @@ export class Character {
   }
 
   private sitFeet = [new THREE.Vector3(), new THREE.Vector3()];
+  /** Fetching the axe from where it lies, or the spare from the cabin. */
+  private fetchFrom: 'ground' | 'house' = 'ground';
   /** A surface point a hand is on (found by probing), while the pose uses it. */
   private touchAt: THREE.Vector3 | null = null;
   /** The tree trunk he is sheltering under, if any. */
@@ -814,8 +848,37 @@ export class Character {
         break;
       }
       case 'chop':
-        this.chop(w, pose);
+        this.chop(a, pose);
         break;
+      case 'fetch': {
+        if (this.indoors) {
+          // got the spare: out again (the next choice takes him out)
+          if (a.t > 0.8) {
+            this.activity = null;
+            this.think = 0;
+          }
+          break;
+        }
+        // bend down and pick it up where it lies
+        const at = this.tool.middle;
+        pose.crouch = 1.4 * w;
+        pose.lean = 0.9 * w;
+        pose.look = at;
+        if (this.tool.state === 'loose') {
+          pose.hands[1] = at;
+          this.contacts.push(at);
+          if (a.t > 1.1) this.tool.state = 'held';
+        } else if (a.t > 1.5) {
+          this.activity = null;
+          this.think = 0;
+        }
+        // it slid away meanwhile: go after it
+        if (this.tool.state === 'loose' && Math.hypot(at.x - b.pos.x, at.z - b.pos.z) > 0.05) {
+          this.activity = null;
+          this.think = 0;
+        }
+        break;
+      }
       case 'meadow': {
         // look about; stretch now and then
         const look = this.tmp.copy(b.pos).addScaledVector(fwd, 0.3).addScaledVector(right, Math.sin(t * 0.5) * 0.3);
@@ -878,7 +941,11 @@ export class Character {
   /** The axe stroke: raise over the head, swing down onto the block, pull it out, again. */
   private axeGrip = new THREE.Vector3();
   private axeDir = new THREE.Vector3(0, 1, 0);
-  private chop(w: number, pose: Body['pose']): void {
+  private chop(a: Activity, pose: Body['pose']): void {
+    const w = a.w;
+    // he takes the axe out of the block, and leaves it there when done
+    if (w > 0.5 && this.tool.state === 'block') this.tool.state = 'held';
+    if (a.phase === 'leave' && w < 0.5 && this.tool.state === 'held') this.tool.state = 'block';
     const S = this.sites!;
     const b = this.body;
     const fwd = b.forward;
@@ -929,30 +996,32 @@ export class Character {
     this.poseAxe();
   }
 
-  private poseAxe(): void {
+  /** Puts the axe where it is: in the block, in his hands (chopping or carried), or loose (its own physics). */
+  private poseAxe(dt = 0): void {
     const S = this.sites;
     if (!S) return;
-    const held = !this.indoors && this.activity?.kind === 'chop' && (this.activity.phase === 'act' || this.activity.phase === 'leave') && this.activity.w > 0.5;
-    if (held) {
-      const b = this.body;
-      // along the stroke's handle direction, from the lower hand
-      const dir = this.tmp.copy(this.axeDir);
-      this.axe.position.copy(b.hand[0]).addScaledVector(dir, -0.03 * HEIGHT);
-      this.orientAxe(dir, b.right);
-    } else {
+    const T = this.tool, b = this.body;
+    const a = this.activity;
+    if (T.state === 'held') {
+      const chopping = a?.kind === 'chop' && (a.phase === 'act' || a.phase === 'leave') && a.w > 0.5;
+      if (chopping) {
+        // along the stroke's handle direction, from the lower hand
+        const dir = this.tmp.copy(this.axeDir);
+        T.place(this.tmp2.copy(b.hand[0]).addScaledVector(dir, -0.03 * HEIGHT), dir, b.right);
+      } else {
+        // carried in the right hand, hanging along the forearm, head down
+        const dir = this.tmp.subVectors(b.hand[1], b.elbow[1]).normalize();
+        T.place(this.tmp2.copy(b.hand[1]).addScaledVector(dir, -0.06 * HEIGHT), dir, b.forward);
+      }
+      T.object.visible = !this.indoors;
+    } else if (T.state === 'block') {
       // stuck in the block: the head in it, the handle sticking up and out
       const up = this.tmp.set(-0.35, 1, 0.25).normalize();
-      this.axe.position.copy(S.block).addScaledVector(up, 0.36 * HEIGHT);
-      this.axe.position.y += 0.002;
-      this.orientAxe(up.negate(), this.tmp2.set(0, 0, 1));
-    }
-  }
-
-  private orientAxe(dir: THREE.Vector3, side: THREE.Vector3): void {
-    const y = dir;
-    const x = side.clone().addScaledVector(y, -side.dot(y)).normalize();
-    const z = new THREE.Vector3().crossVectors(x, y);
-    this.axe.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+      const at = this.tmp2.copy(S.block).addScaledVector(up, 0.36 * HEIGHT);
+      at.y += 0.002;
+      T.place(at, up.negate(), new THREE.Vector3(0, 0, 1));
+      T.object.visible = true;
+    } else T.update(dt, this.body.gravityUp, this.solids, this.width);
   }
 
   // ── walking
