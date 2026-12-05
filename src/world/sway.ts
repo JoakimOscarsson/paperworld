@@ -114,6 +114,13 @@ export class Sway {
     this.patch(this.depth);
   }
 
+  /** A shadow-pass material of its own that bends like these plants (to patch further, e.g. seasonal leaves). */
+  makeDepth(): THREE.MeshDepthMaterial {
+    const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    this.patch(d);
+    return d;
+  }
+
   /** Makes a material bend (call before its first render). */
   private patch(m: THREE.Material): void {
     if (m.userData.sway) return;

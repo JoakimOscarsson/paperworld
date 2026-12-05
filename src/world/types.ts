@@ -58,6 +58,11 @@ export interface World {
   readonly cloudCover: number;
   /** Cloud cover, 0 (clear) .. 1 (overcast): from a few small clouds, growing, until they close into a deck. */
   setClouds(cover: number): void;
+  /** Time of year, 0..1 from the start of early spring (eight half-seasons); it moves on with the days. */
+  readonly season: number;
+  /** Which half-season it is ('early spring' … 'late winter'). */
+  readonly seasonName: string;
+  setSeason(t: number): void;
   /** Advance animations. `dt` in seconds (hosts clamp it). */
   update(dt: number): void;
   dispose(): void;

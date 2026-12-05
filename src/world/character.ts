@@ -24,7 +24,7 @@ import type { Axe } from './axe';
 import { DEPTH } from './terrain';
 import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -84,6 +84,9 @@ interface Activity {
   claims: string[];
   /** On the log: where he sits. */
   seat?: THREE.Vector3;
+  /** Foraging: which bush, and berries picked. */
+  bush?: number;
+  picked?: number;
   /** Talking: with whom. */
   partner?: Character;
   /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
@@ -376,6 +379,7 @@ export class Character implements Agent {
       if (a.kind === 'fire') n.warmth = Math.max(0, n.warmth - 0.05 * dt);
       if (a.kind === 'chop') n.chores = Math.max(0, n.chores - 0.035 * dt);
       if (a.kind === 'meadow') n.roam = Math.max(0, n.roam - 0.03 * dt);
+      if (a.kind === 'forage') (n.chores = Math.max(0, n.chores - 0.03 * dt)), (n.roam = Math.max(0, n.roam - 0.01 * dt));
       if (a.kind === 'talk' || (a.kind === 'fire' && this.company())) n.social = Math.max(0, n.social - 0.04 * dt);
       if (a.kind === 'pet' || a.kind === 'play') (n.social = Math.max(0, n.social - 0.02 * dt)), (n.roam = Math.max(0, n.roam - 0.01 * dt));
     }
@@ -410,6 +414,19 @@ export class Character implements Agent {
   private talkable(): Character | null {
     for (const o of this.village.others(this)) if (o.available() && o.needs.social > 0.25) return o;
     return null;
+  }
+
+  /** The nearest berry bush with ripe berries that nobody else is picking (index), or -1. */
+  private forageBush(): number {
+    const V = this.village, B = V.bushes, s = V.season;
+    if (!B || !s) return -1;
+    let best = -1, bd = Infinity;
+    B.list.forEach((b, i) => {
+      if (B.ripe(i, s) <= 0 || !V.free('bush:' + i, this)) return;
+      const d = Math.hypot(b.at.x - this.body.pos.x, b.at.z - this.body.pos.z);
+      if (d < bd) (bd = d), (best = i);
+    });
+    return best;
   }
 
   /** A free place on the log (index), nearest first; -1 if all taken. */
@@ -447,10 +464,11 @@ export class Character implements Agent {
       // company: a word with the other villager, a scratch for the dog, a stick thrown for it
       talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * day * dry : 0,
       pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
+      forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * day * dry : 0,
       play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * day * dry * (1 - 0.6 * n.rest) : 0,
     };
     // something done a moment ago is less tempting (so the day is not the same loop over and over)
-    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play'] as ActivityKind[]) {
+    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage'] as ActivityKind[]) {
       if (k === cur) continue;
       const last = this.lastDone[k];
       if (last !== undefined) s[k] -= 0.35 * Math.exp(-(this.clock - last) / 90);
@@ -606,6 +624,23 @@ export class Character implements Agent {
         span = Infinity;
         break;
       }
+      case 'forage': {
+        // up to a bush, facing it
+        const i = this.forageBush();
+        if (i < 0) break;
+        const bush = V.bushes!.list[i];
+        claims.push('bush:' + i);
+        const away = this.tmp2.subVectors(b.pos, bush.at).setY(0);
+        if (away.lengthSq() < 1e-8) away.set(0, 0, 1);
+        const at = bush.at.clone().addScaledVector(away.normalize(), bush.r + 0.022);
+        const f = this.nav.nearestFree(at.x, at.z, 0.05);
+        if (!f) break;
+        goal = new THREE.Vector3(f[0], 0, f[1]);
+        face = bush.at.clone();
+        span = 30;
+        this.forageI = i;
+        break;
+      }
       case 'fetch':
         claims.push('fetch');
         if (this.tool.state === 'loose') {
@@ -650,7 +685,7 @@ export class Character implements Agent {
     goal.set(route.path[end], 0, route.path[end + 1]);
     this.setRoute(route);
     for (const k of claims) V.claim(k, this);
-    this.activity = { kind, phase: 'travel', t: 0, goal, face, run: kind === 'shelter', span, w: 0, claims, seat, partner, stage, st: 0, throws: 0 };
+    this.activity = { kind, phase: 'travel', t: 0, goal, face, run: kind === 'shelter', span, w: 0, claims, seat, partner, stage, st: 0, throws: 0, bush: kind === 'forage' ? this.forageI : undefined, picked: 0 };
   }
 
   private meadowSpot(): THREE.Vector3 | null {
@@ -1052,6 +1087,9 @@ export class Character implements Agent {
       case 'play':
         this.play(a, pose, _dt);
         break;
+      case 'forage':
+        this.forage(a, pose, _dt);
+        break;
       case 'chop':
         this.chop(a, pose);
         break;
@@ -1398,6 +1436,36 @@ export class Character implements Agent {
     }
   }
   private windUp = 0;
+  private forageI = -1;
+
+  /** Picking berries: crouched at the bush, a hand reaching to one berry after another. */
+  private forage(a: Activity, pose: Body['pose'], dt: number): void {
+    const V = this.village, B = V.bushes, s = V.season, b = this.body;
+    if (!B || !s || a.bush === undefined) return;
+    const bush = B.list[a.bush];
+    this.turnTo(bush.at, dt);
+    pose.crouch = 0.9 * a.w;
+    pose.lean = 0.45 * a.w;
+    pose.look = bush.at;
+    if (a.phase !== 'act') return;
+    const berry = B.nextBerry(a.bush, s);
+    if (!berry || (a.picked ?? 0) >= 8) return this.phase(a, 'leave');
+    // reach in, pick, bring the hand back up; again
+    const u = (a.t % 1.2) / 1.2;
+    const reach = Math.sin(Math.PI * Math.min(1, u / 0.7));
+    const hand = this.handGoal[1].copy(b.shoulder[1]).lerp(berry, 0.25 + 0.75 * reach);
+    pose.hands[1] = hand;
+    if (reach > 0.9) this.contacts.push(berry);
+    pose.look = berry;
+    if (u > 0.55 && a.st !== Math.floor(a.t / 1.2) + 1) {
+      a.st = Math.floor(a.t / 1.2) + 1;
+      B.pick(a.bush, s);
+      a.picked = (a.picked ?? 0) + 1;
+    }
+    // the other hand holds what is picked
+    pose.hands[0] = this.handGoal[0].copy(b.neck).addScaledVector(b.forward, 0.12 * HEIGHT).addScaledVector(b.right, -0.05 * HEIGHT);
+    pose.hands[0].y -= 0.25 * HEIGHT;
+  }
 
   /** Somewhere open, 0.1 to 0.17 off, the dog can get to. */
   private throwSpot(): THREE.Vector3 | null {

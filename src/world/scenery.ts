@@ -9,6 +9,7 @@ import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
 import { DEPTH, SITES, ground, pathDist, toSlab, type View } from './terrain';
 import { textures } from './textures';
+import type { SeasonState } from './season';
 
 /**
  * The solid outline of a building, in its own coordinates (base at y = 0, front +z), for things that must
@@ -52,6 +53,8 @@ export interface PropEnv {
   up: THREE.Vector3;
   /** wind velocity, card units / s */
   wind: THREE.Vector3;
+  /** the time of year's state (season.ts) */
+  season?: SeasonState;
 }
 
 export interface Prop {
@@ -321,6 +324,98 @@ export function campfire(): Prop {
   };
 }
 
+/**
+ * A cherry tree for the meadow: a short trunk and spreading limbs under a round crown. Through the year
+ * (season.ts, via `tick`): white-pink blossom in spring (its petals fall, leaves.ts), leaves, cherries
+ * green then dark red in summer, red-orange leaves falling in autumn, bare limbs in winter. The crown sways
+ * a little in the wind.
+ */
+export function cherry(): Prop {
+  const R = rng(77);
+  const b = new Builder();
+  const trunkH = 0.075;
+  b.add(cyl(0.0055, 0.009, trunkH, 8), M.bark, xf([0, trunkH / 2, 0]));
+  for (let i = 0; i < 7; i++) {
+    const a = i * 0.9 + R() * 0.5, up = 0.45 + R() * 0.45, len = 0.04 + R() * 0.025;
+    b.within(xf([0, 0.06 + R() * 0.014, 0], [0, a, 0]), () => {
+      b.add(cyl(0.0018, 0.0038, len, 6).translate(0, len / 2, 0), M.bark, xf([0, 0, 0], [0, 0, -up]));
+      // a fork near its end
+      const end = new THREE.Vector3(0, len * 0.75, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), -up);
+      b.add(cyl(0.001, 0.0018, len * 0.5, 5).translate(0, len * 0.25, 0), M.bark, xf([end.x, end.y, end.z], [0, 0.6, -up + 0.5]));
+    });
+  }
+  const g = b.build();
+  // the crown: overlapping lumps (leaves, and the blossom just outside them)
+  const lumps: THREE.BufferGeometry[] = [];
+  const centres: [number, number, number, number][] = [];
+  for (let i = 0; i < 10; i++) {
+    const a = R() * 6.28, d = 0.012 + R() * 0.03, r = 0.027 + R() * 0.014;
+    const c: [number, number, number, number] = [Math.cos(a) * d, 0.112 + R() * 0.035, Math.sin(a) * d, r];
+    centres.push(c);
+    const g = new THREE.IcosahedronGeometry(1, 2);
+    // lumpy, not smooth balls
+    const p = g.attributes.position;
+    for (let k = 0; k < p.count; k++) {
+      const v = new THREE.Vector3().fromBufferAttribute(p, k);
+      v.multiplyScalar(0.85 + 0.3 * Math.abs(Math.sin(v.x * 7.1 + i) * Math.cos(v.y * 6.3 + v.z * 5.7)));
+      p.setXYZ(k, v.x, v.y, v.z);
+    }
+    g.computeVertexNormals();
+    lumps.push(g.scale(r, r * 0.8, r).translate(c[0], c[1], c[2]).toNonIndexed());
+  }
+  const leafGeo = mergeGeometries(lumps)!;
+  const blossomGeo = leafGeo.clone().translate(0, -0.125, 0).scale(1.05, 1.05, 1.05).translate(0, 0.125, 0);
+  const leafMat = mat('#5d8a3e', { map: T.grass, roughness: 0.9 });
+  Object.assign(leafMat.userData, { season: 'cherry', leafCell: 420, porosity: 0.35, wetGloss: 0.7 });
+  const blossomMat = mat('#f4cbd8', { map: T.grass, roughness: 0.8 });
+  Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 460, porosity: 0.2 });
+  const crown = new THREE.Group();
+  for (const [geo, m, kind, cell] of [[leafGeo, leafMat, 'cherry', 420], [blossomGeo, blossomMat, 'blossom', 460]] as const) {
+    const mesh = new THREE.Mesh(geo, m);
+    mesh.castShadow = mesh.receiveShadow = true;
+    const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    Object.assign(depth.userData, { season: kind, leafCell: cell });
+    mesh.customDepthMaterial = depth;
+    crown.add(mesh);
+  }
+  // cherries hang under the crown in pairs
+  const N = 40;
+  const fruit = new THREE.InstancedMesh(new THREE.SphereGeometry(0.0021, 6, 4), mat('#ffffff', { roughness: 0.3 }), N);
+  fruit.castShadow = true;
+  fruit.frustumCulled = false;
+  const spots: THREE.Vector3[] = [];
+  for (let i = 0; i < N; i++) {
+    const c = centres[Math.floor(R() * centres.length)];
+    const dir = new THREE.Vector3(R() - 0.5, -0.2 - R() * 0.8, R() - 0.5).normalize();
+    spots.push(new THREE.Vector3(c[0], c[1], c[2]).addScaledVector(dir, c[3] * 1.12));
+    fruit.setColorAt(i, new THREE.Color('#ffffff'));
+  }
+  crown.add(fruit);
+  g.add(crown);
+  g.userData.footprint = [{ x: 0, z: 0, r: 0.013 }] satisfies Footprint[];
+  g.userData.blocks = [{ x: 0, z: 0, r: 0.009, h: trunkH }] satisfies Block[];
+  g.userData.crown = { y: 0.12, r: 0.05 };
+  const m4 = new THREE.Matrix4(), col = new THREE.Color(), green = new THREE.Color('#8fae4a'), red = new THREE.Color('#7d0f1c');
+  return {
+    object: g,
+    tick(t, _shown, env) {
+      // swaying a little in the wind
+      const w = env.wind;
+      crown.rotation.set(w.z * 0.25 + Math.sin(t * 1.3) * 0.006 * (0.3 + Math.hypot(w.x, w.z) * 6), 0, -w.x * 0.25 + Math.sin(t * 1.1 + 1) * 0.006);
+      const s = env.season;
+      if (!s) return;
+      const shown = Math.round(N * s.cherries);
+      for (let i = 0; i < N; i++) {
+        const k = i < shown ? 0.7 + 0.3 * s.cherryRipe : 0;
+        fruit.setMatrixAt(i, m4.makeScale(k, k, k).setPosition(spots[i]));
+        fruit.setColorAt(i, col.copy(green).lerp(red, s.cherryRipe));
+      }
+      fruit.instanceMatrix.needsUpdate = true;
+      if (fruit.instanceColor) fruit.instanceColor.needsUpdate = true;
+    },
+  };
+}
+
 /** The dog's kennel: plank walls, a shingle roof, an opening towards +z. */
 export function kennel(): Prop {
   const b = new Builder();
@@ -583,6 +678,23 @@ function birchCrown(seed: number): THREE.BufferGeometry {
   return lumpCrown(R, lumps);
 }
 
+/** A birch's trunk and the branches that show in winter, when its leaves are gone (unit tree). */
+function birchWood(): THREE.BufferGeometry {
+  const R = rng(31);
+  const parts: THREE.BufferGeometry[] = [cyl(0.016, 0.03, 0.75, 8).translate(0, 0.375, 0)];
+  for (let i = 0; i < 9; i++) {
+    const y = 0.36 + (i / 8) * 0.42, a = i * 2.4 + R() * 0.6, len = 0.16 + R() * 0.12 - (i / 8) * 0.06;
+    const up = 0.55 + R() * 0.35;
+    const g = cyl(0.004, 0.008, len, 5).translate(0, len / 2, 0).rotateZ(-up).rotateY(a).translate(0, y, 0);
+    parts.push(g);
+    // a twig off it
+    const t = cyl(0.002, 0.004, len * 0.5, 4).translate(0, len * 0.25, 0).rotateZ(-up + 0.6).rotateY(a + 0.5);
+    const tip = new THREE.Vector3(0, len * 0.6, 0).applyAxisAngle(new THREE.Vector3(0, 0, 1), -up).applyAxisAngle(new THREE.Vector3(0, 1, 0), a);
+    parts.push(t.translate(tip.x, y + tip.y, tip.z));
+  }
+  return mergeGeometries(parts.map((g) => g.toNonIndexed()))!;
+}
+
 /** Which species a scattered tree is (so they can sway differently). */
 export type TreeKind = 'conifer' | 'birch';
 
@@ -630,11 +742,14 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   }
   const crownMat = mat('#ffffff', { vertexColors: true, map: T.grass, roughness: 0.95 });
   Object.assign(crownMat.userData, { porosity: 0.35, wetGloss: 0.7 });
+  // birch leaves come and go with the seasons (season.ts): their own material
+  const birchLeaves = mat('#ffffff', { vertexColors: true, map: T.grass, roughness: 0.95 });
+  Object.assign(birchLeaves.userData, { porosity: 0.35, wetGloss: 0.7, season: 'birch' });
   // own materials (not the shared bark): trees bend in their shader, the cabin's logs must not
   const trunks = {
     spruce: { geo: cyl(0.03, 0.055, 0.4, 8).translate(0, 0.2, 0), mat: mat('#5a4636', { map: T.bark, tile: 14 }) },
     pine: { geo: cyl(0.022, 0.042, 0.8, 8).translate(0, 0.4, 0), mat: mat('#7d4f36', { map: T.bark, tile: 14 }) },
-    birch: { geo: cyl(0.016, 0.03, 0.75, 8).translate(0, 0.375, 0), mat: mat('#d8d3c6', { map: T.bark, tile: 18 }) },
+    birch: { geo: birchWood(), mat: mat('#d8d3c6', { map: T.bark, tile: 18 }) },
   };
   const crowns: Record<Species, (seed: number) => THREE.BufferGeometry> = { spruce: spruceCrown, pine: pineCrown, birch: birchCrown };
   const counts: Record<Species, number> = { spruce: SPRUCES, pine: PINES, birch: BIRCHES };
@@ -647,7 +762,7 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
       const sc = new Scatter(
         [
           { geo: trunks[sp].geo, mat: trunks[sp].mat, shadow: true, color: white },
-          { geo: crowns[sp](101 + si * 37 + v * 13), mat: crownMat, shadow: true },
+          { geo: crowns[sp](101 + si * 37 + v * 13), mat: sp === 'birch' ? birchLeaves : crownMat, shadow: true },
         ],
         mine,
       );
@@ -709,5 +824,5 @@ export function tufts(): Scatter {
     const h = 0.014 + R() * 0.02;
     items.push({ lx, lz, rot: R() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R() * 0.2, sink: 0.1, color: greens[Math.floor(R() * 4)] });
   }
-  return new Scatter([{ geo, mat: Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8 } }), shadow: false }], items, 0.15);
+  return new Scatter([{ geo, mat: Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } }), shadow: false }], items, 0.15);
 }

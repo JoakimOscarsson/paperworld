@@ -102,6 +102,14 @@ function setTime(h: number): void {
   $('timeOut').textContent = clock(h);
 }
 time.oninput = () => setTime(parseFloat(time.value));
+const season = $<HTMLInputElement>('season');
+season.oninput = () => world.setSeason(parseFloat(season.value));
+/** The slider follows the year as the days go by. */
+function showSeason(): void {
+  if (document.activeElement !== season) season.value = String(world.season);
+  $('seasonOut').textContent = world.seasonName;
+}
+world.setSeason(parseFloat(season.value));
 const windIn = $<HTMLInputElement>('wind');
 windIn.oninput = () => {
   world.setWind(parseFloat(windIn.value));
@@ -196,6 +204,7 @@ renderer.setAnimationLoop((now: number) => {
     card.position.set(Math.sin(t * 0.6) * 0.03, Math.sin(t * 0.8 + 2) * 0.02, 0);
   }
   if (cycle.checked) setTime((world.timeOfDay + (dt * 24) / 30) % 24);
+  showSeason();
   // the scene's frame stands in for the real world (y up); the world wants real → card
   card.updateMatrixWorld();
   world.setOrientation(orient.copy(card.quaternion).invert());

@@ -19,6 +19,8 @@ import { Axe } from './axe';
 import { BODY_RADIUS, HEIGHT, LOOKS } from './body';
 import { Character, type CharacterEnv, type CharacterSites } from './character';
 import { Dog, type KennelSite } from './dog';
+import type { Bushes } from './flora';
+import type { SeasonState } from './season';
 
 /** How far the door swings open (radians). */
 const DOOR_OPEN = 1.45;
@@ -49,6 +51,9 @@ export class Village {
   /** The cabin door: 0 shut .. 1 open. */
   door = 0;
   sites: CharacterSites | null = null;
+  /** The berry bushes to forage, and the time of year (set by the world). */
+  bushes: Bushes | null = null;
+  season: SeasonState | null = null;
   kennel: KennelSite | null = null;
   width = 1;
   /** What loose things land on and slide against. */

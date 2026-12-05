@@ -41,6 +41,7 @@ export const SITES = {
   store: { x: 0.46, z: 0.12 },
   woodpile: { x: -0.2, z: 0.03 },
   kennel: { x: 0.235, z: -0.01 },
+  cherry: { x: -0.36, z: 0.33 },
   outcrop: { x: -0.4, z: -0.06 },
 };
 
@@ -227,7 +228,7 @@ export class Land {
   private view: View = HUT_VIEW;
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1 };
-  private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85 } });
+  private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85, season: 'ground' } });
   private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
 
   /** Terrain height at slab (x, z), before the rise animation. */

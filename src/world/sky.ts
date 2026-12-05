@@ -8,8 +8,6 @@
 import * as THREE from 'three';
 import { smooth } from './terrain';
 
-/** How far the sun's arc leans towards the viewer: at noon it stands 90° − TILT high, in front of the card. */
-const TILT = THREE.MathUtils.degToRad(35);
 /** Smoothing time constant for the orientation (s): hides pose jitter, reads as the light settling. */
 const SMOOTH_S = 0.08;
 
@@ -49,12 +47,24 @@ const SKY = {
   overcast: new THREE.Color('#a6abb2'),
 };
 
-/** Sun direction (towards the sun) in the real-world frame for a time of day in hours. */
-export function sunDirection(hours: number, out = new THREE.Vector3()): THREE.Vector3 {
-  // rises on the viewer's left at 6:00, highest at 12:00, sets on the right at 18:00
-  const a = ((hours - 6) / 12) * Math.PI;
-  const x = -Math.cos(a), y = Math.sin(a);
-  return out.set(x, y * Math.cos(TILT), y * Math.sin(TILT));
+/** Latitude the sun's path is worked out for: far enough north for long summer days and short winter ones. */
+const LAT = THREE.MathUtils.degToRad(47);
+
+/**
+ * Sun direction (towards the sun) in the real-world frame for a time of day in hours and a time of year
+ * (season.ts: 0 at the start of early spring). The sun rises on the viewer's left and sets on the right,
+ * highest at 12:00, in front of the card (south). Its declination follows the year: at the summer solstice
+ * it is up from ~4:10 to ~19:50 and ~66° high at noon; at midwinter from ~7:50 to ~16:10 and only ~20°
+ * high; at the equinoxes from 6 to 18 and 43° high.
+ */
+export function sunDirection(hours: number, out = new THREE.Vector3(), year = 0.05): THREE.Vector3 {
+  const dec = THREE.MathUtils.degToRad(23.44) * Math.sin(2 * Math.PI * (year - 0.052));
+  const H = ((hours - 12) / 12) * Math.PI;
+  // east, north, up
+  const E = -Math.cos(dec) * Math.sin(H);
+  const N = Math.cos(LAT) * Math.sin(dec) - Math.sin(LAT) * Math.cos(dec) * Math.cos(H);
+  const U = Math.sin(LAT) * Math.sin(dec) + Math.cos(LAT) * Math.cos(dec) * Math.cos(H);
+  return out.set(-E, U, -N);
 }
 
 const tmpC = new THREE.Color();
@@ -75,6 +85,8 @@ export class Sky {
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
   night = 0;
   hours = 14;
+  /** Time of year (season.ts), for the sun's path. */
+  year = 0.3;
   /** 0..1: rain clouds dim the sun and its bounce and grey the sky (set by the world from the rain). */
   overcast = 0;
   /** For things lit by the sky without lights of their own (clouds): direct light colour × intensity, and the
@@ -140,7 +152,7 @@ export class Sky {
   update(dt: number): void {
     this.current.slerp(this.target, 1 - Math.exp(-dt / SMOOTH_S));
 
-    sunDirection(this.hours, this.dir);
+    sunDirection(this.hours, this.dir, this.year);
     const e = this.dir.y; // sine of the sun's elevation
     const sunUp = e > 0;
     // by night the light comes from the moon, opposite the sun

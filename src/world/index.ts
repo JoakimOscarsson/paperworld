@@ -8,11 +8,15 @@ import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
-import { cabin, campfire, forest, kennel, rocks, storehouse, tufts, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
+import { cabin, campfire, cherry, forest, kennel, rocks, storehouse, tufts, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
 import { Wetness } from './wet';
+import { Seasons } from './season';
+import { FallingLeaves, type LeafSource } from './leaves';
+import { Bushes, Flowers } from './flora';
+import { rng } from './build';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -89,6 +93,7 @@ export function createWorld(): World {
     place(campfire(), SITES.fire, 0, 0.06, 0.7),
     place(woodpile(), SITES.woodpile, 0, 0.05, 0.74),
     place(kennel(), SITES.kennel, 0, 0.04, 0.78),
+    place(cherry(), SITES.cherry, 0.6, 0.06, 0.8),
   ];
   const trees = forest();
   const grass = tufts();
@@ -99,10 +104,19 @@ export function createWorld(): World {
   const birchSway = new Sway(BIRCH_SWAY);
   const grassSway = new Sway(GRASS_SWAY);
   trees.forEach((t, i) => (t.kind === 'birch' ? birchSway : treeSway).apply(t, 11 + i));
+  // the year (season.ts): birch crowns thin out and fill in, shadows too
+  const seasons = new Seasons();
+  for (const t of trees) {
+    if (t.kind !== 'birch') continue;
+    const crown = t.meshes[1];
+    const depth = birchSway.makeDepth();
+    seasons.patchLeaves(depth, 'birch');
+    crown.customDepthMaterial = depth;
+  }
   grassSway.apply(grass, 5);
   const wind = new Wind();
   /** Gravity, wind and light as seen from the bridge surface, where the props and plants live. */
-  const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3() };
+  const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3(), season: seasons.state };
   const windCard = new THREE.Vector3();
   const down = new THREE.Vector3();
   const toSurface = new THREE.Quaternion();
@@ -180,6 +194,15 @@ export function createWorld(): World {
   const village = new Village();
   bridge.surface.add(...village.objects);
   root.userData.debug.village = village;
+  // the meadow's seasonal plants and the leaves coming down (flora.ts, leaves.ts)
+  const flowers = new Flowers();
+  const bushes = new Bushes();
+  const leaves = new FallingLeaves();
+  bridge.surface.add(flowers.object, bushes.object, leaves.object);
+  village.bushes = bushes;
+  village.season = seasons.state;
+  root.userData.debug.bushes = bushes;
+  root.userData.debug.leaves = leaves;
   root.userData.debug.character = village.people[0];
   /** A point in a placed prop's own coordinates, on the slab. */
   const onSlab = (it: Placed, v: { x: number; y?: number; z: number }) => {
@@ -217,6 +240,22 @@ export function createWorld(): World {
         obstacles.push({ x: at.x, z: at.z, r });
       });
     });
+    // berry bushes at the edge of the meadow, clear of everything else and off the path
+    const bushAt: THREE.Vector3[] = [];
+    {
+      const R = rng(41);
+      const clear = (x: number, z: number, d: number) =>
+        obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > d + ('r' in o ? o.r : Math.hypot(o.hx, o.hz)));
+      for (let k = 0; k < 400 && bushAt.length < 5; k++) {
+        const x = (R() - 0.5) * (W - 0.16), z = 0.15 + R() * 0.5;
+        const [lx, lz] = toLand(view, x, z);
+        if (ground(lx, lz).path > 0.02 || !clear(x, z, 0.04)) continue;
+        if (bushAt.some((b) => Math.hypot(b.x - x, b.z - z) < 0.12)) continue;
+        bushAt.push(new THREE.Vector3(x, bridge.land.sample(x, z), z));
+      }
+      for (const b of bushAt) obstacles.push({ x: b.x, z: b.z, r: 0.024 });
+    }
+    bushes.layout(bushAt);
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -238,6 +277,7 @@ export function createWorld(): World {
         else solidShapes.push({ kind: 'ell', x: at.x, y: at.y, z: at.z, rx: item.s[0] * view.zoom, ry: item.s[1] * view.zoom, rz: item.s[2] * view.zoom, rot: item.rot });
       });
     });
+    for (const b of bushes.list) solidShapes.push({ kind: 'ell', x: b.at.x, y: b.at.y + 0.008, z: b.at.z, rx: b.r * 0.9, ry: 0.018, rz: b.r * 0.9, rot: 0 });
     const surfaces: (Surface & { rot: number })[] = [];
     for (const it of placed) {
       if (!it.inside) continue;
@@ -246,7 +286,7 @@ export function createWorld(): World {
         surfaces.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, y: at.y, rot: it.rot });
       }
     }
-    const [cab, store, fire, pile, ken] = placed;
+    const [cab, store, fire, pile, ken, cher] = placed;
     const sp = (it: Placed) => it.prop.object.userData.spots;
     const out = onSlab(cab, { x: 0, z: 1 }).sub(onSlab(cab, { x: 0, z: 0 }));
     const shelters: CharacterSites['shelters'] = [];
@@ -315,6 +355,43 @@ export function createWorld(): World {
         out: new THREE.Vector2(kOut.x, kOut.z).normalize(),
       },
     );
+    // flowers in patches over the open meadow, where he can walk (not on the path)
+    {
+      const R = rng(9), nav = village.nav;
+      const spots = (n: number, z0: number) => {
+        const out: THREE.Vector3[] = [];
+        for (let k = 0; k < 600 && out.length < n; k++) {
+          const cx = (R() - 0.5) * (W - 0.1), cz = z0 + R() * (DEPTH - 0.05 - z0);
+          if (!nav.free(cx, cz) || nav.costAt(cx, cz) > 1.3) continue;
+          for (let j = 0; j < 7 && out.length < n; j++) {
+            const x = cx + (R() - 0.5) * 0.05, z = cz + (R() - 0.5) * 0.05;
+            const [lx, lz] = toLand(view, x, z);
+            if (!nav.free(x, z) || ground(lx, lz).path > 0.05 || Math.abs(x) > W / 2 - 0.02 || z > DEPTH - 0.02) continue;
+            out.push(new THREE.Vector3(x, bridge.land.sample(x, z) - 0.0005, z));
+          }
+        }
+        return out;
+      };
+      flowers.layout(spots(70, 0.35), spots(120, 0.3));
+    }
+    // where leaves and petals fall from: birch crowns, the bushes, the cherry
+    const sources: LeafSource[] = [];
+    scatters.forEach((sc) => {
+      if ((sc as Scatter & { kind?: string }).kind !== 'birch') return;
+      sc.items.forEach((item, i) => {
+        const at = sc.slab[i];
+        if (!at.inside) return;
+        const h = item.s[1] * view.zoom, w = item.s[0] * view.zoom;
+        sources.push({ x: at.x, z: at.z, y: at.y + h * 0.62, r: w * 0.28, kind: 'birch' });
+      });
+    });
+    for (const b of bushes.list) sources.push({ x: b.at.x, z: b.at.z, y: b.at.y + 0.015, r: b.r, kind: 'bush' });
+    if (cher.inside) {
+      const c = onSlab(cher, { x: 0, y: cher.prop.object.userData.crown.y, z: 0 });
+      sources.push({ x: c.x, z: c.z, y: c.y, r: cher.prop.object.userData.crown.r * view.zoom, kind: 'cherry' });
+    }
+    leaves.sources = sources;
+    leaves.clear();
   }
 
   let aspect = 0;
@@ -371,6 +448,8 @@ export function createWorld(): World {
   paper.apply(root);
   cloudShadows.apply(root);
   wetness.apply(root);
+  seasons.apply(root);
+  root.userData.debug.seasons = seasons;
   root.userData.debug.wetness = wetness;
   apply(0);
 
@@ -409,6 +488,16 @@ export function createWorld(): World {
     setClouds(cover) {
       cloudCover = Math.min(1, Math.max(0, cover));
     },
+    get season() {
+      return seasons.t;
+    },
+    get seasonName() {
+      return seasons.name;
+    },
+    setSeason(t) {
+      seasons.set(t);
+      sky.year = seasons.t;
+    },
     setAspect,
     setOpen(o) {
       open = o;
@@ -420,6 +509,8 @@ export function createWorld(): World {
       time += dt;
       if (open) progress = Math.min(1, progress + dt / OPEN_S);
       else progress = Math.max(0, progress - dt / CLOSE_S);
+      seasons.update(sky.hours);
+      sky.year = seasons.t;
       sky.update(dt);
       updateEnv(dt);
       const p = pinned ?? progress;
@@ -446,6 +537,22 @@ export function createWorld(): World {
       const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
       village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
       wetness.update(dt, p >= 0.97 ? rainFelt : 0, (1 - sky.night) * (1 - clouds.overcast), wind.strength);
+      // the year's plants: berries on the bushes, leaves and petals coming down
+      const st = seasons.state;
+      bushes.update(st);
+      const nb = leaves.sources.filter((x) => x.kind === 'birch').length;
+      leaves.update(
+        dt,
+        { birch: st.leafFall * 1.1 * nb, bush: st.leafFall * 0.8 * bushes.list.length, cherry: st.leafFall * 1.5, petal: st.petalFall * 5 },
+        { birch: st.birchTurnColor, bush: st.bushTurnColor, cherry: st.cherryTurnColor },
+        env.up,
+        env.wind,
+        (x, z) => bridge.land.sample(x, z),
+        bridge.width,
+        DEPTH,
+        p >= 0.97,
+      );
+      flowers.object.visible = bushes.object.visible = leaves.object.visible = p > 0.5;
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
     },
