@@ -8,7 +8,8 @@ import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
-import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
+import { cabin, campfire, forest, rocks, storehouse, tufts, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
+import type { SolidShape } from './bodySolids';
 import { Character, type CharacterSites } from './character';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
@@ -206,6 +207,27 @@ export function createWorld(): World {
         obstacles.push({ x: at.x, z: at.z, r });
       });
     });
+    // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
+    const solidShapes: SolidShape[] = [];
+    for (const it of placed) {
+      if (!it.inside) continue;
+      const blocks = (it.prop.object.userData.blocks ?? []) as Block[];
+      for (const b of blocks) {
+        const at = onSlab(it, b), y0 = it.y + (b.y0 ?? 0) * view.zoom, y1 = it.y + b.h * view.zoom;
+        if ('r' in b) solidShapes.push({ kind: 'cyl', x: at.x, z: at.z, r: b.r * view.zoom, y0, y1 });
+        else solidShapes.push({ kind: 'box', x: at.x, z: at.z, hx: b.hx * view.zoom, hz: b.hz * view.zoom, rot: it.rot + (b.rot ?? 0), y0, y1 });
+      }
+    }
+    scatters.forEach((sc, si) => {
+      if (sc === grass) return;
+      const kind = (sc as Scatter & { kind?: string }).kind;
+      sc.items.forEach((item, i) => {
+        const at = sc.slab[i];
+        if (!at.inside) return;
+        if (kind) solidShapes.push({ kind: 'cyl', x: at.x, z: at.z, r: treeRadius[si][i] - 0.003, y0: at.y - 0.05, y1: at.y + item.s[1] * view.zoom });
+        else solidShapes.push({ kind: 'ell', x: at.x, y: at.y, z: at.z, rx: item.s[0] * view.zoom, ry: item.s[1] * view.zoom, rz: item.s[2] * view.zoom, rot: item.rot });
+      });
+    });
     const surfaces: (Surface & { rot: number })[] = [];
     for (const it of placed) {
       if (!it.inside) continue;
@@ -234,8 +256,9 @@ export function createWorld(): World {
         if (!at.inside || at.z < 0.15 || low > 0.02) return;
         const crown = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, 1))) * item.s[0] * view.zoom;
         if (crown < low + 0.02) return;
+        // beside the trunk, side on to it (a hand on it)
         const spot = new THREE.Vector3(at.x, 0, at.z + low + 0.011);
-        shelters.push({ at: spot, face: spot.clone().add(new THREE.Vector3(0, 0, 1)) });
+        shelters.push({ at: spot, face: spot.clone().add(new THREE.Vector3(1, 0, 0)), trunk: new THREE.Vector3(at.x, at.y + 0.04, at.z) });
       });
     });
     const door = cab.prop.object.userData.door;
@@ -256,6 +279,7 @@ export function createWorld(): World {
         return ground(lx, lz).path;
       },
       obstacles,
+      solidShapes,
       {
         door: onSlab(cab, sp(cab).door),
         inside: onSlab(cab, sp(cab).inside),

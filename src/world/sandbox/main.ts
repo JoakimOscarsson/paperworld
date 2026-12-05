@@ -77,6 +77,9 @@ follow.onchange = () => {
   controls.target.copy(followAt);
   camera.position.copy(followAt).add(new THREE.Vector3(0.12, 0.08, 0.25));
 };
+const contactsToggle = $<HTMLInputElement>('contacts');
+contactsToggle.onchange = () => (villager.showDebug = contactsToggle.checked);
+villager.showDebug = contactsToggle.checked;
 const mapToggle = $<HTMLInputElement>('charMap');
 const showMap = () => (charMap.visible = mapToggle.checked);
 mapToggle.onchange = showMap;

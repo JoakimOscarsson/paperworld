@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { Body, BODY_RADIUS, HEIGHT } from './body';
 import { NavGrid, type Obstacle, type Route } from './nav';
+import { BodySolids, type SolidShape } from './bodySolids';
 import { mat, box, cyl } from './build';
 import { DEPTH } from './terrain';
 
@@ -38,8 +39,8 @@ export interface CharacterSites {
   fire: THREE.Vector3;
   /** The top of the chopping block. */
   block: THREE.Vector3;
-  /** Dry spots, and a point each faces (outwards). */
-  shelters: { at: THREE.Vector3; face: THREE.Vector3 }[];
+  /** Dry spots, and a point each faces (outwards); under a tree, the trunk (to put a hand on). */
+  shelters: { at: THREE.Vector3; face: THREE.Vector3; trunk?: THREE.Vector3 }[];
 }
 
 export interface CharacterEnv {
@@ -76,6 +77,14 @@ interface Activity {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+const DOWN = new THREE.Vector3(0, -1, 0);
+const MARK_GEO = new THREE.SphereGeometry(0.0022, 8, 6);
+const MARK_MATS = ['#3cff6e', '#ff3c3c'].map((c) => {
+  const m = new THREE.MeshBasicMaterial({ color: c, depthTest: false, transparent: true });
+  // drawn as they are (not graded or paper-tinted)
+  m.userData.paperTint = true;
+  return m;
+});
 /** How far the door swings open (radians), and how long opening and closing take. */
 const DOOR_OPEN = 1.45;
 const DOOR_S = 0.9;
@@ -104,6 +113,8 @@ export class Character {
   readonly axe = new THREE.Group();
   readonly nav = new NavGrid();
   readonly body: Body;
+  /** What is solid for his body (limbs stay out, hands land on it). */
+  readonly solids = new BodySolids();
   /** Needs, 0..1. */
   readonly needs = { chores: 0.7, roam: 0.5, warmth: 0.25 };
   /** The latest scores, for the debug view. */
@@ -159,10 +170,14 @@ export class Character {
     stand: (x: number, z: number) => number,
     path: (x: number, z: number) => number,
     obstacles: Obstacle[],
+    solids: SolidShape[],
     sites: CharacterSites,
   ): void {
     this.width = width;
     this.standAt = stand;
+    this.solids.ground = stand;
+    this.solids.shapes = solids;
+    this.body.solids = this.solids;
     this.sites = sites;
     this.nav.build(width, height, path, obstacles, BODY_RADIUS);
     this.ready = true;
@@ -211,6 +226,7 @@ export class Character {
       this.decide(env);
     }
     this.clipping = false;
+    this.contacts.length = 0;
     const a = this.activity;
     if (this.exit) this.comeOut(this.exit, dt, env);
     else if (a) this.run(a, dt, env);
@@ -218,6 +234,7 @@ export class Character {
     this.swingDoor();
     this.updateClip();
     this.shade();
+    this.drawDebug();
 
     if (!this.indoors) {
       this.body.update(dt);
@@ -332,7 +349,7 @@ export class Character {
         let bd = Infinity;
         for (const sh of S.shelters) {
           const d = Math.hypot(sh.at.x - b.pos.x, sh.at.z - b.pos.z);
-          if (d < bd) (bd = d), (goal = sh.at.clone()), (face = sh.face.clone());
+          if (d < bd) (bd = d), (goal = sh.at.clone()), (face = sh.face.clone()), (this.trunk = sh.trunk ?? null);
         }
         span = Infinity;
         break;
@@ -456,6 +473,12 @@ export class Character {
   }
 
   private sitFeet = [new THREE.Vector3(), new THREE.Vector3()];
+  /** A surface point a hand is on (found by probing), while the pose uses it. */
+  private touchAt: THREE.Vector3 | null = null;
+  /** The tree trunk he is sheltering under, if any. */
+  private trunk: THREE.Vector3 | null = null;
+  /** Where his hands touch something this frame (for debug views). */
+  readonly contacts: THREE.Vector3[] = [];
   private handGoal = [new THREE.Vector3(), new THREE.Vector3()];
   private warm = 0;
 
@@ -539,12 +562,31 @@ export class Character {
     }
   }
 
+  /** Debug: marks where his hands touch things (green) and where limbs were pushed out of something (red). */
+  showDebug = false;
+  private marks: THREE.Mesh[] = [];
+  private drawDebug(): void {
+    const pts = this.showDebug ? [...this.contacts.map((p) => [p, 0] as const), ...this.body.pushed.map((p) => [p, 1] as const)] : [];
+    while (this.marks.length < pts.length) {
+      const m = new THREE.Mesh(MARK_GEO, MARK_MATS[0]);
+      m.renderOrder = 10;
+      this.object.add(m);
+      this.marks.push(m);
+    }
+    this.marks.forEach((m, i) => {
+      m.visible = i < pts.length;
+      if (!m.visible) return;
+      m.position.copy(pts[i][0]);
+      m.material = MARK_MATS[pts[i][1]];
+    });
+  }
+
   private baseColors: THREE.Color[] | null = null;
   /** Darkens him as he goes into the dark of the doorway (lights do not know about walls). */
   private shade(): void {
     const mats = this.body.materials as THREE.MeshStandardMaterial[];
     this.baseColors ??= mats.map((m) => m.color.clone());
-    const dark = this.indoors || !this.sites ? 1 : smooth(0, DARK_DEPTH, -this.distOut(this.body.pos) - 0.004);
+    const dark = this.indoors || !this.sites ? 1 : this.clipping ? smooth(0, DARK_DEPTH, -this.distOut(this.body.pos) - 0.004) : 0;
     mats.forEach((m, i) => m.color.copy(this.baseColors![i]).multiplyScalar(1 - 0.93 * dark));
   }
 
@@ -587,6 +629,19 @@ export class Character {
         pose.sit = w;
         pose.rising = a.phase === 'leave';
         for (let s = 0; s < 2; s++) pose.feet[s] = this.sitFeet[s].copy(S.seat).addScaledVector(fwd, 0.26 * HEIGHT).addScaledVector(right, (s ? 1 : -1) * 0.075 * HEIGHT);
+        // a hand back onto the log while lowering onto it, and pushing off it to get up
+        const steady = a.phase === 'act' ? w > 0.08 && w < 0.92 : w > 0.45;
+        if (steady) {
+          if (!this.touchAt) {
+            const from = this.tmp2.copy(S.seat).addScaledVector(right, 0.12 * HEIGHT).addScaledVector(fwd, -0.02 * HEIGHT);
+            from.y += 0.3 * HEIGHT;
+            this.touchAt = b.reach(from, DOWN, 0.6 * HEIGHT)?.clone() ?? null;
+          }
+          if (this.touchAt) {
+            pose.hands[1] = this.touchAt;
+            this.contacts.push(this.touchAt);
+          }
+        } else this.touchAt = null;
         const warm = a.phase === 'act' && w >= 1 ? smooth(0.2, 0.5, Math.sin((a.t - SIT_S) * 0.35 - 1.2) * 0.5 + 0.5) : 0;
         this.warm += (warm - this.warm) * Math.min(1, _dt * 3);
         if (this.warm > 0.05) {
@@ -607,7 +662,23 @@ export class Character {
         const look = this.tmp.copy(b.pos).addScaledVector(fwd, 0.3).addScaledVector(right, Math.sin(t * 0.5) * 0.3);
         look.y += 0.05;
         pose.look = look;
-        const stretch = smooth(0.85, 1, Math.sin(t * 0.4 + 1)) * w;
+        // now and then crouch and touch the ground in front (or whatever is there: a rock), found by probing
+        const touch = a.phase === 'act' ? smooth(0, 0.6, a.t - 1.5) * (1 - smooth(4.2, 5, a.t)) : 0;
+        if (touch > 0) {
+          if (!this.touchAt) {
+            const from = this.tmp2.copy(b.pos).addScaledVector(fwd, 0.22 * HEIGHT).addScaledVector(right, 0.08 * HEIGHT);
+            from.y += 0.45 * HEIGHT;
+            this.touchAt = b.reach(from, DOWN, 0.6 * HEIGHT)?.clone() ?? null;
+          }
+          if (this.touchAt) {
+            pose.crouch = 1.5 * touch;
+            pose.lean = 0.9 * touch;
+            pose.hands[1] = this.touchAt;
+            pose.look = this.touchAt;
+            this.contacts.push(this.touchAt);
+          }
+        } else this.touchAt = null;
+        const stretch = smooth(0.85, 1, Math.sin(t * 0.4 + 1)) * w * (touch > 0 ? 0 : 1);
         if (stretch > 0.05) {
           for (let s = 0; s < 2; s++) {
             pose.hands[s] = b.shoulder[s].clone().addScaledVector(UP, (0.3 * HEIGHT) * stretch).addScaledVector(right, (s ? 1 : -1) * 0.02 * HEIGHT);
@@ -626,6 +697,17 @@ export class Character {
         const chest = this.tmp.copy(b.neck).addScaledVector(fwd, 0.09 * HEIGHT);
         chest.y -= 0.12 * HEIGHT;
         if (w > 0.1) for (let s = 0; s < 2; s++) pose.hands[s] = chest.clone().addScaledVector(right, (s ? -1 : 1) * 0.06 * HEIGHT);
+        // under a tree: lean a hand on the trunk instead
+        if (this.trunk && w > 0.1) {
+          const from = this.tmp2.copy(b.shoulder[0]);
+          const dir = new THREE.Vector3(this.trunk.x - from.x, 0, this.trunk.z - from.z).normalize();
+          dir.y = -0.25;
+          const on = b.reach(from, dir.normalize(), 0.5 * HEIGHT);
+          if (on) {
+            pose.hands[0] = on.clone();
+            this.contacts.push(pose.hands[0]);
+          }
+        }
         pose.look = this.tmp2.copy(b.pos).addScaledVector(fwd, 0.3).addScaledVector(right, Math.sin(t * 0.3) * 0.2);
         break;
       }

@@ -17,6 +17,7 @@
  */
 import * as THREE from 'three';
 import { mat } from './build';
+import type { BodySolids } from './bodySolids';
 
 /** Standing height, card units: a little over the cabin door's 0.09 would be to scale; a touch larger reads better. */
 export const HEIGHT = 0.078;
@@ -36,6 +37,10 @@ const NECK = 0.04 * H;
 const HEAD_R = 0.062 * H;
 const FOOT_W = 0.06 * H;
 const FOOT_L = 0.13 * H;
+/** Collision radii of the hands, forearms and elbows, and knees. */
+const HAND_R = 0.035 * H;
+const ARM_R = 0.032 * H;
+const KNEE_R = 0.045 * H;
 /** How far the body reaches out from its centre line (for keeping clear of things). */
 export const BODY_RADIUS = 0.1 * H;
 
@@ -137,6 +142,14 @@ export class Body {
   readonly ankle = [new THREE.Vector3(), new THREE.Vector3()];
   readonly toe = [new THREE.Vector3(), new THREE.Vector3()];
 
+  /** What his limbs must stay out of (null: nothing). */
+  solids: BodySolids | null = null;
+  /** Limb points pushed out of something this frame (for debug views). */
+  readonly pushed: THREE.Vector3[] = [];
+  private armPole = [new THREE.Vector3(), new THREE.Vector3()];
+  private cq = new THREE.Vector3();
+  private cn = new THREE.Vector3();
+  private cw = new THREE.Vector3();
   private feet: Foot[] = [0, 1].map(() => ({ pos: new THREE.Vector3(), yaw: 0, swing: false, t: 0, dur: 0.4, from: new THREE.Vector3(), fromYaw: 0 }));
   private lastStep = 1;
   private sit = 0;
@@ -353,7 +366,9 @@ export class Body {
       pole.copy(fwd).addScaledVector(right, sg * 0.15);
       ik(this.hip[s], ankleAt, THIGH, SHIN, pole, this.knee[s], this.ankle[s]);
       const fy = f.yaw;
-      this.toe[s].set(this.ankle[s].x + Math.sin(fy) * FOOT_L * 0.8, this.ankle[s].y - ANKLE * 0.6, this.ankle[s].z + Math.cos(fy) * FOOT_L * 0.8);
+      const toe = this.toe[s].set(this.ankle[s].x + Math.sin(fy) * FOOT_L * 0.8, this.ankle[s].y - ANKLE * 0.6, this.ankle[s].z + Math.cos(fy) * FOOT_L * 0.8);
+      // a planted foot lies on the ground from heel to toe (pitched with the slope, onto a step)
+      if (!f.swing) toe.y = THREE.MathUtils.clamp(this.ground(toe.x, toe.z) + ANKLE * 0.4, this.ankle[s].y - FOOT_L * 0.6, this.ankle[s].y + FOOT_L * 0.5);
 
       // hands: swinging opposite to the leg on the same side, or reaching for a target
       const swingT = _b.copy(this.shoulder[s]);
@@ -368,9 +383,74 @@ export class Body {
       const goal = _b.lerp(this.handT[s], this.handW[s]);
       pole.copy(fwd).multiplyScalar(-1).addScaledVector(right, sg * 0.6).addScaledVector(UP, -0.4);
       ik(this.shoulder[s], goal, UPPER_ARM, FOREARM, pole, this.elbow[s], this.hand[s]);
+      this.armPole[s].copy(pole);
     }
+
+    // ── 4. keep the limbs out of solid things
+    this.pushed.length = 0;
+    if (this.solids) this.collide(fwd, right);
     this.placed = true;
     this.draw(fwd, spine);
+  }
+
+  /**
+   * Pushes hands, forearms, elbows and knees out of anything solid and re-solves the limb around the pushed
+   * point: a hand that went into a rock ends on its surface with the elbow bent to suit; an elbow or knee
+   * that went into something bends the other way round it.
+   */
+  private collide(fwd: THREE.Vector3, right: THREE.Vector3): void {
+    const S = this.solids!;
+    S.focus(this.pos.x, this.pos.z);
+    const q = this.cq, n = this.cn;
+    for (let s = 0; s < 2; s++) {
+      for (let pass = 0; pass < 2; pass++) {
+        let hit = false;
+        // the hand
+        q.copy(this.hand[s]);
+        if (S.push(q, HAND_R, n) > 0) {
+          this.pushed.push(q.clone());
+          ik(this.shoulder[s], q, UPPER_ARM, FOREARM, this.armPole[s], this.elbow[s], this.hand[s]);
+          hit = true;
+        }
+        // the middle of the forearm: move the hand out with it
+        q.lerpVectors(this.elbow[s], this.hand[s], 0.5);
+        const was = this.cw.copy(q);
+        if (S.push(q, ARM_R, n) > 0) {
+          this.pushed.push(q.clone());
+          q.sub(was).add(this.hand[s]);
+          ik(this.shoulder[s], q, UPPER_ARM, FOREARM, this.armPole[s], this.elbow[s], this.hand[s]);
+          hit = true;
+        }
+        // the elbow: bend it round the other way (the pole towards where it was pushed)
+        q.copy(this.elbow[s]);
+        if (S.push(q, ARM_R, n) > 0) {
+          this.pushed.push(q.clone());
+          this.armPole[s].subVectors(q, this.shoulder[s]);
+          ik(this.shoulder[s], this.cw.copy(this.hand[s]), UPPER_ARM, FOREARM, this.armPole[s], this.elbow[s], this.hand[s]);
+          hit = true;
+        }
+        if (!hit) break;
+      }
+      // knees
+      q.copy(this.knee[s]);
+      if (S.push(q, KNEE_R, n) > 0) {
+        this.pushed.push(q.clone());
+        const pole = this.cw.subVectors(q, this.hip[s]);
+        ik(this.hip[s], this.cq.copy(this.ankle[s]), THIGH, SHIN, pole, this.knee[s], this.ankle[s]);
+      }
+    }
+    void fwd;
+    void right;
+  }
+
+  /**
+   * Where a hand reaching from `from` along `dir` (unit) would come to rest on a surface, within `max`:
+   * the hand's centre there (a hand's radius off the surface), or null if there is nothing to touch.
+   */
+  reach(from: THREE.Vector3, dir: THREE.Vector3, max: number, out = new THREE.Vector3()): THREE.Vector3 | null {
+    if (!this.solids) return null;
+    this.solids.focus(this.pos.x, this.pos.z);
+    return this.solids.ray(from, dir, max, HAND_R, out) === null ? null : out;
   }
 
   private draw(fwd: THREE.Vector3, spine: THREE.Vector3): void {
@@ -391,6 +471,7 @@ export class Body {
       P.shin[s].set(this.knee[s], this.ankle[s]);
       const heel = _c.copy(this.ankle[s]);
       heel.y -= ANKLE * 0.5;
+      if (!this.feet[s].swing) heel.y = Math.max(heel.y, this.ground(heel.x, heel.z) + ANKLE * 0.4);
       const fy = this.feet[s].yaw;
       heel.x -= Math.sin(fy) * FOOT_L * 0.2;
       heel.z -= Math.cos(fy) * FOOT_L * 0.2;

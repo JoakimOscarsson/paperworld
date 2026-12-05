@@ -28,6 +28,13 @@ export interface Solid {
  */
 export type Footprint = { x: number; z: number; r: number } | { x: number; z: number; hx: number; hz: number; rot?: number };
 
+/**
+ * A solid block for the character's limbs to stay out of (and his hands to land on): a footprint extruded
+ * from y0 (default 0) up to h, in the prop's own coordinates. Props list them in `userData.blocks`; without
+ * that, their footprints are used, with `userData.blockHeight`.
+ */
+export type Block = Footprint & { h: number; y0?: number };
+
 /** A flat raised top (in the prop's own coordinates, height y above its base) to walk on. */
 export interface Surface {
   x: number;
@@ -159,6 +166,16 @@ export function cabin(): Prop {
   g.userData.smokeFrom = new THREE.Vector3(chx, chTop + 0.006, chz);
   g.userData.solid = { halfX: W / 2 + 0.045, halfZ: (D + 2 * r) / 2 + 0.045, eave: top, ridge: ridgeY } satisfies Solid;
   g.userData.footprint = [{ x: 0, z: 0, hx: (W + 0.045) / 2, hz: (D + 2 * r + 0.02) / 2 }] satisfies Footprint[];
+  // solid for his limbs: the walls with the doorway open, the dark entry behind it, the stone footing
+  const wx = (W + 0.06) / 2, wz = D / 2 + r;
+  g.userData.blocks = [
+    { x: (-wx + dx - half) / 2, z: 0, hx: (dx - half + wx) / 2, hz: wz, h: top },
+    { x: (wx + dx + half) / 2, z: 0, hx: (wx - dx - half) / 2, hz: wz, h: top },
+    { x: dx, z: (-wz + cd / 2 - entry) / 2, hx: half, hz: (cd / 2 - entry + wz) / 2, h: top },
+    { x: dx, z: (cd / 2 - entry + wz) / 2, hx: half, hz: (wz - cd / 2 + entry) / 2, y0: f + dh, h: top },
+    { x: 0, z: 0, hx: (W + 0.035) / 2, hz: (D + 0.035) / 2, h: f },
+    { x: dx, z: D / 2 + 0.04, hx: 0.0375, hz: 0.0175, h: 0.01 },
+  ] satisfies Block[];
   // the door (its foot, on the front wall), and dry spots under the front eaves
   // raised ground he walks on: the stone footing (indoors) and the step stone
   g.userData.surfaces = [
@@ -208,6 +225,12 @@ export function storehouse(): Prop {
     { x: 0, z: 0, hx: 0.06, hz: 0.05 },
     { x: 0.02, z: pd / 2 + 0.045, hx: 0.02, hz: 0.04 },
   ] satisfies Footprint[];
+  g.userData.blocks = [
+    { x: 0, z: 0, hx: (pw + 0.03) / 2, hz: (pd + 0.03) / 2, y0: y0, h: ridge },
+    // the posts on their stones, and the steps
+    ...[-1, 1].flatMap((sx) => [-1, 1].map((sz) => ({ x: sx * 0.042, z: sz * 0.032, r: 0.012, h: y0 }))),
+    { x: 0.02, z: pd / 2 + 0.05, hx: 0.018, hz: 0.03, h: 0.045 },
+  ] satisfies Block[];
   g.userData.spots = { eaves: [new THREE.Vector3(-0.035, 0, pd / 2 + 0.03), new THREE.Vector3(0, 0, -pd / 2 - 0.03)] };
   return { object: g };
 }
@@ -273,6 +296,11 @@ export function campfire(): Prop {
     { x: -0.075, z: 0.025, hx: 0.038, hz: 0.011, rot: logRot },
     { x: 0.035, z: -0.065, r: 0.014 },
   ] satisfies Footprint[];
+  g.userData.blocks = [
+    { x: 0, z: 0, r: 0.045, h: 0.012 },
+    { x: -0.075, z: 0.025, hx: 0.0375, hz: 0.011, rot: logRot, h: 0.022 },
+    { x: 0.035, z: -0.065, r: 0.013, h: 0.022 },
+  ] satisfies Block[];
   // the top of the log, to sit on
   g.userData.spots = { seat: new THREE.Vector3(-0.075, 0.022, 0.025) };
   return {
@@ -312,6 +340,10 @@ export function woodpile(): Prop {
     { x: 0, z: 0, hx: 0.028, hz: 0.045 },
     { x: block.x, z: block.z, r: 0.013 },
   ] satisfies Footprint[];
+  g.userData.blocks = [
+    { x: 0, z: 0, hx: 0.026, hz: 0.043, h: 0.045 },
+    { x: block.x, z: block.z, r: 0.0125, h: block.h },
+  ] satisfies Block[];
   g.userData.spots = { block: new THREE.Vector3(block.x, block.h, block.z) };
   return { object: g };
 }
