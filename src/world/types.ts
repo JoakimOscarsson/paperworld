@@ -42,6 +42,12 @@ export interface World {
   setPaperColor(rgb: [number, number, number]): void;
   /** Hours, 0..24: sets the sun or moon position and the light. */
   setTimeOfDay(hours: number): void;
+  readonly windStrength: number;
+  /**
+   * Wind, 0 (still) .. 1 (a stiff breeze). A real-world breeze with gusts and a slowly wandering direction;
+   * it bends the trees and grass, carries the smoke and leans the flames.
+   */
+  setWind(strength: number): void;
   /** Advance animations. `dt` in seconds (hosts clamp it). */
   update(dt: number): void;
   dispose(): void;

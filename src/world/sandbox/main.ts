@@ -71,6 +71,12 @@ function setTime(h: number): void {
   $('timeOut').textContent = clock(h);
 }
 time.oninput = () => setTime(parseFloat(time.value));
+const windIn = $<HTMLInputElement>('wind');
+windIn.oninput = () => {
+  world.setWind(parseFloat(windIn.value));
+  $('windOut').textContent = parseFloat(windIn.value).toFixed(2);
+};
+world.setWind(parseFloat(windIn.value));
 const tilt = $<HTMLInputElement>('tilt');
 const roll = $<HTMLInputElement>('roll');
 for (const [el, out] of [[tilt, 'tiltOut'], [roll, 'rollOut']] as const) el.addEventListener('input', () => ($(out).textContent = el.value + '°'));

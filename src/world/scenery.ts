@@ -22,13 +22,20 @@ export interface Solid {
   ridge: number;
 }
 
+/** What a prop's animation may react to. Vectors are in the prop's parent space (the bridge surface). */
+export interface PropEnv {
+  /** 0 by day, 1 at night */
+  night: number;
+  /** real-world up (unit) */
+  up: THREE.Vector3;
+  /** wind velocity, card units / s */
+  wind: THREE.Vector3;
+}
+
 export interface Prop {
   readonly object: THREE.Object3D;
-  /**
-   * Idle animation; `t` is seconds since the world was created, `shown` is 0..1 how far it has popped in,
-   * `night` 0 by day to 1 at night.
-   */
-  tick?(t: number, shown: number, night: number): void;
+  /** Idle animation; `t` is seconds since the world was created, `shown` is 0..1 how far it has popped in. */
+  tick?(t: number, shown: number, env: PropEnv): void;
 }
 
 const T = textures();
@@ -112,7 +119,7 @@ export function cabin(): Prop {
   g.userData.solid = { halfX: W / 2 + 0.045, halfZ: (D + 2 * r) / 2 + 0.045, eave: top, ridge: ridgeY } satisfies Solid;
   return {
     object: g,
-    tick(t, shown, night) {
+    tick(t, shown, { night }) {
       glass.emissiveIntensity = night * shown * (1.5 + 0.1 * Math.sin(t * 9) * Math.sin(t * 3.7));
     },
   };
@@ -168,6 +175,9 @@ function glowTexture(): THREE.Texture {
   return glowTex;
 }
 
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const leanTo = new THREE.Vector3();
+
 export function campfire(): Prop {
   const b = new Builder();
   for (let i = 0; i < 10; i++) {
@@ -205,7 +215,10 @@ export function campfire(): Prop {
   g.userData.smokeFrom = new THREE.Vector3(0, 0.07, 0);
   return {
     object: g,
-    tick(t, shown, night) {
+    tick(t, shown, { night, up, wind }) {
+      // flames rise against gravity and lean with the wind (the fire is not rotated, so these are its axes)
+      leanTo.copy(up).addScaledVector(wind, 1.6).normalize();
+      flame.quaternion.setFromUnitVectors(Y_AXIS, leanTo);
       const fl = 0.85 + 0.15 * Math.sin(t * 15) * Math.sin(t * 6.1 + 1);
       outer.scale.set(1, fl, 1);
       inner.scale.set(1, 0.9 + 0.1 * Math.sin(t * 21), 1);
@@ -237,6 +250,8 @@ export interface ScatterItem {
   lx: number;
   lz: number;
   rot: number;
+  /** optional tilt off vertical (radians, about x and z) */
+  lean?: [number, number];
   s: [number, number, number];
   /** footprint radius (landscape units), for keeping it on the slab */
   r: number;
@@ -249,13 +264,18 @@ export interface ScatterItem {
 /** Many copies of one shape, each placed on the terrain, growing in at its own time. */
 export class Scatter {
   readonly object = new THREE.Group();
-  private meshes: THREE.InstancedMesh[];
-  private slab: { x: number; y: number; z: number; inside: boolean }[];
-  private zoom = 1;
+  /** The instanced meshes (one per part), e.g. to make them sway. */
+  readonly meshes: THREE.InstancedMesh[];
+  /** Where each item stands on the slab (from `layout`), and whether it fits on it. */
+  readonly slab: { x: number; y: number; z: number; inside: boolean }[];
+  /** View zoom from the last `layout` (item sizes are in landscape units). */
+  zoom = 1;
   private lastP = -1;
   private lastRise = -1;
   private m = new THREE.Matrix4();
   private q = new THREE.Quaternion();
+  private q2 = new THREE.Quaternion();
+  private e = new THREE.Euler();
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
   private zero = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -307,7 +327,7 @@ export class Scatter {
       const k = g * this.zoom;
       this.m.compose(
         this.v.set(s.x, s.y * rise, s.z),
-        this.q.setFromAxisAngle(this.yAxis, it.rot),
+        this.q.setFromAxisAngle(this.yAxis, it.rot).premultiply(it.lean ? this.q2.setFromEuler(this.e.set(it.lean[0], 0, it.lean[1])) : this.q2.identity()),
         this.sc.set(it.s[0] * k, it.s[1] * k, it.s[2] * k),
       );
       for (const im of this.meshes) im.setMatrixAt(i, this.m);
@@ -318,19 +338,37 @@ export class Scatter {
 
 const near = (x: number, z: number, p: { x: number; z: number }, d: number) => Math.hypot(x - p.x, z - p.z) < d;
 
+type Rand = () => number;
+
 /**
- * A spruce of unit height: tiers of branches whose rims are ragged and droop, darker towards the trunk
- * and the bottom. `seed` gives each variant its own shape.
+ * A spruce of unit height: tiers of branches whose rims are ragged and droop, darker towards the trunk and
+ * the bottom. Each seed gives its own character: number and spacing of tiers, how high the bare trunk
+ * goes, how wide and ragged it is, a crooked axis (tiers drift sideways as it grows), and sometimes a thin
+ * spire top or sparse, gappy branches.
  */
 function spruceCrown(seed: number): THREE.BufferGeometry {
   const R = rng(seed);
-  const tiers = 9;
+  const tiers = 7 + Math.floor(R() * 5);
+  const base = 0.1 + R() * 0.16;
+  const width = 0.85 + R() * 0.3;
+  const droopK = 0.03 + R() * 0.05;
+  const jagF = 5 + Math.floor(R() * 4), jagA = 0.14 + R() * 0.14;
+  const sparse = R() < 0.3;
+  const spire = R() < 0.35;
+  const crook = 0.006 + R() * 0.012;
+  let cx = 0, cz = 0, heading = R() * 6.28;
   const parts: THREE.BufferGeometry[] = [];
   for (let t = 0; t < tiers; t++) {
     const f = t / (tiers - 1);
-    const radius = 0.4 * (1 - f) ** 0.9 + 0.045;
-    const h = 0.2 - 0.07 * f;
-    const y = 0.17 + f * 0.7;
+    // a spire tapers the top third harder
+    const taper = spire ? (1 - f) ** 1.25 : (1 - f) ** 0.9;
+    const radius = (0.4 * taper + 0.04) * width * (0.9 + 0.2 * R());
+    const h = (0.2 - 0.07 * f) * (sparse ? 0.72 : 1);
+    const y = base + f * (0.9 - base);
+    // the axis wanders a little as the tree grows
+    heading += (R() - 0.5) * 1.2;
+    cx += Math.cos(heading) * crook;
+    cz += Math.sin(heading) * crook;
     const geo = new THREE.ConeGeometry(radius, h, 12, 1);
     const pos = geo.attributes.position;
     const s1 = R() * 6.28, s2 = R() * 6.28, s3 = R() * 6.28;
@@ -339,59 +377,155 @@ function spruceCrown(seed: number): THREE.BufferGeometry {
       const vx = pos.getX(i), vy = pos.getY(i), vz = pos.getZ(i);
       const rim = (h / 2 - vy) / h; // 0 at the tip, 1 at the rim
       const a = Math.atan2(vz, vx);
-      const jag = 1 + rim * (0.2 * Math.sin(a * 7 + s1) + 0.08 * Math.sin(a * 3 + s2));
-      const droop = -rim * rim * 0.05 * (0.6 + 0.4 * Math.sin(a * 5 + s3));
+      const jag = 1 + rim * (jagA * Math.sin(a * jagF + s1) + 0.08 * Math.sin(a * 3 + s2));
+      const droop = -rim * rim * droopK * (0.6 + 0.4 * Math.sin(a * 5 + s3));
       pos.setXYZ(i, vx * jag, vy + droop, vz * jag);
       const l = (0.55 + 0.35 * f) * (0.75 + 0.35 * rim);
       cols.push(l, l, l);
     }
     geo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
     geo.rotateY(R() * 6.28);
-    geo.translate(0, y + h / 2, 0);
+    geo.translate(cx, y + h / 2, cz);
     parts.push(geo);
+  }
+  if (spire) {
+    const tip = new THREE.ConeGeometry(0.035 * width, 0.14, 8, 1);
+    tip.setAttribute('color', new THREE.Float32BufferAttribute(new Array(tip.attributes.position.count * 3).fill(0.95), 3));
+    parts.push(tip.translate(cx, 0.93, cz));
   }
   const merged = mergeGeometries(parts);
   merged.computeVertexNormals();
   return merged;
 }
 
-/** Spruces in three shape variants, one instanced set each. */
-export function forest(): Scatter[] {
-  const trunk = cyl(0.03, 0.055, 0.4, 8).translate(0, 0.2, 0);
+/**
+ * A crown made of soft, lumpy blobs (pine and birch foliage): darker underneath and inside, with UVs for
+ * the leaf grain. `lumps` are [x, y, z, radius, vertical stretch] in unit-tree coordinates.
+ */
+function lumpCrown(R: Rand, lumps: [number, number, number, number, number][]): THREE.BufferGeometry {
+  const parts = lumps.map(([x, y, z, r, sy]) => {
+    let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 1);
+    g.deleteAttribute('normal');
+    g.deleteAttribute('uv');
+    g = mergeVertices(g);
+    const pos = g.attributes.position;
+    const s1 = R() * 6.28, s2 = R() * 6.28;
+    const cols: number[] = [], uv: number[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+      const k = 1 + 0.16 * Math.sin(px * 4 + s1) * Math.cos(pz * 4 + py * 2) + 0.08 * Math.sin(py * 7 + s2);
+      pos.setXYZ(i, x + px * r * k, y + py * r * sy * k, z + pz * r * k);
+      const l = 0.6 + 0.4 * (py * 0.5 + 0.5);
+      cols.push(l, l, l);
+      uv.push(Math.atan2(pz, px) * 0.8, py);
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    return g;
+  });
+  const merged = mergeGeometries(parts);
+  merged.computeVertexNormals();
+  return merged;
+}
+
+/** Scots pine: a tall, bare, slightly ruddy trunk and a flattish, clumpy crown at the top. */
+function pineCrown(seed: number): THREE.BufferGeometry {
+  const R = rng(seed);
+  const n = 6 + Math.floor(R() * 3);
+  const lumps: [number, number, number, number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    // clumps spread wide and over the upper third of the trunk, the highest near the middle
+    const a = R() * 6.28, d = 0.05 + R() * 0.16;
+    lumps.push([Math.cos(a) * d, 0.66 + R() * 0.24 + (0.17 - d) * 0.4, Math.sin(a) * d, 0.12 + R() * 0.07, 0.55 + R() * 0.15]);
+  }
+  return lumpCrown(R, lumps);
+}
+
+/** Birch: a light, rounded, open crown on a thin pale trunk. */
+function birchCrown(seed: number): THREE.BufferGeometry {
+  const R = rng(seed);
+  const n = 7 + Math.floor(R() * 3);
+  const lumps: [number, number, number, number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const f = i / (n - 1);
+    // big overlapping blobs, widest a little below the middle of the crown
+    const a = R() * 6.28, d = 0.03 + R() * 0.1 * (1 - Math.abs(f - 0.4));
+    lumps.push([Math.cos(a) * d, 0.4 + f * 0.46, Math.sin(a) * d, (0.12 + R() * 0.07) * (1 - 0.35 * f), 1.05 + R() * 0.25]);
+  }
+  return lumpCrown(R, lumps);
+}
+
+/** Which species a scattered tree is (so they can sway differently). */
+export type TreeKind = 'conifer' | 'birch';
+
+/**
+ * The woods: mostly spruces in six shape variants, a few Scots pines, and birches towards the meadow's
+ * edge. Every tree also gets its own slight lean and shade of green. One instanced set per shape variant.
+ */
+export function forest(): (Scatter & { kind: TreeKind })[] {
   const R = rng(7);
-  const shades = ['#3d5a35', '#355030', '#44633b', '#2f4a2c'].map((c) => new THREE.Color(c));
+  const shades = {
+    spruce: ['#3d5a35', '#355030', '#44633b', '#2f4a2c'],
+    pine: ['#3e5638', '#46603d', '#384f33'],
+    birch: ['#7f9a4a', '#8ca552', '#93a95a', '#76924a'],
+  };
   const regions = [
     { x0: -1.3, x1: 1.3, z0: -0.38, z1: -0.17, n: 70 },
     { x0: 0.26, x1: 0.72, z0: -0.3, z1: 0.02, n: 18 },
     { x0: -1.2, x1: -0.55, z0: -0.25, z1: 0.3, n: 22 },
     { x0: 0.62, x1: 1.3, z0: -0.25, z1: 0.35, n: 22 },
   ];
-  const items: ScatterItem[] = [];
+  type Species = keyof typeof shades;
+  const SPRUCES = 6, PINES = 2, BIRCHES = 2;
+  const items: (ScatterItem & { species: Species; variant: number })[] = [];
   for (const g of regions) {
     for (let t = 0; t < g.n; t++) {
       const lx = g.x0 + R() * (g.x1 - g.x0), lz = g.z0 + R() * (g.z1 - g.z0);
-      const h = 0.16 + R() * 0.15, w = h * (0.48 + R() * 0.14);
       if (near(lx, lz, { x: 0.03, z: 0.05 }, 0.25) || near(lx, lz, SITES.store, 0.13) || pathDist(lx, lz) < 0.06) continue;
       if (items.some((o) => Math.hypot(o.lx - lx, o.lz - lz) < 0.065)) continue;
+      // birches like the open edge of the woods, pines are scattered among the spruces
+      const roll = R();
+      const species: Species = roll < (lz > -0.2 ? 0.25 : 0.04) ? 'birch' : roll > 0.88 ? 'pine' : 'spruce';
+      const [h, wr, foot, lean] =
+        species === 'pine' ? [0.24 + R() * 0.1, 0.7, 0.25, 0.1] : species === 'birch' ? [0.17 + R() * 0.09, 0.75, 0.25, 0.12] : [0.16 + R() * 0.15, 0.48 + R() * 0.14, 0.4, 0.06];
+      const w = h * wr;
       const d = Math.hypot(lx, lz);
+      const color = new THREE.Color(shades[species][Math.floor(R() * shades[species].length)]);
+      color.offsetHSL((R() - 0.5) * 0.03, (R() - 0.5) * 0.12, (R() - 0.5) * 0.07);
       items.push({
-        lx, lz, rot: R() * 6.28, s: [w, h, w], r: w * 0.4,
+        lx, lz, rot: R() * 6.28, lean: [(R() - 0.5) * lean, (R() - 0.5) * lean], s: [w, h, w], r: w * foot,
         appearAt: 0.5 + 0.3 * Math.min(1, d / 1.1) + R() * 0.04,
-        sink: 0.03, color: shades[Math.floor(R() * shades.length)],
+        sink: 0.03, color, species,
+        variant: Math.floor(R() * (species === 'spruce' ? SPRUCES : species === 'pine' ? PINES : BIRCHES)),
       });
     }
   }
   const crownMat = mat('#ffffff', { vertexColors: true, map: T.grass, roughness: 0.95 });
-  const brown = new THREE.Color('#ffffff');
-  return [11, 23, 37].map((seed, v) =>
-    new Scatter(
-      [
-        { geo: trunk, mat: M.bark, shadow: true, color: brown },
-        { geo: spruceCrown(seed), mat: crownMat, shadow: true },
-      ],
-      items.filter((_, i) => i % 3 === v),
-    ),
-  );
+  // own materials (not the shared bark): trees bend in their shader, the cabin's logs must not
+  const trunks = {
+    spruce: { geo: cyl(0.03, 0.055, 0.4, 8).translate(0, 0.2, 0), mat: mat('#5a4636', { map: T.bark, tile: 14 }) },
+    pine: { geo: cyl(0.022, 0.042, 0.8, 8).translate(0, 0.4, 0), mat: mat('#7d4f36', { map: T.bark, tile: 14 }) },
+    birch: { geo: cyl(0.016, 0.03, 0.75, 8).translate(0, 0.375, 0), mat: mat('#d8d3c6', { map: T.bark, tile: 18 }) },
+  };
+  const crowns: Record<Species, (seed: number) => THREE.BufferGeometry> = { spruce: spruceCrown, pine: pineCrown, birch: birchCrown };
+  const counts: Record<Species, number> = { spruce: SPRUCES, pine: PINES, birch: BIRCHES };
+  const white = new THREE.Color('#ffffff');
+  const out: (Scatter & { kind: TreeKind })[] = [];
+  (Object.keys(counts) as Species[]).forEach((sp, si) => {
+    for (let v = 0; v < counts[sp]; v++) {
+      const mine = items.filter((it) => it.species === sp && it.variant === v);
+      if (!mine.length) continue;
+      const sc = new Scatter(
+        [
+          { geo: trunks[sp].geo, mat: trunks[sp].mat, shadow: true, color: white },
+          { geo: crowns[sp](101 + si * 37 + v * 13), mat: crownMat, shadow: true },
+        ],
+        mine,
+      );
+      out.push(Object.assign(sc, { kind: (sp === 'birch' ? 'birch' : 'conifer') as TreeKind }));
+    }
+  });
+  return out;
 }
 
 export function rocks(): Scatter {

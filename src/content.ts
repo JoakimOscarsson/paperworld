@@ -39,6 +39,7 @@ export class ContentHost {
   private loading = false;
   private visible = true;
   private hours = 14;
+  private wind = 0.3;
   private cycle = false;
   private lastTime: number | null = null;
   /** Called with the new time of day while the day cycle runs, so a slider can follow it. */
@@ -59,7 +60,13 @@ export class ContentHost {
       return;
     }
     this.layer.world.setTimeOfDay(this.hours);
+    this.layer.world.setWind(this.wind);
     this.layer.update(target, time);
+  }
+
+  /** Wind, 0 (still) .. 1 (a stiff breeze). */
+  setWind(strength: number): void {
+    this.wind = strength;
   }
 
   /** Time of day in hours (0..24); with `cycle` the day runs on by itself, a full day in DAY_S seconds. */

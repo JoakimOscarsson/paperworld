@@ -35,12 +35,14 @@ interface Settings {
   /** Time of day for the 3D world, hours. */
   timeOfDay: number;
   dayCycle: boolean;
+  /** Wind for the 3D world, 0..1. */
+  wind: number;
 }
 const defaults: Settings = {
   source: 'camera', deviceId: '', camRes: '640x480', capture: 'gpu', procW: 640,
   synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true,
   mirror: true, smooth: true, syncView: true, debug: true, binary: false, content: true,
-  timeOfDay: 14, dayCycle: false,
+  timeOfDay: 14, dayCycle: false, wind: 0.3,
 };
 const settings: Settings = { ...defaults };
 try {
@@ -208,6 +210,7 @@ function resetTracker(): void {
 function applySettings(key?: keyof Settings): void {
   content.setVisible(settings.content);
   content.setTimeOfDay(settings.timeOfDay, settings.dayCycle);
+  content.setWind(settings.wind);
   $('timeOut').textContent = clock(settings.timeOfDay);
   document.body.className = 'src-' + settings.source;
   stage.classList.toggle('mirror', settings.mirror);
@@ -531,6 +534,7 @@ async function runPipeline(
           focalViews: focal.samples,
           paperColor: settings.content && lastPaper ? lastPaper.map((v) => +v.toFixed(3)) : null,
           timeOfDay: settings.content ? +settings.timeOfDay.toFixed(2) : null,
+          wind: settings.content ? settings.wind : null,
           content: settings.content ? content.debug : null,
           pipeMs: +(prof.frames[prof.frames.length - 1]?.total ?? 0).toFixed(2),
         },

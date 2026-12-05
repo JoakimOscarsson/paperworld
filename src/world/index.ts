@@ -13,6 +13,8 @@ import { Sky } from './sky';
 import { PaperTint } from './paper';
 import { Smoke, type SmokeSource } from './smoke';
 import { WorldSolids } from './solids';
+import { BIRCH_SWAY, GRASS_SWAY, Sway, TREE_SWAY } from './sway';
+import { Wind } from './wind';
 import { smooth } from './terrain';
 
 export type { World } from './types';
@@ -75,7 +77,38 @@ export function createWorld(): World {
     place(campfire(), SITES.fire, 0, 0.06, 0.7),
     place(woodpile(), SITES.woodpile, 0, 0.05, 0.74),
   ];
-  const scatters: Scatter[] = [...forest(), rocks(), tufts()];
+  const trees = forest();
+  const grass = tufts();
+  const scatters: Scatter[] = [...trees, rocks(), grass];
+
+  // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
+  const treeSway = new Sway(TREE_SWAY);
+  const birchSway = new Sway(BIRCH_SWAY);
+  const grassSway = new Sway(GRASS_SWAY);
+  trees.forEach((t, i) => (t.kind === 'birch' ? birchSway : treeSway).apply(t, 11 + i));
+  grassSway.apply(grass, 5);
+  const wind = new Wind();
+  /** Gravity, wind and light as seen from the bridge surface, where the props and plants live. */
+  const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3() };
+  const windCard = new THREE.Vector3();
+  const down = new THREE.Vector3();
+  const toSurface = new THREE.Quaternion();
+  /** The wind field where the plants stand (surface space) and where the smoke drifts (card space). */
+  const windOnSurface = (p: THREE.Vector3, out: THREE.Vector3) => wind.sample(p, env.wind, env.up, out);
+  const windInCard = (p: THREE.Vector3, out: THREE.Vector3) => wind.sample(p, windCard, sky.up, out);
+  function updateEnv(dt: number): void {
+    wind.update(dt);
+    windCard.copy(wind.velocity).applyQuaternion(sky.orientation);
+    // card → surface: undo the bridge's fold (the bridge group itself sits unrotated in card space)
+    toSurface.copy(bridge.surface.quaternion).invert();
+    env.up.copy(sky.up).applyQuaternion(toSurface);
+    env.wind.copy(windCard).applyQuaternion(toSurface);
+    env.night = sky.night;
+    down.copy(env.up).negate();
+    treeSway.update(dt, down, windOnSurface, env.wind, time);
+    birchSway.update(dt, down, windOnSurface, env.wind, time);
+    grassSway.update(dt, down, windOnSurface, env.wind, time);
+  }
 
   // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts)
   const smoke = new Smoke();
@@ -85,7 +118,7 @@ export function createWorld(): World {
   for (const p of placed) solids.addBuilding(p.prop.object);
   smoke.collide = solids.collide;
   // for poking at from the console (sandbox: __world.world.root.userData.debug)
-  root.userData.debug = { smoke, solids, bridge, sky };
+  root.userData.debug = { smoke, solids, bridge, sky, get wind() { return wind; }, get sways() { return { treeSway, birchSway, grassSway }; } };
   const puff = (it: Placed, src: Omit<SmokeSource, 'at' | 'active'>) => ({
     it,
     from: it.prop.object.userData.smokeFrom as THREE.Vector3,
@@ -147,7 +180,7 @@ export function createWorld(): World {
       o.visible = it.inside && s > 0.001;
       o.position.set(it.x, it.y * bridge.rise, it.z);
       o.scale.setScalar(Math.max(1e-4, s) * view.zoom);
-      it.prop.tick?.(time, Math.min(1, s), sky.night);
+      it.prop.tick?.(time, Math.min(1, s), env);
     }
     for (const s of scatters) s.apply(p, bridge.rise);
     root.visible = p > 0;
@@ -175,6 +208,12 @@ export function createWorld(): World {
     setTimeOfDay(h) {
       sky.hours = ((h % 24) + 24) % 24;
     },
+    get windStrength() {
+      return wind.strength;
+    },
+    setWind(strength) {
+      wind.strength = Math.min(1, Math.max(0, strength));
+    },
     setAspect,
     setOpen(o) {
       open = o;
@@ -187,13 +226,14 @@ export function createWorld(): World {
       if (open) progress = Math.min(1, progress + dt / OPEN_S);
       else progress = Math.max(0, progress - dt / CLOSE_S);
       sky.update(dt);
+      updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);
       updateSources(p);
       if (p === 0) smoke.clear();
       else {
         solids.update();
-        smoke.update(dt, sky.up, sky.night);
+        smoke.update(dt, sky.up, sky.night, windInCard);
       }
     },
     dispose() {

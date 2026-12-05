@@ -37,6 +37,7 @@ paper towards the viewer. 1 unit = the rectangle's height; it spans x ∈ [−as
 | `scrub(p \| null)` | Pin the fold progress (sandbox) |
 | `setOrientation(q)` | Rotation from the real world (y up, z towards the viewer) into card space; the AR host passes the inverse of the card's pose rotation every frame (camera assumed level). The world smooths it |
 | `setPaperColor(rgb)` | The paper's on-screen colour (sRGB 0..1). While folded the world is drawn in exactly this colour (`paper.ts`), so it seems to fold out of the paper |
+| `setWind(s)` / `windStrength` | Wind 0..1: a real-world breeze (gusts, slowly wandering direction) that bends the trees and grass, carries the smoke and leans the flame |
 | `setTimeOfDay(h)` / `timeOfDay` | Hours 0..24: sun or moon position and the light |
 
 ## Files
@@ -49,8 +50,10 @@ paper towards the viewer. 1 unit = the rectangle's height; it spans x ∈ [−as
 | `sky.ts` | `Sky` (also the gravity source: `up` is real-world up in card space, smoothed; anything that should respond to gravity reads it): the sun's arc is fixed in the real world (rises left 6:00, high and in front at noon, sets right 18:00) and turned into card space with the orientation, so tilting the card moves the shadows. One shadow-casting light is the sun by day and the moon by night; hemisphere light and colours follow the time; `night` drives the window glow and fire |
 | `smoke.ts` | `Smoke`: particles from the chimney and campfire (`userData.smokeFrom`). Buoyancy along real-world up (`Sky.up`, card space, from the orientation), fading as the puff cools, plus drag and turbulence; older puffs keep their momentum, so tilting the card bends the plume. It flows around solids (`solids.ts`) instead of through them. One `THREE.Points` draw, ~120 puffs, < 0.1 ms per frame |
 | `solids.ts` | `WorldSolids`: what floating or falling things must not pass through: the paper plane, the slab (terrain from the drawn height grid, sides, underside) and buildings with a `userData.solid` outline (walls + gable roof). `collide` pushes a point out the shortest way and removes velocity into the surface, so things slide along it. Trees are left porous. Over 12 random card orientations, 20 % of puffs ended inside something without it, 0 % with it |
+| `sway.ts` | `Sway`: trees (birches have their own, livelier settings) and grass bend in their vertex shader (tip most, base not at all; shadows too). Every plant has its own damped spring on the CPU (frequency from its height plus random variation, its own damping and stiffness), driven by gravity's sideways pull and the wind *at that plant*; the bend reaches the shader as a per-instance attribute. Neighbours meet a gust at different moments and answer at their own pace (pairwise correlation of tree motion: median −0.07, was 1.0 with one shared spring). ~500 springs ≈ 0.1 ms per frame |
+| `wind.ts` | `Wind`: the breeze in the real-world frame (turned into card space with the orientation, like the sun and gravity), as a field: gust fronts travel downwind across the scene with some sideways eddies, so plants and smoke puffs each feel the wind at their own place and moment |
 | `textures.ts` | Procedural tileable detail textures (wood, bark, shingle, stone, soil, grass), light grey so materials set the hue |
-| `scenery.ts` | Log cabin, storehouse on stilts, campfire (flickering point light), woodpile; `Scatter` for instanced pines, rocks and grass tufts |
+| `scenery.ts` | Log cabin, storehouse on stilts, campfire (flickering point light), woodpile; `Scatter` for instanced trees, rocks and grass tufts. The woods mix spruces in six shape variants (tier count, bare-trunk height, raggedness, a crooked axis, spire tops, sparse branches), a few Scots pines and birches at the meadow's edge; every tree also gets its own slight lean and shade of green |
 | `build.ts` | `Builder` merges a prop's primitives per material (one draw call per material), plus small helpers and a seeded PRNG |
 | `paper.ts` | `PaperTint`: patches every material to blend its final colour towards the paper's |
 | `anim.ts` | Easing helpers and `segment()` for choreographing sub-steps within the 0..1 progress |
@@ -73,4 +76,6 @@ different part of the same landscape. Props whose footprint does not fit on the 
 
 To add a prop: write a factory in `scenery.ts` returning `{ object, tick? }` with its base at y = 0 (front
 facing +z), add a landmark to `SITES` (and a flat in `FLATS` if it needs level ground), then add it to `placed`
-in `index.ts` with a footprint radius and `appearAt`. Cabin and campfire carry `userData.smokeFrom` for later.
+in `index.ts` with a footprint radius and `appearAt`. A prop's `tick` gets `{ night, up, wind }` in the bridge
+surface's space for reacting to light, gravity and wind (the campfire's flame leans with them). Cabin and
+campfire carry `userData.smokeFrom`; buildings carry `userData.solid` so smoke flows around them.

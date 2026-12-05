@@ -1,0 +1,188 @@
+/**
+ * Bending of flexible things (trees, grass) under gravity and wind.
+ *
+ * Every plant has its own damped spring, integrated on the CPU (a few hundred tiny springs, ~nothing):
+ * its own natural frequency (taller trees swing slower; plus random variation), damping and stiffness.
+ * Its rest point is where gravity's sideways pull and the wind *at that plant* (see Wind.sample: gust fronts
+ * roll across the scene) put it. So neighbours meet a gust at different moments and answer it at their own
+ * pace, instead of the whole wood swaying in unison.
+ *
+ * The bend reaches the GPU as a per-instance attribute (`aBend`). In the vertex shader a vertex at height t
+ * of the unit-height geometry moves by `bend · t²` (tip most, base not at all), scaled by the instance's
+ * height, drops a little so the plant keeps its length, and adds a fast per-plant leaf flutter. Shadows use a
+ * patched depth material so they bend too. Everything is in the space the instances live in (the bridge
+ * surface: y up the plants).
+ */
+import * as THREE from 'three';
+import { rng } from './build';
+import type { Scatter } from './scenery';
+
+export interface SwayParams {
+  /** tip displacement per unit plant height when gravity pulls fully sideways */
+  flexGravity: number;
+  /** tip displacement per unit plant height per unit of wind speed (card units / s) */
+  flexWind: number;
+  /** spring: natural frequency (rad/s) of a plant of `refHeight`, and damping ratio */
+  omega: number;
+  zeta: number;
+  /** plant height (landscape units) at which the frequency is `omega`; taller is slower (∝ 1/√h) */
+  refHeight: number;
+  /** how much each plant's stiffness, frequency and damping vary (0..1) */
+  spread: number;
+  /** leaf flutter: amplitude (per unit height per unit wind speed) and frequency (rad/s) */
+  flutter: number;
+  freq: number;
+}
+
+export const TREE_SWAY: SwayParams = { flexGravity: 0.1, flexWind: 0.35, omega: 5, zeta: 0.2, refHeight: 0.22, spread: 0.35, flutter: 0.04, freq: 2.6 };
+/** Birches: slimmer and leafier than the conifers, so they give more in the wind and flutter faster. */
+export const BIRCH_SWAY: SwayParams = { flexGravity: 0.14, flexWind: 0.55, omega: 6, zeta: 0.18, refHeight: 0.2, spread: 0.35, flutter: 0.09, freq: 3.6 };
+export const GRASS_SWAY: SwayParams = { flexGravity: 0.55, flexWind: 1.3, omega: 13, zeta: 0.25, refHeight: 0.03, spread: 0.45, flutter: 0.25, freq: 7 };
+
+const header = /* glsl */ `
+attribute vec3 aBend;
+uniform vec3 uWind;
+uniform float uTime;
+uniform float uFlutter;
+uniform float uFreq;
+`;
+
+const project = /* glsl */ `
+vec4 mvPosition = vec4( transformed, 1.0 );
+float hScale = 1.0;
+vec3 base = vec3( 0.0 );
+#ifdef USE_INSTANCING
+  mvPosition = instanceMatrix * mvPosition;
+  hScale = length( instanceMatrix[ 1 ].xyz );
+  base = instanceMatrix[ 3 ].xyz;
+#endif
+{
+  float t = clamp( transformed.y, 0.0, 1.2 );
+  float k = t * t;
+  float seed = fract( sin( dot( base.xz, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+  float speed = length( uWind );
+  vec3 dir = speed > 1e-5 ? uWind / speed : vec3( 1.0, 0.0, 0.0 );
+  vec3 side = vec3( dir.z, 0.0, -dir.x );
+  // leaves and needles flutter fast, each plant at its own rate and phase; the tip more than the base
+  float ft = uTime * uFreq * ( 0.75 + 0.5 * seed );
+  vec3 flutter = ( dir * sin( ft + seed * 6.28 ) + side * 0.7 * sin( ft * 1.37 + seed * 3.1 ) ) * uFlutter * speed * t;
+  vec3 d = ( aBend + flutter ) * k * hScale;
+  mvPosition.xyz += d;
+  // keep the plant roughly its length as it bends
+  mvPosition.y -= dot( d, d ) / max( 1e-4, 2.0 * hScale ) * t;
+}
+mvPosition = modelViewMatrix * mvPosition;
+gl_Position = projectionMatrix * mvPosition;
+`;
+
+interface Plant {
+  /** natural frequency, damping, stiffness factors */
+  omega: number;
+  zeta: number;
+  flexG: number;
+  flexW: number;
+  bx: number;
+  bz: number;
+  vx: number;
+  vz: number;
+}
+
+interface Group {
+  scatter: Scatter;
+  plants: Plant[];
+  bend: Float32Array;
+  attrs: THREE.InstancedBufferAttribute[];
+}
+
+export class Sway {
+  private groups: Group[] = [];
+  private uniforms: Record<string, THREE.IUniform>;
+  private maxOmega = 1;
+  private p = new THREE.Vector3();
+  private w = new THREE.Vector3();
+  /** Shadow-pass material for meshes using this sway. */
+  readonly depth: THREE.MeshDepthMaterial;
+
+  constructor(readonly params: SwayParams) {
+    this.uniforms = {
+      uWind: { value: new THREE.Vector3() },
+      uTime: { value: 0 },
+      uFlutter: { value: params.flutter },
+      uFreq: { value: params.freq },
+    };
+    this.depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    this.patch(this.depth);
+  }
+
+  /** Makes a material bend (call before its first render). */
+  private patch(m: THREE.Material): void {
+    if (m.userData.sway) return;
+    m.userData.sway = true;
+    const prev = m.onBeforeCompile;
+    m.onBeforeCompile = (shader, renderer) => {
+      prev.call(m, shader, renderer);
+      Object.assign(shader.uniforms, this.uniforms);
+      shader.vertexShader = header + shader.vertexShader.replace('#include <project_vertex>', project);
+    };
+    const key = m.customProgramCacheKey.bind(m);
+    m.customProgramCacheKey = () => key() + '|sway';
+    m.needsUpdate = true;
+  }
+
+  /** Makes a scatter's plants bend (their materials and shadows), each with its own spring. */
+  apply(scatter: Scatter, seed = 1): void {
+    const P = this.params, R = rng(seed);
+    const n = scatter.items.length;
+    const bend = new Float32Array(Math.max(1, n) * 3);
+    const plants = scatter.items.map((it): Plant => {
+      const v = () => 1 + P.spread * (R() * 2 - 1);
+      const omega = P.omega * Math.sqrt(P.refHeight / Math.max(0.005, it.s[1])) * v();
+      this.maxOmega = Math.max(this.maxOmega, omega);
+      return { omega, zeta: P.zeta * v(), flexG: P.flexGravity * v(), flexW: P.flexWind * v(), bx: 0, bz: 0, vx: 0, vz: 0 };
+    });
+    const attrs = scatter.meshes.map((mesh) => {
+      // the bend is per instance; geometries may be shared between scatters, so each mesh gets its own copy
+      mesh.geometry = mesh.geometry.clone();
+      const a = new THREE.InstancedBufferAttribute(bend, 3).setUsage(THREE.DynamicDrawUsage);
+      mesh.geometry.setAttribute('aBend', a);
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) this.patch(m);
+      mesh.customDepthMaterial = this.depth;
+      return a;
+    });
+    this.groups.push({ scatter, plants, bend, attrs });
+  }
+
+  /**
+   * `down` is gravity in the plants' space (y up the plants); `windAt(p, out)` gives the wind velocity at a
+   * point of that space; `meanWind` drives the flutter; `time` in seconds. Advances every plant's spring.
+   */
+  update(dt: number, down: THREE.Vector3, windAt: (p: THREE.Vector3, out: THREE.Vector3) => THREE.Vector3, meanWind: THREE.Vector3, time: number): void {
+    if (dt <= 0) return;
+    // semi-implicit Euler stays stable while ω·h stays well below 1
+    const steps = Math.min(12, Math.max(1, Math.ceil((dt * this.maxOmega) / 0.4)));
+    const h = dt / steps;
+    for (const g of this.groups) {
+      const { scatter, plants, bend } = g;
+      plants.forEach((pl, i) => {
+        const at = scatter.slab[i];
+        if (!at.inside) return;
+        const w = windAt(this.p.set(at.x, at.y, at.z), this.w);
+        // only the sideways parts bend a plant standing along y
+        const tx = down.x * pl.flexG + w.x * pl.flexW;
+        const tz = down.z * pl.flexG + w.z * pl.flexW;
+        const o2 = pl.omega * pl.omega, c = 2 * pl.zeta * pl.omega;
+        for (let s = 0; s < steps; s++) {
+          pl.vx += (o2 * (tx - pl.bx) - c * pl.vx) * h;
+          pl.vz += (o2 * (tz - pl.bz) - c * pl.vz) * h;
+          pl.bx += pl.vx * h;
+          pl.bz += pl.vz * h;
+        }
+        bend[i * 3] = pl.bx;
+        bend[i * 3 + 2] = pl.bz;
+      });
+      for (const a of g.attrs) a.needsUpdate = true;
+    }
+    (this.uniforms.uWind.value as THREE.Vector3).set(meanWind.x, 0, meanWind.z);
+    this.uniforms.uTime.value = time;
+  }
+}

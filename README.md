@@ -44,7 +44,9 @@ chains from winches on the paper above. It folds back when tracking is lost. The
 (the camera's frame), so tilting the card moves the shadows; the **time** slider in the toolbar sets the time
 of day, and **cycle** runs a day in 90 s (night has moonlight, a lit window and the campfire). Smoke from
 the chimney and the campfire rises against real gravity, so it bends when the card is tilted, and flows
-around the paper, the ground and the buildings rather than through them.
+around the paper, the ground and the buildings rather than through them. Trees and grass bend under gravity
+(a quick tilt makes them sway and settle), and the **wind** slider adds a gusty breeze that bends them, carries
+the smoke and leans the campfire flame.
 
 ```bash
 npm run world      # work on the world on its own: http://localhost:5173/world.html

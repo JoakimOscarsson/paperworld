@@ -67,6 +67,11 @@ export class Sky {
     return [this.light, this.light.target, this.hemi];
   }
 
+  /** Real world → card space rotation, smoothed (what the light, gravity and wind follow). */
+  get orientation(): THREE.Quaternion {
+    return this.current;
+  }
+
   setOrientation(q: THREE.Quaternion): void {
     this.target.copy(q);
     if (!this.haveOrientation) {

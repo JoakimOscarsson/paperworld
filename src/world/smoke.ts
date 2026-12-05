@@ -30,7 +30,7 @@ export interface SmokeSource {
 }
 
 const MAX = 240;
-/** Air drag (1/s): velocities relax towards still air at this rate. */
+/** Air drag (1/s): velocities relax towards the air's (the wind's) at this rate. */
 const DRAG = 1.3;
 /** Seconds over which buoyancy halves as a puff cools. */
 const COOL = 1.4;
@@ -43,6 +43,9 @@ const FAR = 2.5;
  * Keeps a puff out of solid things. Gets the puff's centre and velocity (card space) and a radius; pushes
  * the position out of anything solid and removes velocity into it, in place. Returns true if it touched.
  */
+/** Wind velocity at a point (card space), written into `out`. */
+export type WindAt = (p: THREE.Vector3, out: THREE.Vector3) => THREE.Vector3;
+
 export type Collider = (pos: THREE.Vector3, vel: THREE.Vector3, radius: number) => boolean;
 
 /** Fraction of a puff's drawn size that counts as solid: the soft edge may overlap a surface a little. */
@@ -54,6 +57,8 @@ export class Smoke {
   /** Optional: solid things the smoke must flow around (see index.ts). */
   collide: Collider | null = null;
   private P = new THREE.Vector3();
+  private windAt: WindAt | null = null;
+  private W = new THREE.Vector3();
   private V = new THREE.Vector3();
   private n = 0;
   private time = 0;
@@ -148,10 +153,12 @@ export class Smoke {
   }
 
   /**
-   * Advances the puffs. `up` is real-world up in card space (unit vector); `night` 0..1 darkens the smoke
-   * to match the light.
+   * Advances the puffs. `up` is real-world up in card space (unit vector); `windAt(p, out)` gives the air's
+   * velocity at a point in card space (card units / s), which each puff is carried along by, so gusts push
+   * puffs in pulses; `night` 0..1 darkens the smoke to match the light.
    */
-  update(dt: number, up: THREE.Vector3, night: number): void {
+  update(dt: number, up: THREE.Vector3, night: number, windAt: WindAt | null = null): void {
+    this.windAt = windAt;
     // at night smoke is barely lit: darker, and fainter rather than a heavy grey
     this.mat.uniforms.uColor.value.copy(this.day).lerp(this.dusk, night);
     this.mat.uniforms.uOpacity.value = 0.42 * (1 - 0.45 * night);
@@ -184,9 +191,11 @@ export class Smoke {
       vel[k] += (b * up.x + TURB * Math.sin(t * 1.7 + sd)) * dt;
       vel[k + 1] += (b * up.y + TURB * Math.sin(t * 1.3 + sd * 1.3)) * dt;
       vel[k + 2] += (b * up.z + TURB * Math.sin(t * 2.1 + sd * 0.7)) * dt;
-      vel[k] *= decay;
-      vel[k + 1] *= decay;
-      vel[k + 2] *= decay;
+      // drag relaxes the puff towards the moving air there
+      const w = this.windAt ? this.windAt(this.P.set(pos[k], pos[k + 1], pos[k + 2]), this.W) : ZERO;
+      vel[k] = w.x + (vel[k] - w.x) * decay;
+      vel[k + 1] = w.y + (vel[k + 1] - w.y) * decay;
+      vel[k + 2] = w.z + (vel[k + 2] - w.z) * decay;
       pos[k] += vel[k] * dt;
       pos[k + 1] += vel[k + 1] * dt;
       pos[k + 2] += vel[k + 2] * dt;
@@ -266,3 +275,4 @@ export class Smoke {
 }
 
 const tmpSize = new THREE.Vector2();
+const ZERO = new THREE.Vector3();
