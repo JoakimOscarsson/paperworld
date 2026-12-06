@@ -125,6 +125,11 @@ const CANOPY = [new THREE.Color('#3a5433'), new THREE.Color('#44603a')];
 const WINTER_WOODS = new THREE.Color(0.86, 0.9, 0.94);
 const BIRCH_GREEN = new THREE.Color('#8ca552');
 const BIRCH_BARE = new THREE.Color('#8a7f74');
+/**
+ * The celestial pole in the real world (y up, z towards the viewer): the sun is in front at noon, so that is
+ * south and the pole is behind the viewer, 60° up (a northern land).
+ */
+const POLE = new THREE.Vector3(0, Math.sin(Math.PI / 3), Math.cos(Math.PI / 3));
 
 /**
  * Where the woods are (0 meadow .. 1 woods): big patches of forest and open meadow from low-frequency noise,
@@ -241,18 +246,49 @@ uniform float uBWet;
 uniform float uBShade;
 uniform vec4 uBClouds;
 uniform vec2 uBCloudDrift;
+uniform mat3 uBStarRot;
+uniform vec4 uBMoon;
+uniform float uBNight;
+uniform float uBTime;
 varying vec3 vBeyond;
 varying vec2 vKind;
+// the stars in a direction of the real sky (turned with the night): one in a cell of a grid on a cube round
+// the eye, at a random place in it, a few bright and most faint, bluish or yellowish, twinkling; more of them,
+// and a faint glow, along the Milky Way
+vec3 beyondStars( vec3 d ) {
+	vec3 a = abs( d );
+	vec2 uv;
+	float face;
+	if ( a.x >= a.y && a.x >= a.z ) { uv = d.yz / a.x; face = sign( d.x ); }
+	else if ( a.y >= a.z ) { uv = d.xz / a.y; face = 2.0 * sign( d.y ); }
+	else { uv = d.xy / a.z; face = 3.0 * sign( d.z ); }
+	float band = exp( - pow( dot( d, normalize( vec3( 0.35, 0.55, - 0.76 ) ) ) / 0.2, 2.0 ) );
+	vec3 glow = vec3( 0.55, 0.6, 0.78 ) * band * ( 0.025 + 0.06 * texture2D( uBNoise, uv * 1.3 + face ).r );
+	uv *= 110.0;
+	vec2 cell = floor( uv ), f = fract( uv );
+	float h = fract( sin( dot( cell + face * 31.7, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+	float cut = 0.9 - 0.06 * band;
+	if ( h < cut ) return glow;
+	float h2 = fract( h * 137.13 ), h3 = fract( h * 311.71 );
+	float b = pow( ( h - cut ) / ( 1.0 - cut ), 3.0 );
+	float r = length( f - vec2( 0.2 + 0.6 * h2, 0.2 + 0.6 * h3 ) );
+	float tw = 0.75 + 0.25 * sin( uBTime * ( 1.5 + 4.0 * h2 ) + h3 * 40.0 );
+	float star = smoothstep( 0.09 + 0.12 * b, 0.0, r ) * ( 0.55 + 1.4 * b ) * tw;
+	return glow + mix( vec3( 0.78, 0.86, 1.0 ), vec3( 1.0, 0.9, 0.76 ), h3 ) * star;
+}
 // the sky in a direction (as on screen, sRGB): haze at the horizon, the sky's colour overhead, a glow round the sun
 vec3 beyondSky( vec3 dir ) {
 	float e = dot( dir, uBUp );
-	vec3 c = mix( uBHorizon, uBZenith, smoothstep( -0.02, 0.6, e ) );
+	// (by night the horizon's glow is dimmer, the sky above it near black)
+	vec3 c = mix( mix( uBHorizon, uBZenith * 2.2, 0.55 * uBNight ), uBZenith, smoothstep( -0.02, mix( 0.6, 0.3, uBNight ), e ) );
 	float s = max( dot( dir, uBSun ), 0.0 );
 	c += uBSunCol * ( 0.55 * pow( s, 60.0 ) + 0.18 * pow( s, 7.0 ) ) * ( 1.0 - uBClouds.y );
-	// stars on clear nights (a hash of the direction: no texture)
-	vec3 sd = floor( dir * 320.0 );
-	float star = step( 0.9986, fract( sin( dot( sd, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 ) );
-	c += star * uBClouds.w * smoothstep( 0.04, 0.3, e ) * ( 1.0 - uBClouds.y ) * 0.85;
+	// by night: the stars (dimmer low down, where the air is thick), and the moon, a pale disc with a halo
+	if ( uBNight > 0.01 ) {
+		c += beyondStars( uBStarRot * dir ) * uBNight * smoothstep( - 0.02, 0.25, e );
+		float m = dot( dir, uBMoon.xyz );
+		c += vec3( 0.93, 0.92, 0.86 ) * ( smoothstep( 0.99935, 0.9996, m ) + 0.12 * pow( max( m, 0.0 ), 300.0 ) + 0.05 * pow( max( m, 0.0 ), 20.0 ) ) * uBMoon.w;
+	}
 	// clouds painted on the sky: the noise seen on a layer overhead (thinning to the horizon), as many as the
 	// cover asks for, lit grey by the sky's own light, whiter towards the sun, darker for rain; overcast closes
 	// them into one grey deck
@@ -273,7 +309,7 @@ void beyondSeason( inout vec3 c ) {
 	c = mix( c, vec3( 0.86, 0.88, 0.92 ), vSnowBirch.x );
 	c *= vSeason.a;
 }// the air between the paper and this point, over its colour (as on screen)
-vec3 beyondAir( vec3 col ) {
+vec3 beyondAir( vec3 col, float sky ) {
 	vec3 ray = vBeyond - uBEye;
 	float len = length( ray );
 	// the part of the ray behind the paper: from where it passes the paper (z = 0) to the point
@@ -290,8 +326,12 @@ vec3 beyondAir( vec3 col ) {
 	float reach = pow( L / ${FAR.toFixed(1)}, uBAirK.w ) * ${FAR.toFixed(1)};
 	float depth = reach * ( uBAirK.x * low * mix( 0.45, 1.55, n ) + uBAirK.z ) * uBAir;
 	float seen = exp( - depth ) * ( 1.0 - uBStart );
-	// what the air adds: the sky's blue through a little of it, the horizon's haze through much; brighter and
-	// warmer towards the sun
+	// the sky: as much air as the land's at the horizon, thinning fast above it (a ray up into the sky leaves
+	// the air within a short way; through the backdrop's plane it would not)
+	if ( sky > 0.5 ) {
+		depth = 3.5 * uBAir * exp( - 9.0 * max( dot( ray / len, uBUp ), 0.0 ) );
+		seen = exp( - depth );
+	}
 	float s = max( dot( ray / len, uBSun ), 0.0 );
 	vec3 air = mix( mix( uBZenith, uBHorizon, 0.2 ), uBHorizon, 1.0 - exp( - 0.45 * depth ) );
 	air += uBSunCol * ( 0.5 * pow( s, 10.0 ) + 0.18 * pow( s, 3.0 ) );
@@ -344,6 +384,12 @@ export class Beyond {
     /** The sky: cloud cover, overcast, how rainy (dark) the clouds are, how much of the night's stars show. */
     uBClouds: { value: new THREE.Vector4() },
     uBCloudDrift: { value: new THREE.Vector2() },
+    /** From card space to the night sky's own frame (the real sky, turned with the hours). */
+    uBStarRot: { value: new THREE.Matrix3() },
+    /** Towards the moon (card space) and how much of it shows. */
+    uBMoon: { value: new THREE.Vector4(0, 1, 0, 0) },
+    uBNight: { value: 0 },
+    uBTime: { value: 0 },
   };
   /** How thick the haze is (1 = as designed). */
   get air(): number {
@@ -416,6 +462,8 @@ export class Beyond {
 
     // ── the sky, where the ground is lost in the air
     const sky = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+    // (the night sky stays deep: not drawn together towards the palette's middle as the land is, paper.ts)
+    sky.userData.deepSky = true;
     this.backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2 * HALF * 1.3, 60), sky);
     this.backdrop.position.set(0, 28, -FAR - 0.25);
     this.backdrop.frustumCulled = false;
@@ -675,6 +723,9 @@ export class Beyond {
 
   private drift = new THREE.Vector2();
   private cloudDrift = new THREE.Vector2();
+  private qInv = new THREE.Quaternion();
+  private m4 = new THREE.Matrix4();
+  private spin = new THREE.Matrix4();
   /** The dev slider's thickness of the air (the weather's comes on top). */
   private airDev = 1;
   private tmpC = new THREE.Color();
@@ -685,7 +736,7 @@ export class Beyond {
    * direct light (linear); `wind` the wind in card space; `night` 0..1; `start` how thick the slab's haze is
    * at its back edge (paper.ts), where the air out here takes over.
    */
-  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; season: SeasonState; snow: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
+  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; orientation: THREE.Quaternion; hours: number; season: SeasonState; snow: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
     this.land.scale.y = Math.max(1e-3, o.rise);
     const u = this.uniforms;
     u.uBHorizon.value.set(o.horizon.r, o.horizon.g, o.horizon.b);
@@ -712,7 +763,17 @@ export class Beyond {
     u.uBSnow.value = o.snow;
     u.uBWet.value = o.wet;
     // the sky's clouds as the world's own (cover, overcast, how rainy); clear nights show their stars
-    u.uBClouds.value.set(o.cover, o.overcast, o.rain, smooth(0.5, 0.9, o.night) * (1 - smooth(0.3, 0.7, o.cover)));
+    u.uBClouds.value.set(o.cover, o.overcast, o.rain, 0);
+    // the night sky: stars where it is clear (the painted clouds and an overcast hide them), fixed in the
+    // real sky (not the card) and turning about the pole through the night; the moon opposite the sun
+    u.uBNight.value = smooth(0.45, 0.9, o.night) * (1 - o.overcast);
+    u.uBTime.value += dt;
+    this.qInv.copy(o.orientation).invert();
+    this.m4.makeRotationFromQuaternion(this.qInv);
+    this.m4.premultiply(this.spin.makeRotationAxis(POLE, -(o.hours / 24) * Math.PI * 2));
+    u.uBStarRot.value.setFromMatrix4(this.m4);
+    const moonUp = o.sun.dot(o.up);
+    u.uBMoon.value.set(o.sun.x, o.sun.y, o.sun.z, smooth(0.5, 0.9, o.night) * smooth(-0.02, 0.06, moonUp) * (1 - o.overcast));
     this.cloudDrift.x -= (o.wind.x * 0.012 + 0.0015) * dt;
     this.cloudDrift.y -= o.wind.z * 0.012 * dt;
     u.uBCloudDrift.value.copy(this.cloudDrift);
@@ -749,7 +810,7 @@ export class Beyond {
             // (which way the surface faces, in the land's frame: up is y; a tree tip faces the paper)
             (kind === 'sky' ? '' : '\n\tbeyondSeasonV( vBeyond, ' + (kind === 'tips' ? '0.0' : 'abs( normalize( mat3( uViewToBeyond ) * transformedNormal ).y )') + ' );'),
         );
-      const body = (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') + '\tgl_FragColor.rgb = beyondAir( gl_FragColor.rgb );\n';
+      const body = (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') + '\tgl_FragColor.rgb = beyondAir( gl_FragColor.rgb, ' + (kind === 'sky' ? '1.0' : '0.0') + ' );\n';
       shader.fragmentShader = shader.fragmentShader
         .replace('void main() {', GLSL_COMMON + '\nvoid main() {')
         .replace('#include <dithering_fragment>', body + '#include <dithering_fragment>');

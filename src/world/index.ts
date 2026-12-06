@@ -104,7 +104,7 @@ function landBox(it: { prop: Prop; at: { x: number; z: number }; rot: number }, 
 /** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
 const LIVE_UNSEEN_S = 60;
 
-const beyondHorizon = new THREE.Color(), beyondZenith = new THREE.Color();
+const beyondHorizon = new THREE.Color(), beyondZenith = new THREE.Color(), NIGHT_ZENITH = new THREE.Color().setRGB(0.02, 0.035, 0.085);
 let dtNow = 0;
 const hazeC = new THREE.Color(), WHITE = new THREE.Color(1, 1, 1), hazeRGB = { r: 1, g: 1, b: 1 };
 
@@ -795,8 +795,10 @@ export function createWorld(): World {
     beyondZenith.copy(sky.hemi.color).multiplyScalar(0.25 + 0.75 * (1 - sky.night)).getRGB(hazeRGB, THREE.SRGBColorSpace);
     // (the sky light is pale: overhead it is drawn deeper, away from the haze, less so under cloud)
     beyondZenith.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b).lerp(beyondHorizon, -1.4 * (1 - Math.max(sky.cover, clouds.overcast)));
-    beyondZenith.setRGB(Math.max(0, beyondZenith.r), Math.max(0, beyondZenith.g), Math.min(1, beyondZenith.b));
-    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w,
+    beyondZenith.setRGB(THREE.MathUtils.clamp(beyondZenith.r, 0, 1), THREE.MathUtils.clamp(beyondZenith.g, 0, 1), THREE.MathUtils.clamp(beyondZenith.b, 0, 1));
+    // (by night, deep navy overhead, for the stars)
+    beyondZenith.lerp(NIGHT_ZENITH, smooth(0.3, 0.9, sky.night));
+    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w, orientation: sky.orientation, hours: sky.hours,
       season: seasons.state, snow: Math.min(1, snow.mean / 0.005), wet: wetness.ground.value,
       cover: clouds.shown, overcast: clouds.overcast, rain: rainFelt, snowing: rain.snow,
     });

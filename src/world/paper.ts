@@ -75,7 +75,8 @@ export class PaperTint {
           // (a little more colour than the lights alone give: a small world reads better vivid)
           '#include <dithering_fragment>\n\tgl_FragColor.rgb = gl_FragColor.rgb * uLift / ( 1.0 + ( uLift - 1.0 ) * gl_FragColor.rgb );\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, uVivid );' +
             // the palette drawn together: every colour a little towards one warm tone of its own brightness, and towards the middle
-            '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), mix( 0.24, 0.1, uLively ) * pow( min( uGrade.r, min( uGrade.g, uGrade.b ) ), 2.0 )' + ' ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }' +
+            // (not the night sky beyond the paper, which stays deep: beyond.ts)
+            (m.userData.deepSky ? '' : '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), mix( 0.24, 0.1, uLively ) * pow( min( uGrade.r, min( uGrade.g, uGrade.b ) ), 2.0 )' + ' ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }') +
             '\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
         );
     };
