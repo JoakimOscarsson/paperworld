@@ -3,7 +3,8 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Rect Tracker</title>
+    <meta name="color-scheme" content="dark" />
+    <title>Paper World</title>
   </head>
   <body>
     <div id="loading" role="progressbar" aria-label="Loading the world" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
@@ -13,81 +14,85 @@
         <div class="step">Starting</div>
       </div>
     </div>
+
     <header id="bar">
-      <strong class="brand">Rect Tracker</strong>
-      <label>Source
-        <select id="s-source">
-          <option value="camera">Camera</option>
-          <option value="synthetic">Synthetic scene</option>
-          <option value="file">Video file</option>
-        </select>
-      </label>
-      <span class="file">
-        <label>File <input id="file" type="file" accept="video/*" /></label>
-        <button id="analyze" title="Seek through every frame and report tracking coverage, jitter and timings">Analyze every frame</button>
-      </span>
-      <label class="cam">Device <select id="s-deviceId"><option value="">default</option></select></label>
-      <label class="cam">Resolution
-        <select id="s-camRes"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select>
-      </label>
-      <label class="cam">Capture
-        <select id="s-capture">
-          <option value="cpu">canvas (CPU)</option>
-          <option value="gpu">canvas (GPU readback)</option>
-          <option value="videoframe">VideoFrame Y-plane</option>
-        </select>
-      </label>
-      <label>Process width
-        <select id="s-procW"><option value="320">320</option><option value="480">480</option><option value="640">640</option><option value="0">native</option></select>
-      </label>
-      <span class="syn">
-        <label>fps <select id="s-synFps"><option>30</option><option>60</option></select></label>
-        <label>speed <input id="s-synSpeed" type="range" min="0" max="4" step="0.25" /></label>
-        <label>tilt <input id="s-synTilt" type="range" min="0" max="2" step="0.1" /></label>
-        <label><input id="s-synOcc" type="checkbox" /> occluders</label>
-        <label><input id="s-synBlips" type="checkbox" /> full occlusions</label>
-        <label title="Something drawn inside the synthetic rectangle. A filled circle (dot) places the cabin across the 3D world's slab (read when the card is found); the others must not be taken for one">mark <select id="s-synMark"><option value="none">none</option><option value="dot">filled circle</option><option value="ring">hollow circle</option><option value="arrow">arrow</option><option value="scribble">scribble</option><option value="square">filled square</option></select></label>
-        <label title="Where across the rectangle the mark is (left edge .. right edge)">at <input id="s-synMarkAt" type="range" min="0.15" max="0.85" step="0.01" /></label>
-        <label title="How far the synthetic paper is held (1: 0.6 m)">dist <input id="s-synDist" type="range" min="0.6" max="2" step="0.05" /></label>
-        <button id="bench" title="Replays 30 s of the scene at a fixed frame step, as fast as possible">Benchmark 30 s</button>
-      </span>
-      <span class="toggles">
-        <label><input id="s-mirror" type="checkbox" /> mirror</label>
-        <label><input id="s-smooth" type="checkbox" /> smooth</label>
-        <label title="Tune the tracker's thresholds to this camera's noise and contrast (learned per camera)"><input id="s-autoCal" type="checkbox" /> auto-cal</label>
-        <label title="Show the processed frame under the overlay instead of the live video, so they never drift apart"><input id="s-syncView" type="checkbox" /> sync view</label>
-        <label><input id="s-debug" type="checkbox" /> debug</label>
-        <label><input id="s-binary" type="checkbox" /> threshold view</label>
-        <label><input id="s-content" type="checkbox" /> content</label>
-        <label title="Time of day in the 3D world">time <input id="s-timeOfDay" type="range" min="0" max="24" step="0.05" /> <output id="timeOut"></output></label>
-        <label title="Run the day-night cycle (a day takes 4 minutes, a year about an hour). The arrow keys wind the clock on and back while the world is open"><input id="s-dayCycle" type="checkbox" /> cycle</label>
-        <label title="The 3D world makes its own weather (wind, clouds, rain) as the season has it; the sliders follow it, and moving one takes over"><input id="s-autoWeather" type="checkbox" /> auto weather</label>
-        <label title="Wind in the 3D world: bends the trees and grass, carries the smoke">wind <input id="s-wind" type="range" min="0" max="1" step="0.05" /></label>
-        <label title="Which way the wind blows (degrees: 0 to the right, 90 towards you)">dir <input id="s-windDir" type="range" min="0" max="360" step="5" /></label>
-        <label title="Cloud cover in the 3D world: from a few small clouds to overcast">clouds <input id="s-clouds" type="range" min="0" max="1" step="0.05" /></label>
-        <label title="How rainy the clouds are: from white and dry to dark and raining hard (rain needs some cloud cover)">rain <input id="s-rain" type="range" min="0" max="1" step="0.05" /></label>
-        <label title="Time of year in the 3D world (dev): jumps to the middle of a half-season; the year moves on from there">season <select id="seasonPick"><option value="0.0625">early spring</option><option value="0.1875">late spring</option><option value="0.3125">early summer</option><option value="0.4375">late summer</option><option value="0.5625">early autumn</option><option value="0.6875">late autumn</option><option value="0.8125">early winter</option><option value="0.9375">late winter</option></select></label>
-        <label title="Start one of the now-and-then events in the 3D world (dev)">event <select id="eventPick"><option value="">start…</option></select></label>
-        <span id="eventNote"></span>
-        <span id="zoomNote" title="The 3D world's zoom and view (dev): chosen once per card, as it is found. The zoom from how far away it is held (in card-widths: 2.7, the usual, is about the closest look; 5.5 or more shows the most land). The cabin's place across the slab from a filled circle drawn in the rectangle (where it is across the rectangle, 0 left .. 1 right, over the frames while the card was found, and how sure the last reading was): no circle, the cabin is centred"></span>
-      </span>
-      <button id="reset" title="R">Reset tracker</button>
-      <button id="toggleProf" title="P">Profiler</button>
-      <button id="recDebug" title="Record a debug session: the camera, what is on screen and a per-frame log of the tracking and 3D pose, saved to debug/ in the project. Press M while recording to mark a moment that looks wrong.">● Record debug</button>
-      <span id="recStatus"></span>
+      <h1 class="brand">Paper World</h1>
+      <div class="actions">
+        <button id="helpBtn" class="icon" type="button" aria-label="How it works" title="How it works">?</button>
+        <button id="settingsBtn" class="icon" type="button" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3.2" />
+            <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09A1.7 1.7 0 0 0 8.9 19.4a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.9 4.6 1.7 1.7 0 0 0 9.97 3.04V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87 1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1.03z" />
+          </svg>
+        </button>
+      </div>
     </header>
-    <main>
-      <section id="stageWrap">
-        <div id="stage">
-          <video id="video" playsinline muted autoplay></video>
-          <canvas id="overlay"></canvas>
-        </div>
-        <div id="hud"></div>
-        <div id="notice" hidden></div>
-        <p class="hint">Draw a rectangle with a thick dark marker on white paper and hold it roughly straight-on until it turns green. Then tilt, rotate, cover a corner. Keys: <kbd>R</kbd> reset · <kbd>P</kbd> profiler · <kbd>D</kbd> debug · <kbd>M</kbd> mark a moment while recording a debug session.</p>
-      </section>
-      <aside id="profiler"></aside>
+
+    <main id="view">
+      <div id="stage">
+        <video id="video" playsinline muted autoplay></video>
+      </div>
+      <div id="notice" hidden></div>
+      <div id="calibrating" hidden>
+        <div class="text">Hold your card up and slowly tilt it in different directions</div>
+        <div class="meter"><div class="fill"></div></div>
+      </div>
     </main>
-    <script type="module" src="/src/main.ts"></script>
+
+    <div id="help" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+      <div class="panel">
+        <h2 id="helpTitle">How it works</h2>
+        <svg class="sketch" viewBox="0 0 320 210" role="img" aria-label="A sheet of paper with a rectangle drawn in bold lines and a filled circle inside it">
+          <g transform="rotate(-4 160 105)">
+            <rect x="34" y="14" width="252" height="182" rx="3" class="paper" />
+            <path class="ink" d="M66 46 C120 44 190 47 254 45 C256 86 253 126 255 165 C190 167 122 164 65 166 C67 126 64 86 66 46 Z" />
+            <path class="dot" d="M103 104 c0-12 9-20 19-20 c11 0 19 8 19 19 c0 11-8 20-19 20 c-11 0-19-8-19-19z" />
+          </g>
+        </svg>
+        <ol>
+          <li>Draw a <strong>rectangle with bold, dark lines</strong> on a piece of paper. A thick marker works best.</li>
+          <li><em>Optional:</em> fill in a <strong>circle</strong> inside it. Where you put it decides where the cabin stands.</li>
+          <li><strong>Hold the paper up to the camera</strong> and watch the world unfold.</li>
+        </ol>
+        <div class="buttons"><button id="helpClose" type="button" class="primary">Close</button></div>
+      </div>
+    </div>
+
+    <div id="settings" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="panel">
+        <h2 id="settingsTitle">Settings</h2>
+        <section>
+          <h3>Camera</h3>
+          <label>Device <select id="s-deviceId"><option value="">Default</option></select></label>
+          <label>Resolution
+            <select id="s-camRes"><option>640x480</option><option>1280x720</option><option>1920x1080</option></select>
+          </label>
+          <label>Capture
+            <select id="s-capture">
+              <option value="gpu">Canvas (GPU read-back)</option>
+              <option value="cpu">Canvas (CPU)</option>
+              <option value="videoframe">Video frame</option>
+            </select>
+          </label>
+          <label>Process width
+            <select id="s-procW"><option value="320">320</option><option value="480">480</option><option value="640">640</option><option value="0">Full</option></select>
+          </label>
+          <div class="row">
+            <button id="calibrate" type="button">Calibrate camera</button>
+            <span class="note">Relearns this camera's lens and contrast while you tilt your card in front of it.</span>
+          </div>
+        </section>
+        <section>
+          <h3>World</h3>
+          <div class="row">
+            <button id="resetWorld" type="button" class="danger">Reset world</button>
+            <span class="note" id="resetNote">Starts a brand-new world. The one you have now is lost.</span>
+          </div>
+        </section>
+        <div class="buttons"><button id="settingsClose" type="button" class="primary">Close</button></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/app.ts"></script>
   </body>
 </html>

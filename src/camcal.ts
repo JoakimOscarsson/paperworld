@@ -50,6 +50,16 @@ export class PhotometricCalibrator {
     } catch { /* ignore */ }
   }
 
+  /** Forgets what was learned for this camera and starts measuring it again. */
+  forget(): void {
+    try {
+      if (this.key) localStorage.removeItem(this.key);
+    } catch { /* ignore */ }
+    const key = this.key;
+    this.useCamera('');
+    this.key = key;
+  }
+
   /** Measures one frame (cheap: a sparse grid). */
   add(g: Gray): void {
     const { w, h, data } = g;

@@ -197,3 +197,13 @@ export class Profiler {
     return lines.join('\n');
   }
 }
+
+/** A profiler that measures nothing (the app: no timing work on the frame path). */
+export class QuietProfiler extends Profiler {
+  override beginFrame(): void {}
+  override start(): void {}
+  override end(): void {}
+  override endFrame(): void {}
+  override noteSourceFrame(): void {}
+  override noteDropped(): void {}
+}

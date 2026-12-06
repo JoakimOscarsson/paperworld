@@ -1,19 +1,14 @@
 import './style.css';
 import { Profiler } from './profiler';
 import { ProfilerView } from './profilerView';
-import { RectTracker, type TrackerOutput } from './tracker';
-import { CanvasCapture, VideoFrameCapture, type CaptureMode } from './capture';
-import { SyntheticScene } from './synthetic';
-import { OneEuro } from './filters';
-import { drawTracking, drawGroundTruth } from './overlay';
-import { ContentHost } from './content';
-import { PaperColorSampler } from './paperColor';
-import { CircleDetector, type CircleReading } from './circle';
-import { DebugRecorder } from './debugRecorder';
-import { FocalEstimator } from './focal';
-import { PhotometricCalibrator } from './camcal';
-import { homographyFromCorners, bestRotationDist, metricAspect } from './geometry';
+import type { TrackerOutput } from './tracker';
+import type { CaptureMode } from './capture';
 import type { Gray } from './image';
+import { SyntheticScene } from './synthetic';
+import { drawTracking, drawGroundTruth } from './overlay';
+import { DebugRecorder } from './debugRecorder';
+import { CardPipeline } from './pipeline';
+import { bestRotationDist } from './geometry';
 
 // ─── settings ────────────────────────────────────────────────────────────────
 interface Settings {
@@ -85,65 +80,17 @@ const save = () => {
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const prof = new Profiler();
 const view = new ProfilerView($('profiler'), prof);
-const tracker = new RectTracker();
 const scene = new SyntheticScene();
-const captures = { cpu: new CanvasCapture('cpu'), gpu: new CanvasCapture('gpu') };
-const vfCapture = new VideoFrameCapture();
 const video = $<HTMLVideoElement>('video');
 const overlay = $<HTMLCanvasElement>('overlay');
 const octx = overlay.getContext('2d')!;
 const stage = $('stage');
-const content = new ContentHost(stage);
-const paperColor = new PaperColorSampler();
-const circles = new CircleDetector();
-
-/**
- * The world unfolds from the edge between the rectangle's 3rd and 4th corners (TL, TR, BR, BL as the 3D
- * expects them). The tracker keeps the order the corners had when the card was first found, so a card first
- * seen turned would unfold sideways. Each time the world is about to unfold, the corners are turned so the
- * edge lowest in the image (the camera is taken to be level) is that one: whatever is down is the hinge.
- */
-let hingeTurn = 0;
-/** How far to turn the corners so the lowest edge (largest image y at its middle) comes 3rd → 4th. */
-function lowestEdgeTurn(c: ArrayLike<number>): number {
-  let best = 0, by = -Infinity;
-  for (let k = 0; k < 4; k++) {
-    const y = c[2 * k + 1] + c[2 * ((k + 1) % 4) + 1];
-    if (y > by) (by = y), (best = k);
-  }
-  return (best + 2) % 4;
-}
-/** The corners with corner i taken from corner (i + turn) mod 4. */
-function turnCorners(c: ArrayLike<number>, turn: number): Float64Array {
-  const o = new Float64Array(8);
-  for (let i = 0; i < 4; i++) {
-    const j = (i + turn) % 4;
-    o[2 * i] = c[2 * j];
-    o[2 * i + 1] = c[2 * j + 1];
-  }
-  return o;
-}
-/** The last circle reading (dev: `__rt.circle`). */
-let lastCircle: CircleReading | null = null;
-let lastGray: Gray | null = null;
-/** The rectangle's true width / height, from its corners in the processed image and the focal length (1.4 if it cannot be told). */
-const cardAspect = (corners: ArrayLike<number>, g: Gray): number => {
-  const a = metricAspect(corners, g.w / 2, g.h / 2, tracker.params.focalFrac * g.w);
-  return a > 0.3 && a < 4 ? a : 1.4;
-};
+/** The camera → tracker → world path, shared with the app (pipeline.ts). */
+const pipe = new CardPipeline(stage);
+const { tracker, content, focal, vfCapture } = pipe;
 const recorder = new DebugRecorder();
-/** Learns the camera's focal length from the tracked rectangle (see focal.ts). */
-const focal = new FocalEstimator(tracker.params.focalFrac);
-/** Learns the camera's noise and contrast and tunes the thresholds to them (see camcal.ts). */
-const photo = new PhotometricCalibrator();
-const DEFAULT_PHOTO = { offset: tracker.detector.params.offset, minContrast: tracker.detector.params.minContrast, minThr: tracker.edges.minThr };
-let photoFrame = 0;
 const hud = $('hud');
 const notice = $('notice');
-// Smoothing runs in processing px (so it behaves the same at any video resolution). beta 0.3 keeps
-// the lag while moving to ~3 px on recording 1 (was ~11 px, up to 45 px, with beta 0.02 in video px).
-const smoothers = Array.from({ length: 8 }, () => new OneEuro(1.5, 0.3));
-const disp = new Float64Array(8);
 const binCanvas = document.createElement('canvas');
 // The <video> element is composited by the browser independently of our processing, so it shows new
 // frames before the overlay for them is drawn. With syncView the processed frame itself is drawn here.
@@ -161,10 +108,6 @@ let stream: MediaStream | null = null;
 let lastPresented = -1;
 let frameIntervals: number[] = [];
 let lastSourceT = 0;
-let resetSmoothing = true;
-/** Last homography and paper colour handed to the 3D layer (for the debug log). */
-let lastH: Float64Array | null = null;
-let lastPaper: [number, number, number] | null = null;
 let synthRenderMs = 0;
 let lastOut: TrackerOutput | null = null;
 let gtError: number | null = null;
@@ -277,12 +220,9 @@ content.onWeather = (w) => {
   }
 };
 
-const DEFAULT_FOCAL = tracker.params.focalFrac;
 /** Switches the focal estimate to this camera / file, restoring what was learned for it before. */
 function setFocalSource(id: string): void {
-  focal.useCamera(id);
-  photo.useCamera(id);
-  tracker.params.focalFrac = focal.focalFrac;
+  pipe.useCamera(id);
 }
 
 async function toggleRecording(): Promise<void> {
@@ -316,8 +256,7 @@ function toggleProfiler(): void {
 }
 
 function resetTracker(): void {
-  tracker.reset();
-  resetSmoothing = true;
+  pipe.reset();
 }
 
 function applySettings(key?: keyof Settings): void {
@@ -374,7 +313,7 @@ async function startSource(): Promise<void> {
     video.hidden = true;
     scene.canvas.hidden = false;
     showNotice(null);
-    tracker.params.focalFrac = DEFAULT_FOCAL;
+    pipe.useDefaultFocal();
     setStageSize(scene.W, scene.H);
     synthLoop(my);
     return;
@@ -568,8 +507,6 @@ async function runPipeline(
   busy = true;
   try {
     if (overlay.width !== sw || overlay.height !== sh) setStageSize(sw, sh);
-    const pw = settings.procW > 0 ? Math.min(settings.procW, sw) : sw;
-    const ph = Math.round((sh * pw) / sw);
 
     prof.beginFrame();
     if (settings.syncView && src instanceof HTMLVideoElement) {
@@ -577,53 +514,21 @@ async function runPipeline(
       vctx.drawImage(src, 0, 0, sw, sh);
       prof.end();
     }
-    prof.start('capture');
-    let gray: Gray | null = null;
-    if (settings.capture === 'videoframe' && src instanceof HTMLVideoElement && VideoFrameCapture.supported()) {
-      gray = await vfCapture.grab(src, pw, prof);
-    }
-    if (!gray) gray = captures[settings.capture === 'gpu' ? 'gpu' : 'cpu'].grab(src, pw, ph, prof);
-    prof.end();
-
-    // the thresholds follow the camera's noise and contrast (camcal.ts), measured every few frames
-    if (settings.autoCal) {
-      if (photoFrame++ % 6 === 0) photo.add(gray);
-      const P = photo.params;
-      tracker.detector.params.offset = P.offset;
-      tracker.detector.params.minContrast = P.minContrast;
-      tracker.edges.minThr = P.minThr;
-    } else {
-      tracker.detector.params.offset = DEFAULT_PHOTO.offset;
-      tracker.detector.params.minContrast = DEFAULT_PHOTO.minContrast;
-      tracker.edges.minThr = DEFAULT_PHOTO.minThr;
-    }
-    const out = tracker.process(gray, t, prof);
-    lastGray = gray;
-    // learn the focal length from confidently tracked frames (synthetic: its focal is known)
-    if (settings.source !== 'synthetic' && out.state === 'tracking' && !out.event && out.corners && out.confidence > 0.8 && out.inlierFrac > 0.9) {
-      if (focal.add(homographyFromCorners(out.corners), gray.w, gray.h)) {
-        tracker.params.focalFrac = focal.focalFrac;
-        console.info(`focal length: ${focal.focalFrac.toFixed(3)} × width (${focal.samples} views)`);
-      }
-    }
+    const out = await pipe.process(src, sw, sh, t, prof, {
+      procW: settings.procW,
+      capture: settings.capture,
+      autoCal: settings.autoCal,
+      smooth: settings.smooth,
+      content: settings.content,
+      learnFocal: settings.source !== 'synthetic',
+    });
+    const gray = pipe.lastGray!;
     lastOut = out;
     const sx = sw / gray.w, sy = sh / gray.h;
+    const dispCorners = pipe.dispCorners;
 
     prof.start('overlay');
     octx.clearRect(0, 0, sw, sh);
-    let dispCorners: Float64Array | null = null;
-    if (out.corners) {
-      if (out.event === 'acquired' || out.event === 'reacquired' || resetSmoothing) {
-        smoothers.forEach((s) => s.reset());
-        resetSmoothing = false;
-      }
-      const ts = t / 1000;
-      for (let k = 0; k < 8; k++) {
-        const v = out.corners[k];
-        disp[k] = (settings.smooth ? smoothers[k].filter(v, ts) : v) * (k & 1 ? sy : sx);
-      }
-      dispCorners = disp;
-    } else resetSmoothing = true;
     if (settings.binary) {
       prof.start('debug');
       drawBinary(sw, sh);
@@ -632,38 +537,6 @@ async function runPipeline(
     if (gt && settings.debug) drawGroundTruth(octx, gt);
     drawTracking(octx, out, dispCorners, sx, sy, settings.debug, tracker.edges);
     prof.end();
-
-    if (settings.content) {
-      prof.start('content');
-      // whatever edge is down is the hinge: chosen while the world is folded flat, held while it is out
-      if (out.corners && (content.world?.progress ?? 0) === 0) hingeTurn = lowestEdgeTurn(out.corners);
-      const corners = out.corners ? turnCorners(out.corners, hingeTurn) : null;
-      const disp = dispCorners ? turnCorners(dispCorners, hingeTurn) : null;
-      const H = disp ? homographyFromCorners(disp) : null;
-      lastH = H;
-      if (out.event === 'acquired') paperColor.reset();
-      // a filled circle drawn in the rectangle (circle.ts): read on the processed grey image, only while the
-      // card is being taken in (across the card as the world will stand on it)
-      lastCircle = corners && content.wantsCircle ? circles.read(gray, corners, tracker.detector.params.offset, settings.autoCal ? photo.spread : 150, cardAspect(corners, gray)) : null;
-      content.update(
-        disp && H
-          ? {
-              corners: [0, 1, 2, 3].map((k) => ({ x: disp[2 * k], y: disp[2 * k + 1] })),
-              homography: H,
-              paperColor: (lastPaper = paperColor.sample(src, sw, sh, H, settings.capture === 'videoframe' ? null : captures[settings.capture === 'gpu' ? 'gpu' : 'cpu'].lastRGBA)),
-              width: sw,
-              height: sh,
-              focal: tracker.params.focalFrac * sw,
-              confidence: out.confidence,
-              circle: lastCircle,
-              state: out.state,
-              time: t,
-            }
-          : null,
-        t,
-      );
-      prof.end();
-    }
 
     if (recorder.recording) {
       const r2 = (a: ArrayLike<number> | null | undefined) => (a ? Array.from(a, (v) => +v.toFixed(2)) : null);
@@ -681,11 +554,11 @@ async function runPipeline(
           why: tracker.failReason ?? null,
           corners: r2(out.corners),
           disp: r2(dispCorners),
-          H: settings.content && dispCorners ? r2(lastH) : null,
+          H: settings.content && dispCorners ? r2(pipe.lastH) : null,
           focal: tracker.params.focalFrac * sw,
           focalFrac: +tracker.params.focalFrac.toFixed(4),
           focalViews: focal.samples,
-          paperColor: settings.content && lastPaper ? lastPaper.map((v) => +v.toFixed(3)) : null,
+          paperColor: settings.content && pipe.lastPaper ? pipe.lastPaper.map((v) => +v.toFixed(3)) : null,
           timeOfDay: settings.content ? +settings.timeOfDay.toFixed(2) : null,
           wind: settings.content ? settings.wind : null,
           rain: settings.content ? settings.rain : null,
@@ -1004,9 +877,9 @@ async function runBenchmark(seconds: number): Promise<BenchResult> {
 let lastBench: BenchResult | null = null;
 
 // debugging handle
-Object.assign(window, { __rt: { prof, tracker, content, settings, scene, runBenchmark, analyzeFile, showFrame, get fileLog() { return fileLog; }, get out() { return lastOut; }, get gtError() { return gtError; }, get circle() { return lastCircle; },
+Object.assign(window, { __rt: { prof, tracker, content, settings, scene, runBenchmark, analyzeFile, showFrame, get fileLog() { return fileLog; }, get out() { return lastOut; }, get gtError() { return gtError; }, get circle() { return pipe.lastCircle; }, pipe,
   /** Reads the circle in the last processed frame, whether or not the world wants it now (tests). */
-  readCircle: () => (lastGray && lastOut?.corners ? circles.read(lastGray, lastOut.corners, tracker.detector.params.offset, settings.autoCal ? photo.spread : 150, cardAspect(lastOut.corners, lastGray)) : null) } });
+  readCircle: () => pipe.readCircle(150, settings.autoCal) } });
 
 bindControls();
 // the 3D world is built and made ready behind a loading screen (content.ts preload), not on the first rectangle

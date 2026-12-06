@@ -1,0 +1,104 @@
+/* The app (index.html): the camera, the world, a top bar and two overlays. */
+:root {
+  --bg: #0c0d10;
+  --panel: #17191d;
+  --line: #2a2d33;
+  --fg: #ececec;
+  --muted: #9aa0a6;
+  --accent: #4cc9f0;
+  --danger: #ff6b6b;
+  --bar-h: 52px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, -apple-system, sans-serif; overflow: hidden; }
+button { font: inherit; color: inherit; cursor: pointer; }
+
+#bar {
+  height: var(--bar-h); display: flex; align-items: center; justify-content: space-between;
+  padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+#bar .brand { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: 0.01em; }
+#bar .actions { display: flex; gap: 8px; }
+#bar .icon {
+  width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
+  background: #22252b; border: 1px solid var(--line); font-size: 17px; font-weight: 600; padding: 0;
+}
+#bar .icon:hover { background: #2b2f36; }
+#bar .icon:focus-visible, .overlay button:focus-visible, .overlay select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* the camera picture, as large as fits, centred */
+#view { position: relative; height: calc(100% - var(--bar-h)); display: grid; place-items: center; overflow: hidden; }
+#stage { position: relative; background: #000; overflow: hidden; transform: scaleX(-1); }
+#stage > video, #stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+#notice {
+  position: absolute; top: 16px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px);
+  padding: 8px 14px; border-radius: 8px; background: rgba(58, 42, 16, 0.92); color: #ffd18a; text-align: center;
+}
+#calibrating {
+  position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); width: min(420px, calc(100% - 32px));
+  padding: 12px 16px; border-radius: 10px; background: rgba(23, 25, 29, 0.9); border: 1px solid var(--line);
+  display: grid; gap: 8px; text-align: center;
+}
+#calibrating[hidden], #notice[hidden] { display: none; }
+#calibrating .meter { height: 6px; border-radius: 3px; background: #2a2d33; overflow: hidden; }
+#calibrating .fill { height: 100%; width: 100%; background: var(--accent); transform-origin: left; transform: scaleX(0); transition: transform 0.3s ease-out; }
+
+/* overlays */
+.overlay {
+  position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px;
+  background: rgba(5, 6, 8, 0.72); backdrop-filter: blur(3px);
+}
+.overlay[hidden] { display: none; }
+.overlay .panel {
+  width: min(480px, 100%); max-height: 100%; overflow: auto; padding: 20px 22px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 50px rgba(0, 0, 0, 0.5);
+}
+.overlay h2 { margin: 0 0 12px; font-size: 19px; }
+.overlay h3 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.overlay section { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.overlay label { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 10px; color: var(--muted); }
+.overlay select { width: 100%; min-width: 0; background: #22252b; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+.overlay .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.overlay .note { color: var(--muted); font-size: 13px; flex: 1; min-width: 180px; }
+.overlay button { background: #22252b; border: 1px solid var(--line); border-radius: 7px; padding: 7px 14px; }
+.overlay button:hover { background: #2b2f36; }
+.overlay button.primary { background: var(--accent); border-color: var(--accent); color: #062430; font-weight: 600; }
+.overlay button.primary:hover { filter: brightness(1.08); }
+.overlay button.danger { border-color: rgba(255, 107, 107, 0.5); color: var(--danger); }
+.overlay button.danger.armed { background: var(--danger); color: #2a0a0a; font-weight: 600; }
+.overlay .buttons { display: flex; justify-content: flex-end; padding-top: 14px; border-top: 1px solid var(--line); }
+#help .buttons { border-top: none; padding-top: 6px; }
+
+#help .sketch { display: block; width: 100%; max-width: 320px; margin: 0 auto 8px; }
+#help .sketch .paper { fill: #f4f1e8; }
+#help .sketch .ink { fill: none; stroke: #1c1c1f; stroke-width: 9; stroke-linejoin: round; stroke-linecap: round; }
+#help .sketch .dot { fill: #1c1c1f; }
+#help ol { margin: 8px 0 0; padding-left: 22px; display: grid; gap: 8px; }
+
+@media (max-width: 480px) {
+  .overlay label { grid-template-columns: 1fr; gap: 4px; }
+}
+
+/* the loading screen (as on the debug page): its sheen moves on the compositor while the world is built */
+#loading {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center;
+  background: var(--bg); transition: opacity 0.5s ease;
+}
+#loading.done { opacity: 0; pointer-events: none; }
+#loading .box { width: min(320px, calc(100vw - 32px)); display: grid; gap: 10px; }
+#loading .title { font-size: 16px; }
+#loading .step { color: var(--muted); font-size: 13px; min-height: 1.4em; }
+#loading .track { position: relative; height: 6px; border-radius: 3px; background: #22252b; overflow: hidden; }
+#loading .fill {
+  position: absolute; inset: 0; background: var(--accent); transform-origin: left; transform: scaleX(0);
+  transition: transform 0.35s ease-out; will-change: transform;
+}
+#loading .sheen {
+  position: absolute; inset: 0; width: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: loading-sheen 1.1s linear infinite; will-change: transform;
+}
+@keyframes loading-sheen { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { #loading .sheen { animation-duration: 3s; } }

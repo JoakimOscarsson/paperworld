@@ -8,6 +8,15 @@ npm install
 npm run dev        # http://localhost:5173  (camera needs localhost or HTTPS)
 ```
 
+Two pages:
+- `/` (index.html, src/app.ts): the app. The camera picture, the world, a bar with the title, a **?** help
+  overlay and a settings overlay (camera device, resolution, capture, process width, calibrate camera,
+  reset world). No overlays, profiling or recording on the frame path.
+- `/debug.html` (src/main.ts): the debug page with every setting, the tracker overlays, the profiler, the
+  debug recorder, the synthetic scene and video files. Everything below is about this page.
+
+Both run the same camera → tracker → world path (src/pipeline.ts).
+
 `?source=synthetic` opens the synthetic test scene instead of the camera.
 `?source=file` plays `test-media/recording.mov`; `&video=/test-media/recording2.mov` plays the second clip (or any URL, or pick a file in the UI).
 The test clips (~70 MB) are not in git and not in builds: put them in `test-media/` (served by the dev server only).

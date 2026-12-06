@@ -40,7 +40,10 @@ export default defineConfig({
     chunkSizeWarningLimit: 700, // three.js, loaded lazily
     rollupOptions: {
       input: {
+        // the app: the camera, the world, a help and a settings overlay
         main: resolve(__dirname, 'index.html'),
+        // the tracker's and the world's debug page: every setting, overlays, profiler, recorder
+        debug: resolve(__dirname, 'debug.html'),
         // standalone sandbox for the 3D world (src/world), no camera or tracker
         world: resolve(__dirname, 'world.html'),
       },

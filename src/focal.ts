@@ -35,6 +35,21 @@ export class FocalEstimator {
     this.focalFrac = stored > 0.3 && stored < 3 ? stored : this.fallback;
   }
 
+  /** Forgets what was learned for this camera (the default until enough views are in again). */
+  forget(): void {
+    try {
+      if (this.key) localStorage.removeItem(this.key);
+    } catch { /* ignore */ }
+    this.views = [];
+    this.samples = 0;
+    this.focalFrac = this.fallback;
+  }
+
+  /** How far the estimate has come since it started over: 1 once enough views are in. */
+  get progress(): number {
+    return Math.min(1, this.views.length / this.minViews);
+  }
+
   /**
    * Feed a well-tracked frame: `H` maps the unit square onto the rectangle in a `w` × `h` image. Returns
    * true when the estimate changed noticeably.
