@@ -14,8 +14,8 @@
  *     noise is not ink on a noisy camera); a cell nearer the ink's level than the paper's is ink. (Against
  *     one paper level for the whole grid, not against its neighbourhood: the middle of a filled circle is
  *     not darker than what is around it.)
- *  3. The biggest connected blot of ink must be most of the ink, clear of the grid's rim (a finger over the
- *     edge is not a drawing), and neither tiny nor huge.
+ *  3. Ink touching the grid's rim is left out (the border line reaching in, a finger over the edge); of
+ *     the rest, the biggest connected blot must be most of the ink, and neither tiny nor huge.
  *  4. A filled circle is compact, round and solid. Round: the blot's spread is about the same along both
  *     of its principal axes. Solid: a disc's area is 4π × the product of those spreads (its standard
  *     deviations), a ring's or a scribble's far less; and it fills π/4 of its bounding box. The worst of
@@ -27,8 +27,11 @@ import { homographyFromCorners } from './geometry';
 import { bilinear, type Gray } from './image';
 
 const GW = 72, GH = 48;
-/** Share of the rectangle left out on every side: the drawn line, and what leans over it. */
-const MARGIN = 0.1;
+/**
+ * Share of the rectangle left out on every side: the drawn line (~2 % of the width) and a little for the
+ * corners' fit. (It was 10 %: a circle drawn a little in from a side was cut by it and thrown away.)
+ */
+const MARGIN = 0.04;
 /** The circle's diameter, as a share of the rectangle's height: least and most. */
 const MIN_DIAMETER = 0.07, MAX_DIAMETER = 0.6;
 /** A reading counts from this confidence. */
@@ -92,7 +95,7 @@ export class CircleDetector {
     if (n < 10) return none('no ink');
     // 3. the biggest blot (4-connected: a scribble's loops stay apart from what they only touch at a corner)
     label.fill(0);
-    let best = 0, bestN = 0, blots = 0, rim = false;
+    let best = 0, bestN = 0, blots = 0, rimInk = 0;
     for (let k0 = 0; k0 < N; k0++) {
       if (!ink[k0] || label[k0]) continue;
       const id = ++blots;
@@ -108,9 +111,12 @@ export class CircleDetector {
         if (j > 0 && ink[k - GW] && !label[k - GW]) (label[k - GW] = id), (stack[top++] = k - GW);
         if (j < GH - 1 && ink[k + GW] && !label[k + GW]) (label[k + GW] = id), (stack[top++] = k + GW);
       }
-      if (count > bestN) (bestN = count), (best = id), (rim = onRim);
+      // ink touching the grid's rim is the border line (or a finger) reaching in: left out, not a drawing
+      if (onRim) rimInk += count;
+      else if (count > bestN) (bestN = count), (best = id);
     }
-    if (bestN < 10) return none('specks');
+    n -= rimInk;
+    if (bestN < 10) return none(rimInk ? 'over the edge' : 'specks');
     // its shape, in the rectangle's own proportions (x across in units of its height)
     const sx = (aspect * (1 - 2 * MARGIN)) / GW, sy = (1 - 2 * MARGIN) / GH;
     let mi = 0, mj = 0, i0 = GW, i1 = -1, j0 = GH, j1 = -1;
@@ -127,7 +133,6 @@ export class CircleDetector {
     mi /= bestN;
     mj /= bestN;
     const at = MARGIN + ((mi + 0.5) / GW) * (1 - 2 * MARGIN);
-    if (rim) return none('over the edge', 0, at);
     if (bestN < 0.65 * n) return none('scattered ink', 0, at);
     let cxx = 0, cxy = 0, cyy = 0;
     for (let k = 0; k < N; k++) {
