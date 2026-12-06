@@ -510,9 +510,9 @@ function groundMaterial(): THREE.MeshStandardMaterial {
     shader.uniforms.uGroundShade = groundShade;
     shader.uniforms.uGroundWet = groundWet;
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nattribute vec3 aWarm;\nvarying vec3 vWarm;\nvarying float vShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;\n\tvShade = aShade;\n\tvWarm = aWarm;')
+      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nvarying float vShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;\n\tvShade = aShade;')
     shader.fragmentShader = shader.fragmentShader
-      .replace('void main() {', 'uniform float uGroundTime;\nuniform float uGroundShade;\nvarying vec3 vWarm;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nuniform float uGroundWet;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nfloat groundPuddle = 0.0;\nvoid main() {')
+      .replace('void main() {', 'uniform float uGroundTime;\nuniform float uGroundShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nuniform float uGroundWet;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nfloat groundPuddle = 0.0;\nvoid main() {')
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
@@ -551,7 +551,7 @@ function groundMaterial(): THREE.MeshStandardMaterial {
       // (nothing is drawn round the world for water to mirror: the sky's light, most at a glancing angle)
       .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n#if NUM_HEMI_LIGHTS > 0\n\t{\n\t\tfloat glance = 1.0 - saturate( dot( geometryNormal, geometryViewDir ) );\n\t\treflectedLight.indirectSpecular += hemisphereLights[ 0 ].skyColor * ( max( groundPuddle, groundWater ) * ( 0.015 + 0.22 * glance * glance * glance ) );\n\t}\n#endif')
       // shade under things (Land.shade): mostly the sky's light, some of the sun's (a soft contact shadow)
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\tfloat shadeK = mix( 1.0, vShade, uGroundShade );\n\treflectedLight.indirectDiffuse *= shadeK;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * shadeK;\n\treflectedLight.indirectDiffuse += vWarm * material.diffuseColor * RECIPROCAL_PI;');
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\tfloat shadeK = mix( 1.0, vShade, uGroundShade );\n\treflectedLight.indirectDiffuse *= shadeK;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * shadeK;');
   };
   m.customProgramCacheKey = () => 'ground';
   return m;
@@ -689,7 +689,6 @@ export class Land {
     topGeo.setAttribute('aBare', new THREE.BufferAttribute(bareAt, 4));
     topGeo.setAttribute('aWater', new THREE.BufferAttribute(water, 1));
     topGeo.setAttribute('aShade', new THREE.BufferAttribute(new Float32Array(hs.length).fill(1), 1));
-    topGeo.setAttribute('aWarm', new THREE.BufferAttribute(new Float32Array(hs.length * 3), 3));
     topGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     topGeo.setIndex(idx);
     topGeo.computeVertexNormals();
@@ -837,62 +836,6 @@ export class Land {
       }
     }
     gA.needsUpdate = bA.needsUpdate = true;
-  }
-
-  private walls: { x: number; z: number; hx: number; hz: number; rot: number }[] = [];
-  private warmSun = new THREE.Vector3();
-  /** (Mock-up `&warmth`.) The buildings whose walls throw light on the ground (slab space), from the layout. */
-  setWalls(walls: { x: number; z: number; hx: number; hz: number; rot: number }[]): void {
-    this.walls = walls;
-    this.warmSun.set(0, 0, 0);
-  }
-
-  /**
-   * (Mock-up `&warmth`.) The ground beside a wall the sun is on takes some of the wall's warm light: per
-   * vertex, redone only when the sun has moved. `sun`: towards the sun in slab space; `light`: its colour ×
-   * strength (linear).
-   */
-  warm(sun: THREE.Vector3, light: THREE.Color): void {
-    if (!this.top || (this.warmSun.distanceToSquared(sun) < 1e-5 && this.warmSun.lengthSq() > 0)) return;
-    this.warmSun.copy(sun);
-    const a = this.top.geometry.attributes.aWarm as THREE.BufferAttribute;
-    const out = a.array as Float32Array;
-    out.fill(0);
-    const { nx, nz, w, d } = this.grid;
-    const dx = w / nx, dz = d / nz, REACH = 0.11;
-    // a sunlit log wall, as the light it gives off (its colour, about)
-    const wall = [1.25 * light.r, 0.8 * light.g, 0.45 * light.b];
-    for (const t of this.walls) {
-      const c = Math.cos(t.rot), sn = Math.sin(t.rot), high = t.hx > 0.1 ? 0.12 : 0.08;
-      // the sun in the building's own frame
-      const lx = sun.x * c - sun.z * sn, lz = sun.x * sn + sun.z * c;
-      const ext = Math.hypot(t.hx, t.hz) + REACH;
-      const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
-      const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
-      for (let j = j0; j <= j1; j++) {
-        for (let i = i0; i <= i1; i++) {
-          const wx = -w / 2 + i * dx - t.x, wz = j * dz - t.z;
-          const px = wx * c - wz * sn, pz = wx * sn + wz * c;
-          let k = 0;
-          // each of the four walls: how lit it is, how far in front of it this point is, how far past its ends
-          for (const [n0, n1, along, half, out0, lit] of [
-            [1, 0, pz, t.hz, px - t.hx, lx], [-1, 0, pz, t.hz, -px - t.hx, -lx], [0, 1, px, t.hx, pz - t.hz, lz], [0, -1, px, t.hx, -pz - t.hz, -lz],
-          ] as const) {
-            void n0, n1;
-            if (lit <= 0 || out0 <= 0 || out0 > REACH) continue;
-            const past = Math.max(0, Math.abs(along) - half);
-            const dist = Math.hypot(out0, past);
-            k += lit * 0.5 * (1 - dist / Math.hypot(dist, high)) * Math.max(0, 1 - past / 0.05);
-          }
-          if (k <= 0) continue;
-          const v = (j * (nx + 1) + i) * 3;
-          out[v] += wall[0] * k;
-          out[v + 1] += wall[1] * k;
-          out[v + 2] += wall[2] * k;
-        }
-      }
-    }
-    a.needsUpdate = true;
   }
 
   /** Bakes `groundColour` from the terrain's vertices (call after `dress`, or after a build without it). */

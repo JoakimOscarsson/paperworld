@@ -57,10 +57,8 @@ export const GRASS: Grass = g === 'blades' || g === 'cards' || g === 'lawn' ? g 
  *    duller, lit by the sky
  */
 export const BOUNCE = !!params?.has('bounce');
-/** `&warmth`: the ground beside a wall the sun is on takes some of the wall's warm light. */
-export const WARMTH = !!params?.has('warmth');
 /** Nothing of the mock-ups: as it is. */
-export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND && !BOUNCE && !WARMTH;
+export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND && !BOUNCE;
 
 /**
  * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,
