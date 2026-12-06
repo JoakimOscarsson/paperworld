@@ -205,6 +205,20 @@ function build() {
       const l = 0.84 + 0.16 * (fibre - 0.5) + 0.2 * (band - 0.5) - 0.3 * check;
       return grey(l, 0.5 + 0.35 * (fibre - 0.5) + 0.25 * (band - 0.5) - 0.6 * check);
     }, 1.1),
+    /**
+     * The cut end of a log: growth rings round a heart a little off centre, a few drying cracks out from it,
+     * darker towards the bark. Not tiling: laid once over a disc (uv 0..1).
+     */
+    endgrain: make(128, (u, v) => {
+      const x = (u - 0.47) * 2, y = (v - 0.52) * 2;
+      const d = Math.hypot(x, y), a = Math.atan2(y, x);
+      const wob = tileFbm(u, v, 4, 4, 91, 2) * 0.12;
+      const ring = 0.5 + 0.5 * Math.sin((d + wob) * 34);
+      const crack = Math.max(0, 1 - Math.abs(Math.sin(a * 2.5 + 0.7 + wob * 3)) * 14) * sstep(0.08, 0.3, d) * (1 - sstep(0.7, 0.95, d));
+      const rim = sstep(0.8, 0.98, d);
+      const l = 0.9 - 0.16 * ring - 0.35 * crack - 0.3 * rim + 0.08 * (tileFbm(u, v, 24, 24, 93, 2) - 0.5);
+      return grey(l, 0.5 + 0.3 * ring - 0.5 * crack);
+    }, 1.2),
     /** Bark: plates between dark fissures running along u. */
     bark: make(256, (u, v) => {
       const warp = tileFbm(u, v, 4, 6, 7, 2) * 0.08;

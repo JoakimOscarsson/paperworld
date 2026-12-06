@@ -81,6 +81,9 @@ const M = {
   iron: mat('#33302d', { metalness: 0.5, roughness: 0.55 }),
   trim: mat('#a89678', { map: T.wood, tile: 14 }),
   bark: mat('#5a4636', { map: T.bark, tile: 14 }),
+  /** the cut ends of logs: pale wood with its rings */
+  cut: mat('#c9a57a', { map: T.endgrain }),
+  cutDark: mat('#a8845c', { map: T.endgrain }),
   ember: mat('#3a1d12', { emissive: '#ff4a10', emissiveIntensity: 0.8 }),
 };
 
@@ -133,7 +136,10 @@ export function cabin(): Prop {
         b.add(logX, m, xf([(a + dx - half) / 2, y, (s * D) / 2], [0, 0, 0], [dx - half - a, k, k]));
         b.add(logX, m, xf([(dx + half + e) / 2, y, (s * D) / 2], [0, 0, 0], [e - dx - half, k, k]));
       } else b.add(logX, m, xf([x0, y, (s * D) / 2], [0, 0, 0], [len, k, k]));
-      b.add(logZ, R() < 0.5 ? M.log2 : M.log, xf([(s * W) / 2, f + 2 * r + i * 2 * r, (R() - 0.5) * 0.01], [0, 0, 0], [k, k, D + 0.045 + R() * 0.02]));
+      for (const e of [-1, 1]) b.end(i % 2 ? M.cut : M.cutDark, [x0 + (e * len) / 2, y, (s * D) / 2], [e, 0, 0], r * k * 0.97);
+      const mz = R() < 0.5 ? M.log2 : M.log, z0 = (R() - 0.5) * 0.01, lenZ = D + 0.045 + R() * 0.02, yz = f + 2 * r + i * 2 * r;
+      b.add(logZ, mz, xf([(s * W) / 2, yz, z0], [0, 0, 0], [k, k, lenZ]));
+      for (const e of [-1, 1]) b.end(i % 2 ? M.cutDark : M.cut, [(s * W) / 2, yz, z0 + (e * lenZ) / 2], [0, 0, e], r * k * 0.97);
     }
   }
   const top = H + r;
@@ -149,7 +155,7 @@ export function cabin(): Prop {
   for (const s of [-1, 1]) b.add(box(0.008, 0.1, 0.01), M.trim, xf([dx + s * 0.033, f + 0.05, zf + 0.001]));
   b.add(box(0.074, 0.01, 0.01), M.trim, xf([dx, f + 0.1, zf + 0.001]));
   // (by day the panes take the sky's light: slate, glinting, not holes)
-  const glass = mat('#3d4c5a', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.12, metalness: 0.2 });
+  const glass = mat('#39434c', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.12, metalness: 0.2 });
   b.add(box(0.046, 0.038, 0.008), glass, xf([0.075, f + 0.08, zf]));
   b.add(box(0.05, 0.005, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
   b.add(box(0.005, 0.042, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
@@ -277,6 +283,8 @@ export function campfire(): Prop {
   // a log to sit on, lying across the line to the fire (so whoever sits on it faces the fire), and a stump
   const logRot = Math.atan2(-0.075, 0.025);
   b.add(cyl(0.011, 0.011, 0.075).rotateZ(Math.PI / 2), M.bark, xf([-0.075, 0.011, 0.025], [0, logRot, 0]));
+  for (const e of [-1, 1]) b.end(M.cut, [-0.075 + e * 0.0375 * Math.cos(logRot), 0.011, 0.025 - e * 0.0375 * Math.sin(logRot)], [e * Math.cos(logRot), 0, -e * Math.sin(logRot)], 0.0105);
+  b.end(M.cutDark, [0.035, 0.022, -0.065], [0, 1, 0], 0.0126);
   b.add(cyl(0.013, 0.014, 0.022), M.bark, xf([0.035, 0.011, -0.065]));
   const g = b.build();
 
@@ -691,13 +699,15 @@ export function woodpile(): Prop {
   [5, 4, 3].forEach((n, row) => {
     for (let k = 0; k < n; k++) {
       const z = (k - (n - 1) / 2) * (2 * r + 0.001);
-      b.add(log, (k + row) % 2 ? M.bark : M.log2, xf([Math.sin(k * 7 + row) * 0.004, r + row * 2 * r * 0.87, z]));
+      const lx = Math.sin(k * 7 + row) * 0.004, ly = r + row * 2 * r * 0.87;
+      b.add(log, (k + row) % 2 ? M.bark : M.log2, xf([lx, ly, z]));
+      for (const e of [-1, 1]) b.end((k + row) % 3 ? M.cut : M.cutDark, [lx + e * 0.024, ly, z], [e, 0, 0], r * 0.96);
     }
   });
   // a chopping block beside the pile
   const block = { x: -0.045, z: 0.075, h: 0.016 };
   b.add(cyl(0.012, 0.013, block.h, 10), M.bark, xf([block.x, block.h / 2, block.z]));
-  b.add(cyl(0.0118, 0.0118, 0.001, 10), M.log2, xf([block.x, block.h + 0.0003, block.z]));
+  b.end(M.cut, [block.x, block.h, block.z], [0, 1, 0], 0.0118);
   const g = b.build();
   g.userData.footprint = [
     { x: 0, z: 0, hx: 0.028, hz: 0.045 },
@@ -993,14 +1003,26 @@ function boulder(detail: number): THREE.BufferGeometry {
     pos.setXYZ(i, x * k, Math.max(y * k, -0.4), z * k);
   }
   geo.computeVertexNormals();
-  // spherical UVs for the stone grain
-  const uv = new Float32Array(pos.count * 2);
-  for (let i = 0; i < pos.count; i++) {
-    uv[i * 2] = Math.atan2(pos.getZ(i), pos.getX(i)) * 0.6;
-    uv[i * 2 + 1] = pos.getY(i) * 0.8;
+  // the stone's grain laid on each face from the side it mostly faces (a wrap round the whole rock tears
+  // where it meets itself and smears towards the top): faces become their own, the smooth normals stay
+  const flat = geo.toNonIndexed();
+  const p = flat.attributes.position;
+  const uv = new Float32Array(p.count * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i);
+    b.fromBufferAttribute(p, i + 1);
+    c.fromBufferAttribute(p, i + 2);
+    n.subVectors(b, a).cross(c.sub(a));
+    const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
+    const [u, v] = ay >= ax && ay >= az ? [0, 2] : ax >= az ? [2, 1] : [0, 1];
+    for (let k = 0; k < 3; k++) {
+      uv[(i + k) * 2] = p.getComponent(i + k, u) * 0.55;
+      uv[(i + k) * 2 + 1] = p.getComponent(i + k, v) * 0.55;
+    }
   }
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  return geo;
+  flat.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return flat;
 }
 
 /** A rock is left out of views where it would be smaller than this on the card (card units). */

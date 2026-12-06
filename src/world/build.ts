@@ -52,6 +52,10 @@ function projectUVs(g: THREE.BufferGeometry, tile: number): void {
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 
+const Z = new THREE.Vector3(0, 0, 1);
+const DISC = new THREE.CircleGeometry(1, 12);
+DISC.userData.ownUV = true;
+
 /**
  * Collects transformed primitives and merges them per material, so a detailed prop (a log cabin is
  * ~40 pieces) costs one draw call per material instead of one per piece.
@@ -65,11 +69,25 @@ export class Builder {
     g.clearGroups();
     const top = this.stack[this.stack.length - 1];
     g.applyMatrix4(m ? top.clone().multiply(m) : top);
-    projectUVs(g, material.userData.tile ?? 8);
+    // (a geometry may bring its own: `userData.ownUV`)
+    if (!geo.userData.ownUV) projectUVs(g, material.userData.tile ?? 8);
     let list = this.parts.get(material);
     if (!list) this.parts.set(material, (list = []));
     list.push(g);
     return this;
+  }
+
+  /**
+   * The cut end of a log: a disc of radius `r` at `at`, facing along `dir` (a unit axis), with the end
+   * grain laid over it once.
+   */
+  end(material: THREE.Material, at: V3, dir: V3, r: number): this {
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(at[0] + dir[0] * 0.0004, at[1] + dir[1] * 0.0004, at[2] + dir[2] * 0.0004),
+      new THREE.Quaternion().setFromUnitVectors(Z, new THREE.Vector3(...dir)),
+      new THREE.Vector3(r, r, r),
+    );
+    return this.add(DISC, material, m);
   }
 
   /** Everything added inside `fn` is placed relative to `m`. */
