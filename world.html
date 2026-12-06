@@ -18,6 +18,7 @@
       #panel button { background: #22252b; color: #e6e6e6; border: 1px solid #2a2d33; border-radius: 5px; padding: 5px 8px; font: inherit; cursor: pointer; }
       #panel button:hover { background: #2b2f36; }
       #panel .row { display: flex; gap: 6px; flex-wrap: wrap; }
+      #panel select { background: #22252b; color: #e6e6e6; border: 1px solid #2a2d33; border-radius: 5px; font: inherit; min-width: 0; }
       #panel p { margin: 0; color: #9aa0a6; font-size: 11px; }
       a { color: #4cc9f0; }
       kbd { background: #22252b; border: 1px solid #2a2d33; border-radius: 3px; padding: 0 4px; font-size: 11px; }
@@ -39,6 +40,8 @@
       <label title="Time of year: eight half-seasons from early spring; it moves on with the days (a year is 16 days)">Season <input id="season" type="range" min="0" max="1" step="0.005" value="0.3" /><output id="seasonOut">early summer</output></label>
       <label>Wind <input id="wind" type="range" min="0" max="1" step="0.01" value="0.3" /><output id="windOut">0.30</output></label>
       <label title="Which way the wind blows: 0° to the right, 90° towards you">Wind dir <input id="windDir" type="range" min="0" max="360" step="5" value="20" /><output id="windDirOut">20°</output></label>
+      <label title="Start one of the now-and-then events (dev)">Event <select id="event"><option value="">start…</option></select><button id="eventStop" title="Stop the events on now">■</button></label>
+      <p id="eventNote"></p>
       <label>Clouds <input id="clouds" type="range" min="0" max="1" step="0.01" value="0.3" /><output id="cloudsOut">0.30</output></label>
       <label>Rain <input id="rain" type="range" min="0" max="1" step="0.01" value="0" /><output id="rainOut">0.00</output></label>
       <label>Tilt <input id="tilt" type="range" min="-70" max="70" step="1" value="0" /><output id="tiltOut">0°</output></label>

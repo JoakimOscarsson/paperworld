@@ -142,6 +142,22 @@ function bindControls(): void {
     });
   }
   $('reset').addEventListener('click', resetTracker);
+  // dev: start an event in the 3D world (the world loads lazily: fill the menu when it is opened)
+  const eventPick = $<HTMLSelectElement>('eventPick');
+  const fillEvents = () => {
+    const w = content.world;
+    if (!w || eventPick.options.length > 1) return;
+    for (const n of w.eventNames) eventPick.add(new Option(n, n));
+  };
+  eventPick.addEventListener('pointerdown', fillEvents);
+  eventPick.addEventListener('focus', fillEvents);
+  eventPick.addEventListener('change', () => {
+    const w = content.world, n = eventPick.value;
+    eventPick.value = '';
+    if (!w || !n) return;
+    const note = w.triggerEvent(n);
+    $('eventNote').textContent = note ? n + ': ' + note : '';
+  });
   $('bench').addEventListener('click', () => runBenchmark(30));
   $('analyze').addEventListener('click', () => analyzeFile());
   ($('file') as HTMLInputElement).addEventListener('change', (e) => {

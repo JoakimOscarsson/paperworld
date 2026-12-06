@@ -55,6 +55,8 @@
         <label title="Which way the wind blows (degrees: 0 to the right, 90 towards you)">dir <input id="s-windDir" type="range" min="0" max="360" step="5" /></label>
         <label title="Cloud cover in the 3D world: from a few small clouds to overcast">clouds <input id="s-clouds" type="range" min="0" max="1" step="0.05" /></label>
         <label title="How rainy the clouds are: from white and dry to dark and raining hard (rain needs some cloud cover)">rain <input id="s-rain" type="range" min="0" max="1" step="0.05" /></label>
+        <label title="Start one of the now-and-then events in the 3D world (dev)">event <select id="eventPick"><option value="">start…</option></select></label>
+        <span id="eventNote"></span>
       </span>
       <button id="reset" title="R">Reset tracker</button>
       <button id="toggleProf" title="P">Profiler</button>

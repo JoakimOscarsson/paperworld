@@ -553,6 +553,28 @@ export function createWorld(): World {
       wind.heading = THREE.MathUtils.degToRad(deg);
       wind.wander = 0.35;
     },
+    get eventNames() {
+      return village.eventNames;
+    },
+    get activeEvents() {
+      return village.activeEvents;
+    },
+    triggerEvent(name) {
+      const notes: string[] = [];
+      const people = ['peek', 'climb', 'ski'].includes(name);
+      if (people && sky.night > 0.4) notes.push('they only go by day');
+      if (people && village.world.rain > 0.15) notes.push('not in the rain');
+      if (name === 'ski' && snow.mean <= 0.005) notes.push('needs snow on the ground');
+      if (name === 'climb' && snow.mean >= 0.002) notes.push('not with snow about');
+      if (name === 'climb' && !village.sites?.climbTree) notes.push('no tree near the front edge');
+      // climbing only comes after a few looks over the edge: count them as done
+      if (name === 'climb') village.peeks = Math.max(village.peeks, 3);
+      village.startEvent(name);
+      return notes.join('; ');
+    },
+    stopEvent(name) {
+      village.endEvent(name);
+    },
     get rainAmount() {
       return rainAmount;
     },

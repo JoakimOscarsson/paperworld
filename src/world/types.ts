@@ -51,6 +51,16 @@ export interface World {
   /** Where the wind blows towards, degrees around real up (0: to the viewer's right, 90: towards the viewer). */
   readonly windDirection: number;
   setWindDirection(degrees: number): void;
+  /** The things that happen now and then (birds, owl, deer, fox, peek, climb, storm, ski), for a dev menu. */
+  readonly eventNames: readonly string[];
+  /** Which of them are on now. */
+  readonly activeEvents: string[];
+  /**
+   * Starts an event now, whatever the odds and the weather (dev). Returns '' or a note on what still keeps
+   * it from showing (e.g. skiing needs snow on the ground; the people only go out by day).
+   */
+  triggerEvent(name: string): string;
+  stopEvent(name: string): void;
   readonly rainAmount: number;
   /**
    * How rainy the clouds are, 0 (dry, white) .. 1 (dark, raining hard). Rain falls from the clouds along real

@@ -113,15 +113,39 @@ world.setSeason(parseFloat(season.value));
 const windIn = $<HTMLInputElement>('wind');
 windIn.oninput = () => {
   world.setWind(parseFloat(windIn.value));
+  $('windOut').textContent = parseFloat(windIn.value).toFixed(2);
+};
+world.setWind(parseFloat(windIn.value));
 const windDir = $<HTMLInputElement>('windDir');
 windDir.oninput = () => {
   world.setWindDirection(parseFloat(windDir.value));
   $('windDirOut').textContent = windDir.value + '°';
 };
 world.setWindDirection(parseFloat(windDir.value));
-  $('windOut').textContent = parseFloat(windIn.value).toFixed(2);
+
+// ── dev: start an event by hand; the note shows what is on and anything that keeps it from showing
+const eventSel = $<HTMLSelectElement>('event');
+const eventNote = $('eventNote');
+for (const n of world.eventNames) eventSel.add(new Option(n, n));
+let eventMsg = '';
+const showEvents = () => {
+  const on = world.activeEvents;
+  eventNote.textContent = (on.length ? 'on: ' + on.join(', ') : '') + (eventMsg ? (on.length ? ' — ' : '') + eventMsg : '');
 };
-world.setWind(parseFloat(windIn.value));
+eventSel.onchange = () => {
+  const n = eventSel.value;
+  if (!n) return;
+  const note = world.triggerEvent(n);
+  eventMsg = note ? n + ': ' + note : '';
+  eventSel.value = '';
+  showEvents();
+};
+$('eventStop').onclick = () => {
+  for (const n of world.activeEvents) world.stopEvent(n);
+  eventMsg = '';
+  showEvents();
+};
+setInterval(showEvents, 1000);
 const cloudsIn = $<HTMLInputElement>('clouds');
 cloudsIn.oninput = () => {
   world.setClouds(parseFloat(cloudsIn.value));

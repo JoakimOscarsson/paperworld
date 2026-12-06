@@ -82,6 +82,10 @@ export class Village {
     const e = this.events.get(name);
     if (e && this.clock < e.until) e.until = this.clock;
   }
+  /** The names of the events. */
+  get eventNames(): string[] {
+    return this.eventDefs.map((d) => d.name);
+  }
   /** Events on now, for the debug view. */
   get activeEvents(): string[] {
     return [...this.events].filter(([, e]) => this.clock < e.until).map(([n]) => n);
