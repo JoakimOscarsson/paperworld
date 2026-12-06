@@ -15,9 +15,11 @@ interface AppSettings {
   capture: CaptureMode;
   procW: number;
   mirror: boolean;
+  /** The land beyond the paper, seen through the frame (off: the plain paper, and none of its cost). */
+  farLand: boolean;
 }
 const SETTINGS_KEY = 'app-settings';
-const defaults: AppSettings = { deviceId: '', camRes: '1280x720', capture: 'gpu', procW: 640, mirror: true };
+const defaults: AppSettings = { deviceId: '', camRes: '1280x720', capture: 'gpu', procW: 640, mirror: true, farLand: true };
 const settings: AppSettings = { ...defaults };
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
@@ -241,6 +243,14 @@ stage.classList.toggle('mirror', settings.mirror);
 mirrorEl.addEventListener('change', () => {
   settings.mirror = mirrorEl.checked;
   stage.classList.toggle('mirror', settings.mirror);
+  save();
+});
+const farLandEl = $<HTMLInputElement>('s-farLand');
+farLandEl.checked = settings.farLand;
+pipe.content.setFarLand(settings.farLand);
+farLandEl.addEventListener('change', () => {
+  settings.farLand = farLandEl.checked;
+  pipe.content.setFarLand(settings.farLand);
   save();
 });
 $('calibrate').addEventListener('click', () => {

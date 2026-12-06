@@ -65,6 +65,8 @@ export class ContentHost {
   private cycle = true;
   /** The world makes its own weather (production; the dev bar can take it over). */
   private autoWeather = true;
+  /** The land beyond the paper (a setting). */
+  private farLand = true;
   /** Winding the clock: -1 back, 1 on, 0 not; and for how long (s). */
   private winding = 0;
   private windingFor = 0;
@@ -125,6 +127,7 @@ export class ContentHost {
     const world = this.layer.world;
     world.setTimeOfDay(this.hours);
     if (world.autoWeather !== this.autoWeather) world.setAutoWeather(this.autoWeather);
+    if (world.farLand !== this.farLand) world.setFarLand(this.farLand);
     if (!this.autoWeather) {
       world.setWind(this.wind);
       if (world.windDirection !== this.windDir) world.setWindDirection(this.windDir);
@@ -164,6 +167,11 @@ export class ContentHost {
   /** The world makes its own weather (on), or the setters below set it (off: dev). */
   setAutoWeather(on: boolean): void {
     this.autoWeather = on;
+  }
+
+  /** The land beyond the paper, seen through the frame: on, or off (the plain paper, and none of its cost). */
+  setFarLand(on: boolean): void {
+    this.farLand = on;
   }
 
   /** Fair-weather cloud cover, 0..1. */

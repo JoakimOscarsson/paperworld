@@ -162,6 +162,8 @@ world.setClouds(parseFloat(cloudsIn.value));
 const rainIn = $<HTMLInputElement>('rain');
 rainIn.oninput = () => {
   world.setRain(parseFloat(rainIn.value));
+const farLandIn = $<HTMLInputElement>('farLand');
+farLandIn.onchange = () => world.setFarLand(farLandIn.checked);
 // (experiment: the haze over the land beyond the paper, beyond.ts)
 const farHaze = $<HTMLInputElement>('farHaze');
 farHaze.oninput = () => {

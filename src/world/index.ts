@@ -127,6 +127,8 @@ export function createWorld(): World {
   // the land beyond the paper, seen through the frame (beyond.ts); added to the root once the slab's own
   // materials are patched (it has its own haze, and no cloud shadows, wetness or snow out there)
   const beyond = new Beyond();
+  /** Whether the land beyond the paper is shown (a setting: off, the frame is the plain paper again and none of it costs anything). */
+  let farLand = true;
 
   const place = (prop: Prop, at: { x: number; z: number }, rot: number, r: number, appearAt: number): Placed =>
     ({ prop, at, rot, r, appearAt, x: 0, y: 0, z: 0, inside: false });
@@ -790,18 +792,20 @@ export function createWorld(): World {
     hazeC.copy(sky.hemi.color).lerp(WHITE, 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
     paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * (0.24 + 0.12 * clouds.overcast + 0.1 * sky.cover + 0.25 * rainFelt));
-    // out beyond the paper: the same air, the sky's own colour overhead (deeper than the haze)
-    beyondHorizon.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b);
-    beyondZenith.copy(sky.hemi.color).multiplyScalar(0.25 + 0.75 * (1 - sky.night)).getRGB(hazeRGB, THREE.SRGBColorSpace);
-    // (the sky light is pale: overhead it is drawn deeper, away from the haze, less so under cloud)
-    beyondZenith.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b).lerp(beyondHorizon, -1.4 * (1 - Math.max(sky.cover, clouds.overcast)));
-    beyondZenith.setRGB(THREE.MathUtils.clamp(beyondZenith.r, 0, 1), THREE.MathUtils.clamp(beyondZenith.g, 0, 1), THREE.MathUtils.clamp(beyondZenith.b, 0, 1));
-    // (by night, deep navy overhead, for the stars)
-    beyondZenith.lerp(NIGHT_ZENITH, smooth(0.3, 0.9, sky.night));
-    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w, hours: sky.hours,
-      season: seasons.state, snow: Math.min(1, Math.max(snow.mean / 0.006, 0.5 * snow.props.value)), snowTrees: snow.props.value, wet: wetness.ground.value,
-      cover: clouds.shown, overcast: clouds.overcast, rain: rainFelt, snowing: rain.snow,
-    });
+    if (farLand) {
+      // out beyond the paper: the same air, the sky's own colour overhead (deeper than the haze)
+      beyondHorizon.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b);
+      beyondZenith.copy(sky.hemi.color).multiplyScalar(0.25 + 0.75 * (1 - sky.night)).getRGB(hazeRGB, THREE.SRGBColorSpace);
+      // (the sky light is pale: overhead it is drawn deeper, away from the haze, less so under cloud)
+      beyondZenith.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b).lerp(beyondHorizon, -1.4 * (1 - Math.max(sky.cover, clouds.overcast)));
+      beyondZenith.setRGB(THREE.MathUtils.clamp(beyondZenith.r, 0, 1), THREE.MathUtils.clamp(beyondZenith.g, 0, 1), THREE.MathUtils.clamp(beyondZenith.b, 0, 1));
+      // (by night, deep navy overhead, for the stars)
+      beyondZenith.lerp(NIGHT_ZENITH, smooth(0.3, 0.9, sky.night));
+      beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w, hours: sky.hours,
+        season: seasons.state, snow: Math.min(1, Math.max(snow.mean / 0.006, 0.5 * snow.props.value)), snowTrees: snow.props.value, wet: wetness.ground.value,
+        cover: clouds.shown, overcast: clouds.overcast, rain: rainFelt, snowing: rain.snow,
+      });
+    }
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
@@ -862,6 +866,15 @@ export function createWorld(): World {
     },
     setTimeOfDay(h) {
       sky.hours = ((h % 24) + 24) % 24;
+    },
+    get farLand() {
+      return farLand;
+    },
+    setFarLand(on) {
+      farLand = on;
+      // (hidden, nothing of it is drawn, culled or updated: the window's mask is part of it, so the paper is
+      // whole again)
+      beyond.object.visible = on;
     },
     get windStrength() {
       return wind.strength;
@@ -1017,9 +1030,11 @@ export function createWorld(): World {
         clouds.rain = rainAmount;
         clouds.update(dt, windInCard, sky.lightDir, sky.directLight, sky.ambientLight, sky.night, sky.grade, time);
         // the clouds over the land beyond the paper: the same sky
-        beyond.clouds.cover = clouds.cover;
-        beyond.clouds.rain = clouds.rain;
-        beyond.clouds.update(dt, windInCard, sky.lightDir, sky.directLight, sky.ambientLight, sky.night, sky.grade, time);
+        if (farLand) {
+          beyond.clouds.cover = clouds.cover;
+          beyond.clouds.rain = clouds.rain;
+          beyond.clouds.update(dt, windInCard, sky.lightDir, sky.directLight, sky.ambientLight, sky.night, sky.grade, time);
+        }
         rain.update(dt, sky.up, windInCard, open, solids.collide);
         cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
         cloudShadows.light.copy(sky.lightDir);

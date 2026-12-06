@@ -47,12 +47,14 @@ interface Settings {
   autoWeather: boolean;
   /** Tune the tracker's thresholds to the camera's noise and contrast (camcal.ts). */
   autoCal: boolean;
+  /** The land beyond the paper, seen through the frame (off: the plain paper, and none of its cost). */
+  farLand: boolean;
 }
 const defaults: Settings = {
   source: 'camera', deviceId: '', camRes: '640x480', capture: 'gpu', procW: 640,
   synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true, synMark: 'none', synMarkAt: 0.5, synDist: 1,
   mirror: true, smooth: true, syncView: true, debug: true, binary: false, content: true,
-  timeOfDay: 14, dayCycle: true, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3, autoWeather: true, autoCal: true,
+  timeOfDay: 14, dayCycle: true, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3, autoWeather: true, autoCal: true, farLand: true,
 };
 const settings: Settings = { ...defaults };
 try {
@@ -267,6 +269,7 @@ function applySettings(key?: keyof Settings): void {
   content.setRain(settings.rain);
   content.setClouds(settings.clouds);
   content.setAutoWeather(settings.autoWeather);
+  content.setFarLand(settings.farLand);
   $('timeOut').textContent = clock(settings.timeOfDay);
   document.body.className = 'src-' + settings.source;
   stage.classList.toggle('mirror', settings.mirror);
