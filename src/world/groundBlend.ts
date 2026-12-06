@@ -8,7 +8,7 @@
  * pixels fade by that.
  */
 import * as THREE from 'three';
-import { BOUNCE } from './style';
+import { BOUNCE, lively } from './style';
 
 export class GroundBlend {
   /** Scene → slab space (the land layer's inverse world matrix), refreshed before each render. */
@@ -122,8 +122,9 @@ export function sunAndShade(root: THREE.Object3D): void {
       const prev = m.onBeforeCompile;
       m.onBeforeCompile = (shader, renderer) => {
         prev.call(m, shader, renderer);
+        shader.uniforms.uLively = lively;
         shader.fragmentShader = shader.fragmentShader
-          .replace('void main() {', 'float sunShare = 0.5;\nvoid main() {')
+          .replace('void main() {', 'uniform float uLively;\nfloat sunShare = 0.5;\nvoid main() {')
           .replace(
             '#include <lights_fragment_end>',
             `#include <lights_fragment_end>
@@ -137,8 +138,8 @@ export function sunAndShade(root: THREE.Object3D): void {
             `{
 		float lit = smoothstep( 0.15, 0.6, sunShare );
 		float grey = dot( outgoingLight, vec3( 0.3, 0.59, 0.11 ) );
-		outgoingLight = mix( vec3( grey ), outgoingLight, mix( 0.86, 1.22, lit ) );
-		outgoingLight *= mix( vec3( 0.9, 0.98, 1.14 ), vec3( 1.07, 1.0, 0.9 ), lit );
+		outgoingLight = mix( vec3( grey ), outgoingLight, mix( 1.0, mix( 0.86, 1.22, lit ), uLively ) );
+		outgoingLight *= mix( vec3( 1.0 ), mix( vec3( 0.9, 0.98, 1.14 ), vec3( 1.07, 1.0, 0.9 ), lit ), uLively );
 	}
 	#include <opaque_fragment>`,
           );

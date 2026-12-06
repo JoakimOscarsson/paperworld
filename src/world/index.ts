@@ -34,7 +34,7 @@ import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
 import { GroundBlend, sunAndShade } from './groundBlend';
-import { BOUNCE, GRASS, GROUND, LIGHT, STYLE, UNIFIED } from './style';
+import { BOUNCE, GRASS, GROUND, LIGHT, STYLE, UNIFIED, lively } from './style';
 import { groundColour, groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -938,6 +938,8 @@ export function createWorld(): World {
       sky.update(dt);
       groundTime.value = (groundTime.value + dt) % 3600;
       groundWet.value = wetness.ground.value;
+      // (mock-up `&bounce`) lively at midsummer, muted in midwinter and under a closed sky
+      lively.value = BOUNCE ? Math.max(0, Math.min(1, 0.55 + 0.45 * Math.cos(2 * Math.PI * (seasons.t - 0.3)))) * (1 - 0.5 * clouds.overcast) : 1;
       updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);

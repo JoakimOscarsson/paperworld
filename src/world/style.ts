@@ -57,6 +57,12 @@ export const GRASS: Grass = g === 'blades' || g === 'cards' || g === 'lawn' ? g 
  *    duller, lit by the sky
  */
 export const BOUNCE = !!params?.has('bounce');
+/**
+ * With `&bounce`, how lively the colour is, 0 (the muted, unified look) .. 1 (warm sun, cool shade, full
+ * colour). The world sets it from the time of year (liveliest at midsummer, most muted in midwinter) and the
+ * weather (a closed sky mutes it).
+ */
+export const lively = { value: 1 };
 /** Nothing of the mock-ups: as it is. */
 export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND && !BOUNCE;
 

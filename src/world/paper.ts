@@ -9,7 +9,7 @@
  *    starts is indistinguishable from the paper; as it unfolds the tint fades and the real materials show.
  */
 import * as THREE from 'three';
-import { BOUNCE, UNIFIED } from './style';
+import { BOUNCE, UNIFIED, lively } from './style';
 
 const tmpM = new THREE.Matrix4();
 
@@ -29,7 +29,7 @@ export class PaperTint {
   private hazePlane = new THREE.Vector4(0, 0, 0, 0);
   /** How much more colour than the lights give (1 = as lit): a little by day; none at sunrise and sunset, which are deep enough. */
   readonly vivid = { value: 1.14 };
-  private uniforms = { uPaper: { value: this.color }, uPaperMix: this.mix, uVivid: this.vivid, uGrade: { value: this.grade }, uHaze: { value: this.haze }, uHazePlane: { value: this.hazePlane } };
+  private uniforms = { uPaper: { value: this.color }, uPaperMix: this.mix, uLively: lively, uVivid: this.vivid, uGrade: { value: this.grade }, uHaze: { value: this.haze }, uHazePlane: { value: this.hazePlane } };
 
   /**
    * For the camera about to draw: `toCard` takes the scene's coordinates to card space; the haze comes on
@@ -64,13 +64,16 @@ export class PaperTint {
         // (at the end, where every material has its view-space position, whatever else was patched in)
         .replace('#include <fog_vertex>', '#include <fog_vertex>\n\tvHaze = clamp( dot( uHazePlane, vec4( mvPosition.xyz, 1.0 ) ), 0.0, 1.0 );');
       shader.fragmentShader =
-        'uniform vec3 uPaper;\nuniform float uPaperMix;\nuniform vec3 uGrade;\nuniform vec4 uHaze;\nuniform float uVivid;\nvarying float vHaze;\n' +
+        'uniform vec3 uPaper;\nuniform float uPaperMix;\nuniform vec3 uGrade;\nuniform vec4 uHaze;\n' +
+        // (declared already where the sun-and-shade grading is patched in)
+        (shader.fragmentShader.includes('uniform float uLively;') ? '' : 'uniform float uLively;\n') +
+        'uniform float uVivid;\nvarying float vHaze;\n' +
         shader.fragmentShader.replace(
           '#include <dithering_fragment>',
           // (a little more colour than the lights alone give: a small world reads better vivid)
           '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, uVivid );' +
             // (mock-up, style.ts `unified`: every colour a little towards one warm tone of its own brightness, and towards the middle)
-            (UNIFIED ? '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), ' + (BOUNCE ? '0.1' : '0.24') + ' ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }' : '') +
+            (UNIFIED ? '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), ' + (BOUNCE ? 'mix( 0.24, 0.1, uLively )' : '0.24') + ' ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }' : '') +
             '\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
         );
     };
