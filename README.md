@@ -17,7 +17,20 @@ Two pages:
 
 Both run the same camera → tracker → world path (src/pipeline.ts).
 
-### Docker
+### Cloudflare Pages (the default way to serve it)
+It is all static files, so Pages serves it as it is. Connect the GitHub repository in the Cloudflare dashboard
+(Workers & Pages → Create → Pages → Connect to Git) with:
+- Framework preset: None (or Vite)
+- Build command: `npm run build`
+- Build output directory: `dist`
+
+Node comes from `.node-version` (22). The response headers (the camera for the site only, a content
+security policy, assets cached for good) are in `public/_headers`. Pages serves over HTTPS, so the camera
+works; `/debug` and `/world` reach the other pages. Cloudflare features that inject scripts (Web Analytics'
+automatic beacon, Rocket Loader) would be blocked by the content security policy: leave them off, or add
+their hosts to it.
+
+### Docker (optional)
 ```bash
 docker build -t paper-world .
 docker run --rm -p 8080:8080 paper-world    # http://localhost:8080, /debug.html, /world.html

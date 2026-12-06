@@ -13,7 +13,8 @@ RUN npm ci --no-audit --no-fund
 COPY tsconfig.json vite.config.ts index.html debug.html world.html ./
 COPY scripts ./scripts
 COPY src ./src
-RUN npm run build
+# (_headers is for Cloudflare Pages; nginx sets its own)
+RUN npm run build && rm -f dist/_headers
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
