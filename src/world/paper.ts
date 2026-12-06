@@ -26,7 +26,9 @@ export class PaperTint {
    */
   readonly haze = new THREE.Vector4(0.9, 0.93, 0.96, 0);
   private hazePlane = new THREE.Vector4(0, 0, 0, 0);
-  private uniforms = { uPaper: { value: this.color }, uPaperMix: this.mix, uGrade: { value: this.grade }, uHaze: { value: this.haze }, uHazePlane: { value: this.hazePlane } };
+  /** How much more colour than the lights give (1 = as lit): a little by day; none at sunrise and sunset, which are deep enough. */
+  readonly vivid = { value: 1.14 };
+  private uniforms = { uPaper: { value: this.color }, uPaperMix: this.mix, uVivid: this.vivid, uGrade: { value: this.grade }, uHaze: { value: this.haze }, uHazePlane: { value: this.hazePlane } };
 
   /**
    * For the camera about to draw: `toCard` takes the scene's coordinates to card space; the haze comes on
@@ -61,11 +63,11 @@ export class PaperTint {
         // (at the end, where every material has its view-space position, whatever else was patched in)
         .replace('#include <fog_vertex>', '#include <fog_vertex>\n\tvHaze = clamp( dot( uHazePlane, vec4( mvPosition.xyz, 1.0 ) ), 0.0, 1.0 );');
       shader.fragmentShader =
-        'uniform vec3 uPaper;\nuniform float uPaperMix;\nuniform vec3 uGrade;\nuniform vec4 uHaze;\nvarying float vHaze;\n' +
+        'uniform vec3 uPaper;\nuniform float uPaperMix;\nuniform vec3 uGrade;\nuniform vec4 uHaze;\nuniform float uVivid;\nvarying float vHaze;\n' +
         shader.fragmentShader.replace(
           '#include <dithering_fragment>',
           // (a little more colour than the lights alone give: a small world reads better vivid)
-          '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, 1.14 );\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
+          '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, uVivid );\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
         );
     };
     const key = m.customProgramCacheKey.bind(m);
