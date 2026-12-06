@@ -205,11 +205,28 @@ export class ArLayer {
     report(0.85);
     await breathe();
     this.renderer.render(this.scene, this.camera);
+    // …and the graphics card through with it, behind the loading screen: still busy with these uploads when
+    // the screen lifts, it holds up the camera image's read-back for a quarter of a second
+    await this.gpuDone();
     this.renderer.clear();
     W.scrub(null);
     W.update(0);
     report(1);
     return { newSeason };
+  }
+
+  /** Resolves when the graphics card has done all it was given so far (or after two seconds). */
+  private async gpuDone(): Promise<void> {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!sync) return;
+    gl.flush();
+    for (let i = 0; i < 200; i++) {
+      // (the fence's state only changes between tasks)
+      await new Promise((r) => setTimeout(r, 10));
+      if (gl.clientWaitSync(sync, 0, 0) !== gl.TIMEOUT_EXPIRED) break;
+    }
+    gl.deleteSync(sync);
   }
 
   /**
