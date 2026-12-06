@@ -149,9 +149,10 @@ export class ContentHost {
       const layer = new ArLayer(this.stage);
       report(0.2);
       const state = this.readState();
-      await layer.prepare(state, (f) => report(0.2 + 0.8 * f), this.cycle ? DAY_HOURS_PER_S : 0);
-      // with the day cycle on, the clock carries on from where it was (plus the time away)
-      if (this.cycle && state?.hours !== undefined) {
+      const { newSeason } = await layer.prepare(state, (f) => report(0.2 + 0.8 * f), this.cycle ? DAY_HOURS_PER_S : 0);
+      // with the day cycle on, the clock carries on from where it was (plus the time away); after a long time
+      // away it is morning, with the cycle or without
+      if (newSeason || (this.cycle && state?.hours !== undefined)) {
         this.hours = layer.world.timeOfDay;
         this.onTimeOfDay?.(this.hours);
       }

@@ -24,6 +24,8 @@ const RELAYOUT_SAMPLES = 5;
 const CATCH_UP_S = 60;
 /** Closed longer than this, the world opens at the start of the next season. */
 const NEW_SEASON_AFTER_S = 300;
+/** …in the morning, at this hour. */
+const MORNING = 8;
 
 /**
  * Lets the page paint (the loading bar) between steps. A timeout, not an animation frame: a page loading in a
@@ -76,20 +78,23 @@ export class ArLayer {
    * and renders the open world once off to the side to upload the geometry, textures and shadow maps.
    * `report` gets 0..1 as it goes; the page can paint between steps.
    */
-  async prepare(state: WorldState | null, report: (f: number) => void = () => {}, hoursPerSecond = 0): Promise<void> {
+  async prepare(state: WorldState | null, report: (f: number) => void = () => {}, hoursPerSecond = 0): Promise<{ newSeason: boolean }> {
     const W = this.world;
+    let newSeason = false;
     const awayS = state ? Math.max(0, (Date.now() - state.saved) / 1000) : 0;
     if (state) {
       try {
         W.loadState(state);
-        // the clock (when it runs by itself) and the year have gone on all the while; away long, it is the
-        // start of the next season (spring, summer, autumn, winter) whatever the time away
-        const newSeason = awayS > NEW_SEASON_AFTER_S;
-        if (hoursPerSecond > 0 && state.hours !== undefined) {
-          W.setTimeOfDay(state.hours + (newSeason ? (awayS * hoursPerSecond) % 24 : 0));
-          if (!newSeason) W.passTime(awayS * hoursPerSecond);
+        // away a while, the clock (when it runs by itself) and the year have gone on by that time; away long,
+        // it is the morning of the next season's first day (spring, summer, autumn, winter)
+        newSeason = awayS > NEW_SEASON_AFTER_S;
+        if (newSeason) {
+          W.setTimeOfDay(MORNING);
+          W.setSeason(((Math.floor(state.season * 4) + 1) / 4) % 1);
+        } else if (hoursPerSecond > 0 && state.hours !== undefined) {
+          W.setTimeOfDay(state.hours);
+          W.passTime(awayS * hoursPerSecond);
         }
-        if (newSeason) W.setSeason(((Math.floor(state.season * 4) + 1) / 4) % 1);
       } catch (e) {
         console.warn('saved world not restored', e);
       }
@@ -123,6 +128,7 @@ export class ArLayer {
     W.scrub(null);
     W.update(0);
     report(1);
+    return { newSeason };
   }
 
   /**
