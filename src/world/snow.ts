@@ -23,16 +23,21 @@
  */
 import * as THREE from 'three';
 import { mat } from './build';
+import { OLD_ORIGIN, type View } from './terrain';
 
-const CELL = 0.016;
-const PCELL = 0.0032;
-/** The deepest snow can get (card units; a drift against a wall), ~half his height. */
+/**
+ * The grids' cells, as they are on the card (card units): on the land they are this / zoom, so a zoomed-in
+ * slab has as many cells, as fine on screen, as an unzoomed one.
+ */
+const CELL0 = 0.016;
+const PCELL0 = 0.0032;
+/** The deepest snow can get (land units; a drift against a wall), ~half his height. */
 export const SNOW_MAX = 0.04;
 /** Depth added per second in the heaviest snowfall, in the open. */
 const ACC = 0.00028;
 const SIM_DT = 0.1;
 /** The layer's grid spacing. */
-const MESH_CELL = 0.01;
+const MESH_CELL0 = 0.01;
 
 export interface SnowEnv {
   /** 0..1 how hard it snows */
@@ -63,8 +68,11 @@ float snowNoise( vec2 p ) {
 `;
 
 export interface SnowState {
+  /** The saved grid: its size (land units) and where in the landscape its origin is (the middle of its back edge; saves from before the zoom have none: the unzoomed view's). */
   width: number;
   depth: number;
+  x0?: number;
+  z0?: number;
   nx: number;
   nz: number;
   d: string;
@@ -79,6 +87,12 @@ export class Snow {
   readonly slabUp = { value: new THREE.Vector3(0, 1, 0) };
   private width = 1;
   private depth = 1;
+  private x0 = OLD_ORIGIN.x0;
+  private z0 = OLD_ORIGIN.z0;
+  /** Cell sizes on the land, and cells per CELL of land (the zoom). */
+  private cell = CELL0;
+  private pcell = PCELL0;
+  private fine = 1;
   private nx = 1;
   private nz = 1;
   private d = new Float32Array(1);
@@ -152,12 +166,18 @@ export class Snow {
   }
 
   /**
-   * A new slab: `land` its terrain height, `blocked` where nothing lies on the ground (under buildings,
-   * rocks, trunks), `open` how open to the sky a point is (0 under a roof .. 1 in the open).
+   * A new slab, showing `view` of the landscape: `land` its terrain height, `blocked` where nothing lies on
+   * the ground (under buildings, rocks, trunks), `open` how open to the sky a point is (0 under a roof .. 1
+   * in the open); all in slab space.
    */
-  layout(width: number, depth: number, land: (x: number, z: number) => number, blocked: (x: number, z: number) => boolean, open: (x: number, z: number) => number): void {
+  layout(view: View, land: (x: number, z: number) => number, blocked: (x: number, z: number) => boolean, open: (x: number, z: number) => number): void {
+    const { width, depth } = view;
     this.width = width;
     this.depth = depth;
+    this.x0 = view.x0;
+    this.z0 = view.z0;
+    this.fine = view.zoom;
+    const CELL = (this.cell = CELL0 / view.zoom), PCELL = (this.pcell = PCELL0 / view.zoom), MESH_CELL = MESH_CELL0 / view.zoom;
     const nx = (this.nx = Math.ceil(width / CELL) + 1), nz = (this.nz = Math.ceil(depth / CELL) + 1);
     const n = nx * nz;
     this.d = new Float32Array(n);
@@ -244,7 +264,7 @@ export class Snow {
    */
   stamp(x: number, z: number, yaw: number, along: number, across: number, amount = 1): void {
     if (this.depthAt(x, z) < 0.0008) return;
-    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const fx = Math.sin(yaw), fz = Math.cos(yaw), PCELL = this.pcell;
     const r = Math.max(along, across);
     const i0 = Math.max(0, Math.floor((x - r + this.width / 2) / PCELL)), i1 = Math.min(this.pnx - 1, Math.ceil((x + r + this.width / 2) / PCELL));
     const j0 = Math.max(0, Math.floor((z - r) / PCELL)), j1 = Math.min(this.pnz - 1, Math.ceil((z + r) / PCELL));
@@ -274,7 +294,7 @@ export class Snow {
     let bin = '';
     const bytes = new Uint8Array(q.buffer);
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return { width: this.width, depth: this.depth, nx: this.nx, nz: this.nz, d: btoa(bin), props: this.props.value };
+    return { width: this.width, depth: this.depth, x0: this.x0, z0: this.z0, nx: this.nx, nz: this.nz, d: btoa(bin), props: this.props.value };
   }
 
   /** Lays saved snow back (after `layout`), resampled onto this grid if the slab's size changed. */
@@ -295,18 +315,21 @@ export class Snow {
     let sum = 0, cnt = 0;
     for (let i = 0; i < q.length; i++) if (q[i] > 0) (sum += q[i]), cnt++;
     const fresh = cnt ? (sum / cnt) * k : 0;
+    // from this slab's coordinates to the saved one's
+    const ox = this.x0 - (s.x0 ?? OLD_ORIGIN.x0), oz = this.z0 - (s.z0 ?? OLD_ORIGIN.z0);
     for (let j = 0; j < this.nz; j++)
       for (let i = 0; i < this.nx; i++) {
         const c = j * this.nx + i;
         if (this.blocked[c]) continue;
-        // the same place in the world, in the saved grid (a smaller card shows less of it)
-        const [x, z] = this.cellAt(i, j);
+        // the same place in the landscape, in the saved grid (a smaller card, or a closer look, shows less of it)
+        const [cx, cz] = this.cellAt(i, j);
+        const x = cx + ox, z = cz + oz;
         const fx = THREE.MathUtils.clamp(((x + s.width / 2) / s.width) * (s.nx - 1), 0, s.nx - 1.001);
         const fz = THREE.MathUtils.clamp((z / s.depth) * (s.nz - 1), 0, s.nz - 1.001);
         const a = Math.floor(fx), b = Math.floor(fz), u = fx - a, v = fz - b, o = b * s.nx + a;
         const kept = ((q[o] * (1 - u) + q[o + 1] * u) * (1 - v) + (q[o + s.nx] * (1 - u) + q[o + s.nx + 1] * u) * v) * k;
         // beyond the saved edges: the snowfall's depth (less under eaves and crowns), blended in from the edge
-        const out = Math.max(0, Math.abs(x) - s.width / 2, z - s.depth);
+        const out = Math.max(0, Math.abs(x) - s.width / 2, z - s.depth, -z);
         this.d[c] = out > 0 ? THREE.MathUtils.lerp(kept, fresh * this.open[c], THREE.MathUtils.smoothstep(out, 0, 0.05)) : kept;
       }
     this.props.value = s.props ?? 0;
@@ -412,7 +435,7 @@ export class Snow {
           air[k] += lift;
         }
       // carried downwind (semi-Lagrangian), lost over the edge
-      const cells = strong * 7 * dt;
+      const cells = strong * 7 * dt * this.fine;
       const a2 = this.air2;
       for (let j = 0; j < nz; j++)
         for (let i = 0; i < nx; i++) {
@@ -455,21 +478,23 @@ export class Snow {
   private windShadow(dx: number, dz: number): void {
     this.shadowDir.set(dx, dz);
     const { nx, nz, blocked, h, shadow } = this;
+    // as far upwind on the land at any zoom
+    const reach = Math.round(6 * this.fine), rise = 0.004 / this.fine;
     for (let j = 0; j < nz; j++)
       for (let i = 0; i < nx; i++) {
         const k = j * nx + i;
         let s = 0;
-        for (let step = 1; step <= 6; step++) {
+        for (let step = 1; step <= reach; step++) {
           const ii = Math.round(i - dx * step), jj = Math.round(j - dz * step);
           if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) break;
           const u = jj * nx + ii;
-          if (blocked[u] || h[u] - h[k] > 0.004 * step) {
-            s = Math.max(s, 1 - (step - 1) / 6);
+          if (blocked[u] || h[u] - h[k] > rise * step) {
+            s = Math.max(s, 1 - (step - 1) / reach);
             break;
           }
         }
         shadow[k] = s;
-        this.slope[k] = (this.hAt(i + dx, j + dz) - this.hAt(i - dx, j - dz)) / (2 * CELL);
+        this.slope[k] = (this.hAt(i + dx, j + dz) - this.hAt(i - dx, j - dz)) / (2 * this.cell);
       }
   }
 

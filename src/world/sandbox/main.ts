@@ -168,12 +168,22 @@ function setOpen(o: boolean): void {
   world.setOpen(o);
   toggle.textContent = o ? 'Fold back' : 'Fold out';
 }
+const zoom = $<HTMLInputElement>('zoom');
+/** The zoom the world took (it keeps within what the card allows). */
+function showZoom(): void {
+  $('zoomOut').textContent = world.zoom.toFixed(2) + '×' + (world.zoom >= world.maxZoom() - 1e-3 && world.zoom > 1 ? ' max' : '');
+}
 function setAspect(): void {
   const a = parseFloat(aspect.value);
   $('aspectOut').textContent = a.toFixed(2);
   world.setAspect(a);
   drawPaper(a);
+  showZoom();
 }
+zoom.oninput = () => {
+  world.setZoom(parseFloat(zoom.value));
+  showZoom();
+};
 function arView(): void {
   camera.position.set(0.35, 0.55, 2.6);
   controls.target.set(0, -0.35, 0.35);
@@ -250,7 +260,7 @@ renderer.setAnimationLoop((now: number) => {
 /**
  * Console helpers for stepping the world by hand (e.g. from an automated browser whose page is throttled):
  * `__world.manual()` stops the render loop; `step(s)` advances s seconds at 30 fps; `shot(from, at)` renders
- * from a camera at `from` looking at `at`, both in the bridge surface's (slab) space.
+ * from a camera at `from` looking at `at`, both in slab space (the land layer: land units, zoomed with it).
  */
 const manual = {
   manual: () => renderer.setAnimationLoop(null),

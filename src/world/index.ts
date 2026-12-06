@@ -7,8 +7,8 @@ import * as THREE from 'three';
 import type { World, WorldState } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
-import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
-import { barrel, cabin, campfire, cherry, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
+import { SITES, DEPTH, INSET, BASE, ground, maxZoom, toLand, toSlab, type LandBox } from './terrain';
+import { barrel, cabin, campfire, cherry, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Solid, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
@@ -73,6 +73,37 @@ interface Placed {
   inside: boolean;
 }
 
+/**
+ * Ground kept around the cabin at any zoom (land units): the doorstep and room to walk out of the door and
+ * round the front of the house (nav.ts keeps 0.03 clear of the slab's edge).
+ */
+const CABIN_MARGIN = 0.06;
+
+/** The ground a building takes up in the landscape: its roof's outline and whatever it stands on. */
+function landBox(it: { prop: Prop; at: { x: number; z: number }; rot: number }, margin: number): LandBox {
+  const u = it.prop.object.userData;
+  const box = { x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
+  const c = Math.cos(it.rot), s = Math.sin(it.rot);
+  const add = (x: number, z: number, hx: number, hz: number) => {
+    for (const sx of [-1, 1])
+      for (const sz of [-1, 1]) {
+        const px = x + sx * hx, pz = z + sz * hz;
+        const lx = it.at.x + px * c + pz * s, lz = it.at.z - px * s + pz * c;
+        box.x0 = Math.min(box.x0, lx - margin);
+        box.x1 = Math.max(box.x1, lx + margin);
+        box.z0 = Math.min(box.z0, lz - margin);
+        box.z1 = Math.max(box.z1, lz + margin);
+      }
+  };
+  const solid = u.solid as Solid | undefined;
+  if (solid) add(0, 0, solid.halfX, solid.halfZ);
+  for (const f of [...((u.footprint ?? []) as Footprint[]), ...((u.surfaces ?? []) as Surface[])]) {
+    if ('r' in f) add(f.x, f.z, f.r, f.r);
+    else add(f.x, f.z, f.hx, f.hz);
+  }
+  return box;
+}
+
 /** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
 const LIVE_UNSEEN_S = 60;
 
@@ -90,7 +121,8 @@ export function createWorld(): World {
 
   const bridge = new Drawbridge();
   root.add(bridge.group);
-  const view = HUT_VIEW;
+  /** The window of the landscape on the slab (terrain.ts `View`): set by each layout. */
+  let view = bridge.view;
 
   const place = (prop: Prop, at: { x: number; z: number }, rot: number, r: number, appearAt: number): Placed =>
     ({ prop, at, rot, r, appearAt, x: 0, y: 0, z: 0, inside: false });
@@ -107,6 +139,9 @@ export function createWorld(): World {
     place(windmill(), SITES.mill, 0.4, 0.05, 0.6),
     place({ object: field.object }, SITES.field, 0.1, 0.09, 0.66),
   ];
+  /** What every zoom keeps whole on the slab: the cabin, its doorstep and a little ground around. */
+  const keepBox = landBox(placed[0], CABIN_MARGIN);
+  const maxZoomFor = (a: number) => maxZoom(bridge.widthFor(a), keepBox);
   const trees = forest();
   const grass = tufts();
   const scatters: Scatter[] = [...trees, rocks(), grass];
@@ -132,7 +167,7 @@ export function createWorld(): World {
   const windCard = new THREE.Vector3();
   const down = new THREE.Vector3();
   const toSurface = new THREE.Quaternion();
-  /** The wind field where the plants stand (surface space) and where the smoke drifts (card space). */
+  /** The wind field where the plants stand and the smoke drifts (slab space), and where the clouds and rain are (card space). */
   const windOnSurface = (p: THREE.Vector3, out: THREE.Vector3) => wind.sample(p, env.wind, env.up, out);
   const windInCard = (p: THREE.Vector3, out: THREE.Vector3) => wind.sample(p, windCard, sky.up, out);
   function updateEnv(dt: number): void {
@@ -149,9 +184,10 @@ export function createWorld(): World {
     grassSway.update(dt, down, windOnSurface, env.wind, time);
   }
 
-  // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts)
+  // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts); it is the land's
+  // (puffs as big against the cabin at any zoom)
   const smoke = new Smoke();
-  root.add(smoke.object);
+  bridge.ground.add(smoke.object);
   // clouds over the world, lit by the sun: their cover from a few small clouds to overcast, and how rainy
   // they are (clouds.ts); rain falls from them along real gravity and drifts with the wind (rain.ts)
   const clouds = new CloudLayer();
@@ -178,7 +214,7 @@ export function createWorld(): World {
   // it flows around the paper, the slab and the buildings instead of through them
   const solids = new WorldSolids(bridge);
   for (const p of placed) solids.addBuilding(p.prop.object);
-  smoke.collide = solids.collide;
+  smoke.collide = solids.collideLand;
   // for poking at from the console (sandbox: __world.world.root.userData.debug)
   root.userData.debug = { smoke, solids, bridge, sky, rain, clouds, get wind() { return wind; }, get sways() { return { treeSway, birchSway, grassSway }; } };
   const puff = (it: Placed, src: Omit<SmokeSource, 'at' | 'active'>) => ({
@@ -191,19 +227,20 @@ export function createWorld(): World {
     puff(placed[2], { rate: 12, life: 3.2, size: [0.015, 0.11], speed: 0.09, buoyancy: 0.22, spread: 0.01 }),
   ];
   const tmp = new THREE.Vector3();
-  /** Smoke only once the world is fully open and the source has popped in; positions in card space. */
+  /** Smoke only once the world is fully open and the source has popped in; positions in slab space. */
   function updateSources(p: number): void {
     for (const c of chimneys) {
       const o = c.it.prop.object;
       c.src.active = p >= 0.97 && c.it.inside && o.visible && segment(p, c.it.appearAt, 0.3) >= 1 && (c.it !== placed[2] || village.fireLevel > 0.05);
       if (!c.src.active) continue;
       o.updateWorldMatrix(true, false);
-      root.worldToLocal(o.localToWorld(tmp.copy(c.from)));
+      bridge.ground.worldToLocal(o.localToWorld(tmp.copy(c.from)));
       c.src.at.copy(tmp);
     }
   }
-  for (const p of placed) bridge.surface.add(p.prop.object);
-  for (const s of scatters) bridge.surface.add(s.object);
+  // everything on the land goes into the land layer (bridge.ts `ground`: slab space, scaled by the zoom)
+  for (const p of placed) bridge.ground.add(p.prop.object);
+  for (const s of scatters) bridge.ground.add(s.object);
 
   // ── the people who live here and their dog (village.ts): they walk around the things on the slab and go
   // about their day
@@ -212,22 +249,22 @@ export function createWorld(): World {
   // folded (the lanterns' lights stay outside the group: hiding a light would change the light count and
   // recompile every shader; they are dimmed instead)
   const villageShown = new THREE.Group();
-  for (const o of village.objects) (o === village.lights ? bridge.surface : villageShown).add(o);
-  bridge.surface.add(villageShown);
+  for (const o of village.objects) (o === village.lights ? bridge.ground : villageShown).add(o);
+  bridge.ground.add(villageShown);
   root.userData.debug.village = village;
   // the meadow's seasonal plants and the leaves coming down (flora.ts, leaves.ts)
   const flowers = new Flowers();
   const bushes = new Bushes();
   const leaves = new FallingLeaves();
-  bridge.surface.add(flowers.object, bushes.object, leaves.object);
+  bridge.ground.add(flowers.object, bushes.object, leaves.object);
   // snow lying on the ground and on things (snow.ts); footprints, paw prints and bodies press into it
   const snow = new Snow();
-  bridge.surface.add(snow.object);
+  bridge.ground.add(snow.object);
   village.snow = snow;
   root.userData.debug.snow = snow;
   // birds, an owl, deer and a fox now and then (fauna.ts)
   const fauna = new Fauna((x, z) => bridge.land.sample(x, z));
-  bridge.surface.add(fauna.object);
+  bridge.ground.add(fauna.object);
   village.wild = () => fauna.wild;
   root.userData.debug.fauna = fauna;
   let perches: THREE.Vector3[] = [], edges: THREE.Vector3[] = [];
@@ -238,17 +275,20 @@ export function createWorld(): World {
   root.userData.debug.character = village.people[0];
   /** A point in a placed prop's own coordinates, on the slab. */
   const onSlab = (it: Placed, v: { x: number; y?: number; z: number }) => {
-    const c = Math.cos(it.rot), s = Math.sin(it.rot), k = view.zoom;
-    return new THREE.Vector3(it.x + (v.x * c + v.z * s) * k, it.y + (v.y ?? 0) * k, it.z + (-v.x * s + v.z * c) * k);
+    const c = Math.cos(it.rot), s = Math.sin(it.rot);
+    return new THREE.Vector3(it.x + v.x * c + v.z * s, it.y + (v.y ?? 0), it.z - v.x * s + v.z * c);
   };
-  function* layoutVillager(W: number): Generator<void, void> {
+  /** Everything that lives on the land, laid out in slab space (land units; `W` × `D` is the slab there). */
+  function* layoutVillager(W: number, D: number): Generator<void, void> {
+    // distances along the slab that were chosen as shares of its depth
+    const far = D / DEPTH;
     const obstacles: Obstacle[] = [];
     for (const it of placed) {
       if (!it.inside) continue;
       for (const f of (it.prop.object.userData.footprint ?? []) as Footprint[]) {
         const at = onSlab(it, f);
-        if ('r' in f) obstacles.push({ x: at.x, z: at.z, r: f.r * view.zoom });
-        else obstacles.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, rot: it.rot + (f.rot ?? 0) });
+        if ('r' in f) obstacles.push({ x: at.x, z: at.z, r: f.r });
+        else obstacles.push({ x: at.x, z: at.z, hx: f.hx, hz: f.hz, rot: it.rot + (f.rot ?? 0) });
       }
     }
     // trees: whatever of trunk and crown is lower than his head (a spruce's low branches reach far out,
@@ -263,11 +303,11 @@ export function createWorld(): World {
         if (!at.inside) return;
         let r: number;
         if (kind) {
-          const below = (HEIGHT * 1.15) / (item.s[1] * view.zoom);
-          r = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, below))) * Math.max(item.s[0], item.s[2]) * view.zoom;
+          const below = (HEIGHT * 1.15) / item.s[1];
+          r = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, below))) * Math.max(item.s[0], item.s[2]);
           // leaning moves the crown over; sway a little more
           r += HEIGHT * Math.hypot(...(item.lean ?? [0, 0])) + 0.003;
-        } else r = 0.85 * Math.max(item.s[0], item.s[2]) * view.zoom;
+        } else r = 0.85 * Math.max(item.s[0], item.s[2]);
         treeRadius[si][i] = r;
         obstacles.push({ x: at.x, z: at.z, r });
       });
@@ -279,7 +319,7 @@ export function createWorld(): World {
       const clear = (x: number, z: number, d: number) =>
         obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > d + ('r' in o ? o.r : Math.hypot(o.hx, o.hz)));
       for (let k = 0; k < 400 && bushAt.length < 5; k++) {
-        const x = (R() - 0.5) * (W - 0.16), z = 0.15 + R() * 0.5;
+        const x = (R() - 0.5) * (W - 0.16), z = (0.15 + R() * 0.5) * far;
         const [lx, lz] = toLand(view, x, z);
         if (ground(lx, lz).path > 0.02 || !clear(x, z, 0.04)) continue;
         if (bushAt.some((b) => Math.hypot(b.x - x, b.z - z) < 0.12)) continue;
@@ -294,9 +334,9 @@ export function createWorld(): World {
       if (!it.inside) continue;
       const blocks = (it.prop.object.userData.blocks ?? []) as Block[];
       for (const b of blocks) {
-        const at = onSlab(it, b), y0 = it.y + (b.y0 ?? 0) * view.zoom, y1 = it.y + b.h * view.zoom;
-        if ('r' in b) solidShapes.push({ kind: 'cyl', x: at.x, z: at.z, r: b.r * view.zoom, y0, y1 });
-        else solidShapes.push({ kind: 'box', x: at.x, z: at.z, hx: b.hx * view.zoom, hz: b.hz * view.zoom, rot: it.rot + (b.rot ?? 0), y0, y1 });
+        const at = onSlab(it, b), y0 = it.y + (b.y0 ?? 0), y1 = it.y + b.h;
+        if ('r' in b) solidShapes.push({ kind: 'cyl', x: at.x, z: at.z, r: b.r, y0, y1 });
+        else solidShapes.push({ kind: 'box', x: at.x, z: at.z, hx: b.hx, hz: b.hz, rot: it.rot + (b.rot ?? 0), y0, y1 });
       }
     }
     scatters.forEach((sc, si) => {
@@ -305,8 +345,8 @@ export function createWorld(): World {
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
         if (!at.inside) return;
-        if (kind) solidShapes.push({ kind: 'cyl', x: at.x, z: at.z, r: treeRadius[si][i] - 0.003, y0: at.y - 0.05, y1: at.y + item.s[1] * view.zoom });
-        else solidShapes.push({ kind: 'ell', x: at.x, y: at.y, z: at.z, rx: item.s[0] * view.zoom, ry: item.s[1] * view.zoom, rz: item.s[2] * view.zoom, rot: item.rot });
+        if (kind) solidShapes.push({ kind: 'cyl', x: at.x, z: at.z, r: treeRadius[si][i] - 0.003, y0: at.y - 0.05, y1: at.y + item.s[1] });
+        else solidShapes.push({ kind: 'ell', x: at.x, y: at.y, z: at.z, rx: item.s[0], ry: item.s[1], rz: item.s[2], rot: item.rot });
       });
     });
     for (const b of bushes.list) solidShapes.push({ kind: 'ell', x: b.at.x, y: b.at.y + 0.008, z: b.at.z, rx: b.r * 0.9, ry: 0.018, rz: b.r * 0.9, rot: 0 });
@@ -315,7 +355,7 @@ export function createWorld(): World {
       if (!it.inside) continue;
       for (const f of (it.prop.object.userData.surfaces ?? []) as Surface[]) {
         const at = onSlab(it, { x: f.x, y: f.y, z: f.z });
-        surfaces.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, y: at.y, rot: it.rot });
+        surfaces.push({ x: at.x, z: at.z, hx: f.hx, hz: f.hz, y: at.y, rot: it.rot });
       }
     }
     const [cab, store, fire, pile, ken, cher, wel, bar, , fie] = placed;
@@ -335,8 +375,8 @@ export function createWorld(): World {
       if (!(sc as Scatter & { kind?: string }).kind) return;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i], low = treeRadius[si][i];
-        if (!at.inside || at.z < 0.15 || low > 0.02) return;
-        const crown = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, 1))) * item.s[0] * view.zoom;
+        if (!at.inside || at.z < 0.15 * far || low > 0.02) return;
+        const crown = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, 1))) * item.s[0];
         if (crown < low + 0.02) return;
         // beside the trunk, side on to it (a hand on it)
         const spot = new THREE.Vector3(at.x, 0, at.z + low + 0.011);
@@ -352,7 +392,8 @@ export function createWorld(): World {
     const kOut = onSlab(ken, { x: 0, z: 1 }).sub(onSlab(ken, { x: 0, z: 0 }));
     fireAt = fire.inside ? onSlab(fire, { x: 0, z: 0 }) : null;
     village.layout(
-      W,
+      view,
+      (-BASE - DECK) / view.zoom,
       (x, z) => bridge.land.sample(x, z),
       (x, z) => {
         // the terrain, or a raised top he can step onto (the cabin's footing, the step stone)
@@ -399,18 +440,20 @@ export function createWorld(): World {
       const spots = (n: number, z0: number) => {
         const out: THREE.Vector3[] = [];
         for (let k = 0; k < 600 && out.length < n; k++) {
-          const cx = (R() - 0.5) * (W - 0.1), cz = z0 + R() * (DEPTH - 0.05 - z0);
+          const cx = (R() - 0.5) * (W - 0.1), cz = z0 + R() * (D - 0.05 - z0);
           if (!nav.free(cx, cz) || nav.costAt(cx, cz) > 1.3) continue;
           for (let j = 0; j < 7 && out.length < n; j++) {
             const x = cx + (R() - 0.5) * 0.05, z = cz + (R() - 0.5) * 0.05;
             const [lx, lz] = toLand(view, x, z);
-            if (!nav.free(x, z) || ground(lx, lz).path > 0.05 || Math.abs(x) > W / 2 - 0.02 || z > DEPTH - 0.02) continue;
+            if (!nav.free(x, z) || ground(lx, lz).path > 0.05 || Math.abs(x) > W / 2 - 0.02 || z > D - 0.02) continue;
             out.push(new THREE.Vector3(x, bridge.land.sample(x, z) - 0.0005, z));
           }
         }
         return out;
       };
-      flowers.layout(spots(70, 0.35), spots(120, 0.3));
+      // as thick on the land at any zoom (a closer look shows fewer of them, bigger)
+      const share = (W * D) / (bridge.width * DEPTH);
+      flowers.layout(spots(Math.round(70 * share), 0.35 * far), spots(Math.round(120 * share), 0.3 * far));
     }
     // where leaves and petals fall from: birch crowns, the bushes, the cherry
     const sources: LeafSource[] = [];
@@ -419,14 +462,14 @@ export function createWorld(): World {
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
         if (!at.inside) return;
-        const h = item.s[1] * view.zoom, w = item.s[0] * view.zoom;
+        const h = item.s[1], w = item.s[0];
         sources.push({ x: at.x, z: at.z, y: at.y + h * 0.62, r: w * 0.28, kind: 'birch' });
       });
     });
     for (const b of bushes.list) sources.push({ x: b.at.x, z: b.at.z, y: b.at.y + 0.015, r: b.r, kind: 'bush' });
     if (cher.inside) {
       const c = onSlab(cher, { x: 0, y: cher.prop.object.userData.crown.y, z: 0 });
-      sources.push({ x: c.x, z: c.z, y: c.y, r: cher.prop.object.userData.crown.r * view.zoom, kind: 'cherry' });
+      sources.push({ x: c.x, z: c.z, y: c.y, r: cher.prop.object.userData.crown.r, kind: 'cherry' });
     }
     leaves.sources = sources;
     leaves.clear();
@@ -436,8 +479,8 @@ export function createWorld(): World {
       if (!it.inside) continue;
       it.prop.object.updateWorldMatrix(true, true);
       const box = new THREE.Box3().setFromObject(it.prop.object);
-      bridge.surface.updateWorldMatrix(true, false);
-      const inv = bridge.surface.matrixWorld.clone().invert();
+      bridge.ground.updateWorldMatrix(true, false);
+      const inv = bridge.ground.matrixWorld.clone().invert();
       const c = box.getCenter(new THREE.Vector3()).applyMatrix4(inv), top = box.max.clone().applyMatrix4(inv);
       for (const dx of [-0.05, 0, 0.05]) perches.push(new THREE.Vector3(c.x + dx * (it === cab ? 1.5 : 0.3), top.y - 0.004, c.z));
     }
@@ -445,13 +488,13 @@ export function createWorld(): World {
       if (!(sc as Scatter & { kind?: string }).kind) return;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
-        if (at.inside && Math.random() < 0.35) perches.push(new THREE.Vector3(at.x, at.y + item.s[1] * view.zoom * 0.93, at.z));
+        if (at.inside && Math.random() < 0.35) perches.push(new THREE.Vector3(at.x, at.y + item.s[1] * 0.93, at.z));
       });
     });
     edges = [];
     for (let k = 0; k < 200 && edges.length < 6; k++) {
-      const x = (Math.random() - 0.5) * (W - 0.1), z = 0.03 + Math.random() * 0.15;
-      if (village.nav.free(x, z) && village.nav.findPath(x, z, 0, DEPTH * 0.7)) edges.push(new THREE.Vector3(x, 0, z));
+      const x = (Math.random() - 0.5) * (W - 0.1), z = 0.03 + Math.random() * 0.15 * far;
+      if (village.nav.free(x, z) && village.nav.findPath(x, z, 0, D * 0.7)) edges.push(new THREE.Vector3(x, 0, z));
     }
     yield;
     // where snow lies: not on solid things; less under roofs' eaves and tree crowns
@@ -463,8 +506,7 @@ export function createWorld(): World {
     const trees = obstacles.filter((o) => 'r' in o && o.r > 0.006);
     const buildings = obstacles.filter((o) => !('r' in o));
     snow.layout(
-      W,
-      DEPTH,
+      view,
       (x, z) => bridge.land.sample(x, z),
       (x, z) => buildings.some((o) => inside(o, x, z, -0.004)) || trees.some((o) => inside(o, x, z, -0.008)),
       (x, z) => (buildings.some((o) => inside(o, x, z, 0.035)) ? 0.25 : trees.some((o) => inside(o, x, z, 0.02)) ? 0.5 : 1),
@@ -488,26 +530,37 @@ export function createWorld(): World {
   /** How hard it rains where they are (see update). */
   let rainFelt = 0;
   let aspect = 0;
+  /** How much the land is magnified (1 .. maxZoomFor(aspect)); chosen by the host, once per card. */
+  let zoom = 1;
   let open = false;
   let progress = 0;
   let pinned: number | null = null;
   let time = 0;
 
-  /** Lays the world out for a card of aspect `a`, all at once. */
-  function setAspect(a: number): void {
-    for (const _ of layoutSteps(a));
+  /** Lays the world out for a card of aspect `a` (at the zoom it has, or `z`), all at once. */
+  function setAspect(a: number, z = zoom): void {
+    for (const _ of layoutSteps(a, z));
   }
 
   /**
    * The same in steps of ~10-25 ms (the ground and props; the village; flowers, perches and paths; the snow),
-   * to run one a frame: a new card's layout then costs no single frame much.
+   * to run one a frame: a new card's layout then costs no single frame much. `z` is the zoom (kept within
+   * 1 .. the most this card allows); a new zoom is a new layout like a new aspect is.
    */
-  function* layoutSteps(a: number): Generator<void, void> {
-    if (!(a > 0.2 && a < 5) || Math.abs(a - aspect) < 1e-3) return;
+  function* layoutSteps(a: number, z = zoom): Generator<void, void> {
+    if (!(a > 0.2 && a < 5)) return;
+    z = Math.min(maxZoomFor(a), Math.max(1, z > 0 ? z : 1));
+    if (Math.abs(a - aspect) < 1e-3 && Math.abs(z - zoom) < 1e-3) return;
     // a new layout keeps what was going on (the people, the snow): only the ground is laid out anew
     const keep = aspect > 0 ? { village: village.saveState(), snow: snow.saveState() } : null;
+    if (!bridge.layout(a, z, keepBox)) {
+      aspect = a;
+      return;
+    }
     aspect = a;
-    if (!bridge.layout(a, view)) return;
+    zoom = z;
+    view = bridge.view;
+    // the slab on the card (card units), and the land on it (land units)
     const W = bridge.width;
     // shadows must cover the slab, the chains and the frame of bars on the drawn lines
     // …and the cloud layers above, which overhang the ground (their shadows fall on it)
@@ -515,20 +568,32 @@ export function createWorld(): World {
     const heightAt = (x: number, z: number) => bridge.land.heightAt(x, z);
     for (const p of placed) {
       const [x, z] = toSlab(view, p.at.x, p.at.z);
-      const r = p.r * view.zoom;
-      p.inside = Math.abs(x) + r <= W / 2 && z - r >= 0 && z + r <= DEPTH;
+      const r = p.r;
+      p.inside = Math.abs(x) + r <= view.width / 2 && z - r >= 0 && z + r <= view.depth;
       p.x = x;
       p.z = z;
       p.y = heightAt(x, z) - 0.003;
       p.prop.object.rotation.y = p.rot;
     }
-    for (const s of scatters) s.layout(view, W, heightAt);
+    for (const s of scatters) s.layout(view, heightAt);
+    // lights on the land: three.js does not scale a point light's reach with its parents, and its falloff
+    // goes by distance in the scene, so both are set for the zoom here (the one place). The lights are always
+    // there (never added or removed: that would recompile every shader)
+    bridge.ground.traverse((o) => {
+      const l = o as THREE.PointLight;
+      if (!l.isPointLight) return;
+      l.userData.reach ??= l.distance;
+      l.distance = l.userData.reach * zoom;
+      l.userData.gain = Math.pow(zoom, l.decay);
+    });
+    smoke.clear();
+    smoke.unit = zoom;
     rain.slabTop = -0.5 + INSET;
     rain.slabBottom = -0.5 + INSET - BASE - DECK;
     rain.layout(W, DEPTH);
     clouds.layout(W, DEPTH, (rain.slabTop + rain.slabBottom) / 2);
     yield;
-    yield* layoutVillager(W);
+    yield* layoutVillager(view.width, view.depth);
     if (keep) {
       village.loadState(keep.village);
       snow.loadState(keep.snow);
@@ -542,6 +607,7 @@ export function createWorld(): World {
       v: 1,
       saved: Date.now(),
       aspect,
+      zoom,
       season: seasons.t,
       wet: { ground: wetness.ground.value, things: wetness.things.value },
       field: { rows: [...field.rows], progress: [...field.progress], fromEnd: [...field.fromEnd] },
@@ -580,7 +646,8 @@ export function createWorld(): World {
 
   function loadState(s: WorldState): void {
     if (!s || s.v !== 1) return;
-    setAspect(s.aspect);
+    // (a save from before there was a zoom: the unzoomed world)
+    setAspect(s.aspect, s.zoom ?? 1);
     seasons.set(s.season);
     sky.year = seasons.t;
     // time has passed while nobody looked: the fire has burned down and things have dried a little
@@ -611,7 +678,7 @@ export function createWorld(): World {
       // scene changes the light count, and every material would compile anew
       o.visible = it.inside && (s > 0.001 || !!o.userData.hasLight);
       o.position.set(it.x, it.y * bridge.rise, it.z);
-      o.scale.setScalar(Math.max(1e-4, s) * view.zoom);
+      o.scale.setScalar(Math.max(1e-4, s));
       it.prop.tick?.(time, Math.min(1, s), env);
     }
     for (const s of scatters) s.apply(p, bridge.rise);
@@ -704,6 +771,15 @@ export function createWorld(): World {
     get aspect() {
       return aspect;
     },
+    get zoom() {
+      return zoom;
+    },
+    maxZoom(a = aspect) {
+      return maxZoomFor(a);
+    },
+    setZoom(z) {
+      setAspect(aspect, z);
+    },
     saveState,
     loadState,
     settle,
@@ -713,7 +789,9 @@ export function createWorld(): World {
       seasons.set(t);
       sky.year = seasons.t;
     },
-    setAspect,
+    setAspect(a) {
+      setAspect(a);
+    },
     layoutSteps,
     setOpen(o) {
       open = o;
@@ -750,7 +828,7 @@ export function createWorld(): World {
       } else {
         solids.update();
         // once the world starts folding, let the smoke fade out quickly rather than linger over the card
-        smoke.update(dt, sky.up, sky.night, windInCard, p < 0.97 ? 6 : 1);
+        smoke.update(dt, env.up, sky.night, windOnSurface, p < 0.97 ? 6 : 1);
         const open = p >= 0.97;
         clouds.cover = open ? cloudCover : 0;
         clouds.rain = rainAmount;
@@ -809,16 +887,16 @@ export function createWorld(): World {
         env.up,
         env.wind,
         (x, z) => bridge.land.sample(x, z),
-        bridge.width,
-        DEPTH,
+        view.width,
+        view.depth,
         p >= 0.97,
       );
       flowers.object.visible = bushes.object.visible = leaves.object.visible = p > 0.5;
       fauna.object.visible = p >= 0.97;
       if (!dormant) fauna.update(dt, {
           nav: village.nav,
-          width: bridge.width,
-          depth: DEPTH,
+          width: view.width,
+          depth: view.depth,
           ground: (x, z) => bridge.land.sample(x, z),
           up: sky.up,
           perches,
@@ -834,10 +912,11 @@ export function createWorld(): World {
         p >= 0.97 && village.event('storm'),
         sky.up,
         (out) => {
-          const x = (Math.random() - 0.5) * bridge.width * 1.05, z = 0.05 + Math.random() * DEPTH * 0.9;
-          out.set(x, bridge.land.sample(Math.max(-bridge.width / 2, Math.min(bridge.width / 2, x)), Math.max(0, Math.min(DEPTH, z))), z);
-          bridge.surface.updateWorldMatrix(true, false);
-          return root.worldToLocal(bridge.surface.localToWorld(out));
+          // (a point on the land, in slab space, then into card space)
+          const x = (Math.random() - 0.5) * view.width * 1.05, z = (0.05 + Math.random() * 0.9) * view.depth;
+          out.set(x, bridge.land.sample(Math.max(-view.width / 2, Math.min(view.width / 2, x)), Math.max(0, Math.min(view.depth, z))), z);
+          bridge.ground.updateWorldMatrix(true, false);
+          return root.worldToLocal(bridge.ground.localToWorld(out));
         },
         0.75,
       );

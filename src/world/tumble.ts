@@ -20,7 +20,6 @@
 import * as THREE from 'three';
 import { DIMS, HEIGHT, type LimpPose } from './body';
 import type { BodySolids } from './bodySolids';
-import { DEPTH } from './terrain';
 
 const H = HEIGHT;
 /** Gravity, card units / s² (he is ~1.75 m tall in 0.078: 9.8 m/s² ≈ 0.44). */
@@ -109,6 +108,7 @@ export class Tumble {
   constructor(
     private solids: BodySolids,
     private width: number,
+    private depth: number,
     pelvis: THREE.Vector3,
     neck: THREE.Vector3,
     front: THREE.Vector3,
@@ -175,7 +175,7 @@ export class Tumble {
         p.touching = S.push(p.x, r, p.n) > 0 || S.dist(p.x) < r + 0.0008;
         if (p.touching) S.normal(p.x, p.n);
         p.x.x = THREE.MathUtils.clamp(p.x.x, -this.width / 2 + EDGE, this.width / 2 - EDGE);
-        p.x.z = THREE.MathUtils.clamp(p.x.z, EDGE, DEPTH - EDGE);
+        p.x.z = THREE.MathUtils.clamp(p.x.z, EDGE, this.depth - EDGE);
       }
       // the head too (it moves the neck)
       const head = _c.copy(N.x).addScaledVector(spineDir.normalize(), DIMS.NECK + DIMS.HEAD_R);
@@ -262,7 +262,7 @@ export class Tumble {
   }
 
   private nearEdge(p: THREE.Vector3): boolean {
-    return Math.abs(p.x) > this.width / 2 - 0.06 || p.z < 0.06 || p.z > DEPTH - 0.06;
+    return Math.abs(p.x) > this.width / 2 - 0.06 || p.z < 0.06 || p.z > this.depth - 0.06;
   }
 
   /** Falling: each hand reaches ahead and down for the surface he is falling towards. */

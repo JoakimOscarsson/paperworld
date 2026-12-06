@@ -7,18 +7,15 @@
  *
  * This holds the shared state (which stage they are at, how far along the route the climber is, the
  * anchors), the route's geometry (in slab space: the top, the front face down to the deck's underside, and
- * the underside), the climber's body pose along it (limp-mode posing, body.ts), and draws the rope and the
+ * the underside; where the front edge and the underside are comes with each layout, `layout`, since the deck
+ * is the card's and its thickness in land units depends on the zoom), the climber's body pose along it (limp-mode posing, body.ts), and draws the rope and the
  * anchors.
  */
 import * as THREE from 'three';
 import { mat } from './build';
 import { HEIGHT, type LimpPose } from './body';
-import { BASE, DEPTH } from './terrain';
-import { DECK } from './bridge';
 
 const H = HEIGHT;
-/** The underside of the deck (slab space y). */
-const UNDER = -BASE - DECK - 0.002;
 /** How far out under the world the climber goes, and the spacing of the anchors. */
 const REACH = 0.26;
 const ANCHOR_EVERY = 0.055;
@@ -38,6 +35,9 @@ export class ClimbScene {
   readonly belay = new THREE.Vector3();
   roped = false;
   private top = 0;
+  /** The slab's front edge (z) and the deck's underside (y), slab space. */
+  private depth = 1;
+  private under = -0.07;
   private anchors: THREE.Mesh[] = [];
   private placed = 0;
   private pause = 0;
@@ -67,12 +67,18 @@ export class ClimbScene {
     this.bolt = new THREE.CylinderGeometry(0.0012, 0.0012, 0.004, 6).translate(0, 0.002, 0);
   }
 
+  /** A new slab: its depth and the deck's underside (slab space, land units). */
+  layout(depth: number, under: number): void {
+    this.depth = depth;
+    this.under = under - 0.002;
+  }
+
   /** Sets up for the tree at `tree` (trunk base) and the edge straight in front of it. */
   setup(tree: THREE.Vector3, top: (x: number, z: number) => number): void {
     this.tree.copy(tree);
     const x = tree.x;
-    this.top = top(x, DEPTH - 0.003);
-    this.edge.set(x, this.top, DEPTH - 0.012);
+    this.top = top(x, this.depth - 0.003);
+    this.edge.set(x, this.top, this.depth - 0.012);
     this.s = 0;
     this.placed = 0;
     for (const a of this.anchors) this.object.remove(a);
@@ -83,19 +89,19 @@ export class ClimbScene {
 
   /** Total length of the route to the turning point. */
   get length(): number {
-    return this.top - UNDER + REACH;
+    return this.top - this.under + REACH;
   }
 
   /** A point on the route at distance d (slab space), its outward normal and the direction onwards. */
   at(d: number, p: THREE.Vector3, n: THREE.Vector3, t: THREE.Vector3): void {
-    const face = this.top - UNDER;
+    const face = this.top - this.under;
     const x = this.edge.x;
     if (d <= face) {
-      p.set(x, this.top - d, DEPTH);
+      p.set(x, this.top - d, this.depth);
       n.set(0, 0, 1);
       t.set(0, -1, 0);
     } else {
-      p.set(x, UNDER, DEPTH - (d - face));
+      p.set(x, this.under, this.depth - (d - face));
       n.set(0, -1, 0);
       t.set(0, 0, -1);
     }
@@ -110,15 +116,15 @@ export class ClimbScene {
     const L = this.limp, s = Math.max(0, this.s);
     const p = new THREE.Vector3(), n = new THREE.Vector3(), t = new THREE.Vector3();
     this.at(s, p, n, t);
-    const face = this.top - UNDER;
+    const face = this.top - this.under;
     // 0 on the face, 1 on the underside (blended round the corner)
     const k = THREE.MathUtils.smoothstep(s, face - 0.03, face + 0.05);
     const side = new THREE.Vector3(1, 0, 0);
     // on the face: hanging off the wall a little, body vertical
-    const pelFace = new THREE.Vector3(p.x, p.y - 0.12 * H, DEPTH + 0.1 * H);
+    const pelFace = new THREE.Vector3(p.x, p.y - 0.12 * H, this.depth + 0.1 * H);
     const neckFace = pelFace.clone().add(new THREE.Vector3(0, 0.32 * H, -0.03 * H));
     // underneath: body below the surface, head towards the inside of the world
-    const pu = new THREE.Vector3(p.x, UNDER, Math.min(DEPTH - 0.02, p.z + 0.15 * H));
+    const pu = new THREE.Vector3(p.x, this.under, Math.min(this.depth - 0.02, p.z + 0.15 * H));
     const pelUnder = pu.clone().add(new THREE.Vector3(0, -0.16 * H, 0));
     const neckUnder = pelUnder.clone().add(new THREE.Vector3(0, -0.02 * H, -0.32 * H));
     L.pelvis.lerpVectors(pelFace, pelUnder, k);
@@ -157,7 +163,7 @@ export class ClimbScene {
       if (this.pause <= 0 && this.stage === 'out') this.addAnchor();
       return true;
     }
-    const face = this.top - UNDER;
+    const face = this.top - this.under;
     if (this.stage === 'over') {
       this.s = Math.min(this.s + dt * 0.02, 0.01);
       if (this.s >= 0.01) this.stage = 'out';
@@ -203,9 +209,9 @@ export class ClimbScene {
   drawRope(climber: THREE.Vector3 | null): void {
     const pts: THREE.Vector3[] = [];
     if (this.roped && climber) {
-      pts.push(this.belay.clone(), new THREE.Vector3(this.edge.x, this.top + 0.003, DEPTH + 0.002));
-      const face = this.top - UNDER;
-      if (this.s > face - 0.01) pts.push(new THREE.Vector3(this.edge.x, UNDER - 0.002, DEPTH + 0.002));
+      pts.push(this.belay.clone(), new THREE.Vector3(this.edge.x, this.top + 0.003, this.depth + 0.002));
+      const face = this.top - this.under;
+      if (this.s > face - 0.01) pts.push(new THREE.Vector3(this.edge.x, this.under - 0.002, this.depth + 0.002));
       for (const a of this.anchors) pts.push(a.position.clone().add(new THREE.Vector3(0, -0.006, 0)));
       pts.push(climber.clone());
     }

@@ -2,9 +2,15 @@
  * The landscape and the slab of it that sits on the drawbridge.
  *
  * The landscape has its own coordinates (lx, lz): origin at the log cabin, +x right, +z towards the viewer,
- * heights up. It is an analytic height field, so it extends beyond what the slab shows. A `View` picks the
- * window: which point of the landscape sits where on the slab, and how much it is magnified. The slab is
- * always DEPTH deep and as wide as the card; `HUT_VIEW` is the close-up on the cabin.
+ * heights up, in land units. It is an analytic height field, so it extends beyond what the slab shows. A
+ * `View` picks the window: which piece of the landscape shows through the slab, and how much it is magnified
+ * (the zoom). At zoom 1 a land unit is a card unit and the window is the one around the cabin the world
+ * always had; zoomed in, a smaller piece of land fills the same slab.
+ *
+ * Nothing on the land knows the zoom. Everything on it lives in one group (bridge.ts `ground`) that is scaled
+ * by the zoom as a whole, and works in *slab space*: land units, x across (centred), z from the hinge (0) to
+ * the front edge (`View.depth`), y up from the soil top. Only the card's own things (the deck, the soil
+ * block, the frame, the chains, the clouds and rain) are in card units.
  */
 import * as THREE from 'three';
 import { clamp01 } from './anim';
@@ -12,26 +18,59 @@ import { textures } from './textures';
 
 /** How far the slab stays inside the rectangle's drawn line on each side, so folded it never covers the line. */
 export const INSET = 0.02;
-/** Front-to-back depth of the slab: the rectangle's height inside its line, so folded up it fills the rectangle. */
+/**
+ * Front-to-back depth of the slab in card units: the rectangle's height inside its line, so folded up it fills
+ * the rectangle. The land on it is `View.depth` deep (this / zoom).
+ */
 export const DEPTH = 1 - 2 * INSET;
-/** Soil below height 0 of the terrain. */
+/** Soil below height 0 of the terrain (card units). */
 export const BASE = 0.045;
 
-/** Slab coordinates: x across (centred), z from the hinge (0) to the front edge (DEPTH), y up from the soil top. */
+/** The window of the landscape the slab shows. */
 export interface View {
-  /** landscape point shown at slab x = 0, z = ZC */
-  cx: number;
-  cz: number;
-  /** slab units per landscape unit */
+  /** landscape coordinates of slab (0, 0): the middle of the back edge (the hinge) */
+  x0: number;
+  z0: number;
+  /** the window's size in land units: the slab's width and depth / zoom */
+  width: number;
+  depth: number;
+  /** card units per land unit: 1 shows the most land, more magnifies a smaller piece of it */
   zoom: number;
 }
-/** Where on the slab (z) the view centre lands: a bit behind the middle, leaving a foreground. */
-const ZC = 0.42;
+/** The landscape point the unzoomed view centres on, and where on the slab (z, as a share of its depth) it lands: a bit behind the middle, leaving a foreground. */
+const CENTRE = { x: 0.02, z: 0.04 };
+const ZC = 0.42 / DEPTH;
 
-export const HUT_VIEW: View = { cx: 0.02, cz: 0.04, zoom: 1 };
+/** A rectangle of the landscape. */
+export interface LandBox {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
 
-export const toSlab = (v: View, lx: number, lz: number): [number, number] => [(lx - v.cx) * v.zoom, (lz - v.cz) * v.zoom + ZC];
-export const toLand = (v: View, x: number, z: number): [number, number] => [v.cx + x / v.zoom, v.cz + (z - ZC) / v.zoom];
+/** The most the land can be magnified on a slab `cardWidth` wide with `keep` still whole on it (never under 1). */
+export function maxZoom(cardWidth: number, keep: LandBox): number {
+  return Math.max(1, Math.min(cardWidth / (keep.x1 - keep.x0), DEPTH / (keep.z1 - keep.z0)));
+}
+
+/**
+ * The view at a zoom: around the same centre as the unzoomed one, slid just far enough that `keep` (the
+ * cabin and a margin) stays on the slab. At `maxZoom` that leaves `keep` filling the slab's depth or width.
+ */
+export function viewFor(cardWidth: number, zoom: number, keep: LandBox): View {
+  const width = cardWidth / zoom, depth = DEPTH / zoom;
+  let x0 = CENTRE.x, z0 = CENTRE.z - ZC * depth;
+  if (keep.x1 - keep.x0 <= width) x0 = Math.min(keep.x0 + width / 2, Math.max(keep.x1 - width / 2, x0));
+  if (keep.z1 - keep.z0 <= depth) z0 = Math.min(keep.z0, Math.max(keep.z1 - depth, z0));
+  return { x0, z0, width, depth, zoom };
+}
+
+/** The unzoomed view's origin: where positions in saves from before there was a zoom are measured from. */
+export const OLD_ORIGIN = { x0: CENTRE.x, z0: CENTRE.z - ZC * DEPTH };
+
+export const toSlab = (v: View, lx: number, lz: number): [number, number] => [lx - v.x0, lz - v.z0];
+export const toLand = (v: View, x: number, z: number): [number, number] => [v.x0 + x, v.z0 + z];
 
 /** Landmarks, in landscape coordinates. */
 export const SITES = {
@@ -188,9 +227,8 @@ class Walls {
    * `pts` ordered left → right as seen from outside; tops[k] is the wall's top height at pts[k]. With
    * `band`, a row of vertices `band` below the top carries the humus colour.
    */
-  strip(pts: [number, number][], tops: number[], bottom: number, n: [number, number], band = 0): void {
+  strip(pts: [number, number][], tops: number[], bottom: number, n: [number, number], band = 0, U = 5): void {
     const base = this.pos.length / 3;
-    const U = 5;
     const rows = band ? 4 : 2;
     let s = 0;
     pts.forEach(([x, z], k) => {
@@ -224,22 +262,23 @@ class Walls {
 }
 
 /**
- * The slab of landscape on the bridge. `group` holds everything above height 0 and is scaled in y as the
- * hills rise; `base` is the soil block below it, which never changes shape.
+ * The slab of landscape on the bridge. `group` holds everything above height 0, in slab space (land units:
+ * it goes into the zoomed `ground` group), and is scaled in y as the hills rise; `base` is the soil block
+ * below it, in card units, which never changes shape. They meet along the slab's rim at height 0.
  */
 export class Land {
   readonly group = new THREE.Group();
   readonly base = new THREE.Group();
-  private view: View = HUT_VIEW;
+  private view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1 };
   /** The built height grid, for fast lookups (`sample`). */
-  private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1 };
+  private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
   private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85, season: 'ground' } });
   private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
 
   /** Terrain height at slab (x, z), before the rise animation. */
   heightAt(x: number, z: number): number {
     const [lx, lz] = toLand(this.view, x, z);
-    return ground(lx, lz).h * this.view.zoom;
+    return ground(lx, lz).h;
   }
 
   /**
@@ -247,24 +286,25 @@ export class Land {
    * surface that is drawn, and cheap enough to call per particle per frame.
    */
   sample(x: number, z: number): number {
-    const { hs, nx, nz, w } = this.grid;
+    const { hs, nx, nz, w, d } = this.grid;
     const fx = Math.min(nx, Math.max(0, ((x + w / 2) / w) * nx));
-    const fz = Math.min(nz, Math.max(0, (z / DEPTH) * nz));
+    const fz = Math.min(nz, Math.max(0, (z / d) * nz));
     const i = Math.min(nx - 1, Math.floor(fx)), j = Math.min(nz - 1, Math.floor(fz));
     const u = fx - i, v = fz - j;
     const k = j * (nx + 1) + i;
     return (hs[k] * (1 - u) + hs[k + 1] * u) * (1 - v) + (hs[k + nx + 1] * (1 - u) + hs[k + nx + 2] * u) * v;
   }
 
-  build(width: number, view: View): void {
+  /** `cardWidth` is the slab's width in card units (the grid is as fine on the card at any zoom). */
+  build(cardWidth: number, view: View): void {
     this.clear();
     this.view = view;
-    const W = width;
-    const nx = Math.max(12, Math.round(W * 64)), nz = 64;
+    const W = view.width, D = view.depth;
+    const nx = Math.max(12, Math.round(cardWidth * 64)), nz = 64;
     const X = (i: number) => -W / 2 + (W * i) / nx;
-    const Z = (j: number) => (DEPTH * j) / nz;
+    const Z = (j: number) => (D * j) / nz;
     const hs = new Float32Array((nx + 1) * (nz + 1));
-    this.grid = { hs, nx, nz, w: W };
+    this.grid = { hs, nx, nz, w: W, d: D };
     const pos = new Float32Array(hs.length * 3), col = new Float32Array(hs.length * 3), uv = new Float32Array(hs.length * 2);
     const grounds: Ground[] = new Array(hs.length);
     for (let j = 0; j <= nz; j++) {
@@ -272,14 +312,14 @@ export class Land {
         const k = j * (nx + 1) + i;
         const [lx, lz] = toLand(view, X(i), Z(j));
         const g = (grounds[k] = ground(lx, lz));
-        hs[k] = g.h * view.zoom;
+        hs[k] = g.h;
         pos.set([X(i), hs[k], Z(j)], k * 3);
         uv.set([lx * 3, lz * 3], k * 2);
       }
     }
-    // slope from the grid's own neighbours (slab units on both axes, so the ratio is the landscape slope)
+    // slope from the grid's own neighbours
     const c = new THREE.Color();
-    const dx = W / nx, dz = DEPTH / nz;
+    const dx = W / nx, dz = D / nz;
     for (let j = 0; j <= nz; j++) {
       for (let i = 0; i <= nx; i++) {
         const k = j * (nx + 1) + i;
@@ -312,22 +352,26 @@ export class Land {
     const H = (i: number, j: number) => hs[j * (nx + 1) + i];
     const range = (n: number, rev = false) => Array.from({ length: n + 1 }, (_, k) => (rev ? n - k : k));
     const edges: { pts: [number, number][]; tops: number[]; n: [number, number] }[] = [
-      { pts: range(nx).map((i) => [X(i), DEPTH]), tops: range(nx).map((i) => H(i, nz)), n: [0, 1] },
+      { pts: range(nx).map((i) => [X(i), D]), tops: range(nx).map((i) => H(i, nz)), n: [0, 1] },
       { pts: range(nz, true).map((j) => [W / 2, Z(j)]), tops: range(nz, true).map((j) => H(nx, j)), n: [1, 0] },
       { pts: range(nx, true).map((i) => [X(i), 0]), tops: range(nx, true).map((i) => H(i, 0)), n: [0, -1] },
       { pts: range(nz).map((j) => [-W / 2, Z(j)]), tops: range(nz).map((j) => H(0, j)), n: [-1, 0] },
     ];
+    // above the soil top they are land (zoomed with it); the block below is the card's, with the soil's grain
+    // at the land's scale so the two read as one cut
     const above = new Walls(), below = new Walls();
+    const k = view.zoom;
     for (const ed of edges) {
       above.strip(ed.pts, ed.tops, 0, ed.n, 0.008);
-      below.strip([ed.pts[0], ed.pts[ed.pts.length - 1]], [0, 0], -BASE, ed.n);
+      const a = ed.pts[0], b = ed.pts[ed.pts.length - 1];
+      below.strip([[a[0] * k, a[1] * k], [b[0] * k, b[1] * k]], [0, 0], -BASE, ed.n, 0, 5 / k);
     }
     const sides = new THREE.Mesh(above.geometry(), this.sideMat);
     sides.castShadow = sides.receiveShadow = true;
     const baseMesh = new THREE.Mesh(below.geometry(), this.sideMat);
     baseMesh.castShadow = baseMesh.receiveShadow = true;
     // close the soil off underneath, so nothing shows through the gaps between the deck planks
-    const bottom = new THREE.Mesh(new THREE.PlaneGeometry(W, DEPTH).rotateX(Math.PI / 2).translate(0, -BASE, DEPTH / 2), this.sideMat);
+    const bottom = new THREE.Mesh(new THREE.PlaneGeometry(cardWidth, DEPTH).rotateX(Math.PI / 2).translate(0, -BASE, DEPTH / 2), this.sideMat);
     bottom.receiveShadow = true;
     this.group.add(sides);
     this.base.add(baseMesh, bottom);

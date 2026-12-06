@@ -24,6 +24,7 @@ import { ClimbScene } from './climb';
 import type { Bushes } from './flora';
 import type { SeasonState } from './season';
 import type { Snow } from './snow';
+import { OLD_ORIGIN, type View } from './terrain';
 
 /** How far the door swings open (radians). */
 const DOOR_OPEN = 1.45;
@@ -67,6 +68,11 @@ export type SkiStage = 'off' | 'gather' | 'handed' | 'tour';
 
 export interface VillageState {
   width: number;
+  /**
+   * 1: the people's and the dog's positions are landscape coordinates (so they hold for any view of it).
+   * Without it (saves from before the zoom) they are slab coordinates of the unzoomed view.
+   */
+  land?: 1;
   /** A fresh start not yet seen (everyone stays in until it is). */
   keepIn?: boolean;
   fuel: number;
@@ -195,7 +201,10 @@ export class Village {
   readonly windVec = new THREE.Vector3();
   season: SeasonState | null = null;
   kennel: KennelSite | null = null;
+  /** The slab in land units, and where in the landscape its origin is (terrain.ts `View`). */
   width = 1;
+  depth = 1;
+  private origin = { x0: OLD_ORIGIN.x0, z0: OLD_ORIGIN.z0 };
   /** What loose things land on and slide against. */
   private things = new BodySolids();
   private claims = new Map<string, object>();
@@ -240,20 +249,24 @@ export class Village {
   saveState(): VillageState {
     const events: VillageState['events'] = [];
     for (const [name, e] of this.events) events.push({ name, left: e.until - this.clock, rest: e.next - this.clock });
+    // where they are, in the landscape
+    const { x0, z0 } = this.origin;
+    const land = <T extends { x: number; z: number }>(p: T): T => ({ ...p, x: p.x + x0, z: p.z + z0 });
     return {
       width: this.width,
+      land: 1,
       keepIn: this.keepIn,
       fuel: this.fuel,
       peeks: this.peeks,
       events,
-      people: this.people.map((p) => p.saveState()),
-      dog: this.dog.saveState(),
+      people: this.people.map((p) => land(p.saveState())),
+      dog: land(this.dog.saveState()),
     };
   }
 
   /**
-   * Puts things back as saved (after `layout`). Everything keeps its place in the world when the card changes;
-   * whoever is now off the slab (or was on the rope) starts at home.
+   * Puts things back as saved (after `layout`). Everything keeps its place in the landscape when the card or
+   * the zoom changes; whoever is now off the slab (or was on the rope) starts at home.
    */
   loadState(s: VillageState): void {
     this.keepIn = s.keepIn ?? false;
@@ -264,8 +277,12 @@ export class Village {
     this.claims.clear();
     this.climb.clear();
     this.skiTrip.stage = 'off';
-    s.people?.forEach((p, i) => this.people[i]?.loadState(p));
-    if (s.dog) this.dog.loadState(s.dog);
+    // from the landscape (or an old save's slab) onto this slab
+    const from = s.land ? { x0: 0, z0: 0 } : OLD_ORIGIN;
+    const dx = from.x0 - this.origin.x0, dz = from.z0 - this.origin.z0;
+    const here = <T extends { x: number; z: number }>(p: T): T => ({ ...p, x: p.x + dx, z: p.z + dz });
+    s.people?.forEach((p, i) => this.people[i]?.loadState(here(p)));
+    if (s.dog) this.dog.loadState(here(s.dog));
   }
 
   /**
@@ -314,7 +331,7 @@ export class Village {
    */
   readonly lights = new THREE.Group();
 
-  /** Everything to add to the bridge surface. */
+  /** Everything to add to the land layer (bridge.ts `ground`). */
   get objects(): THREE.Object3D[] {
     return [this.lights, ...this.people.map((p) => p.object), this.dog.object, this.axe.object, this.stick.object, this.climb.object];
   }
@@ -352,9 +369,13 @@ export class Village {
     return this.people.filter((p) => p !== me);
   }
 
-  /** Rebuilds the walkable grid and tells everyone about the new slab. */
+  /**
+   * Rebuilds the walkable grid and tells everyone about the new slab: `view` the piece of land on it, `under`
+   * the deck's underside (slab space y).
+   */
   layout(
-    width: number,
+    view: View,
+    under: number,
     height: (x: number, z: number) => number,
     stand: (x: number, z: number) => number,
     path: (x: number, z: number) => number,
@@ -363,10 +384,14 @@ export class Village {
     sites: CharacterSites,
     kennel: KennelSite,
   ): void {
+    const { width, depth } = view;
     this.width = width;
+    this.depth = depth;
+    this.origin = { x0: view.x0, z0: view.z0 };
     this.sites = sites;
     this.kennel = kennel;
-    this.nav.build(width, height, path, obstacles, BODY_RADIUS);
+    this.climb.layout(depth, under);
+    this.nav.build(width, depth, height, path, obstacles, BODY_RADIUS);
     this.things.ground = stand;
     this.things.shapes = solids;
     this.claims.clear();
@@ -377,7 +402,7 @@ export class Village {
     this.stick.holder = null;
     // they start at home at different times of their day: one about to come out, one resting a while
     this.people.forEach((p, i) => {
-      p.layout(width, stand, solids, sites);
+      p.layout(width, depth, stand, solids, sites);
       if (i === 1) Object.assign(p.needs, { rest: 0.75, chores: 0.3, roam: 0.3, social: 0.2 });
     });
     this.dog.layout(stand, solids);
@@ -481,9 +506,9 @@ export class Village {
       at.y += 0.002;
       ax.place(at, dir.negate(), new THREE.Vector3(0, 0, 1));
       ax.object.visible = true;
-    } else if (ax.state !== 'held') ax.update(dt, up, this.things, this.width);
+    } else if (ax.state !== 'held') ax.update(dt, up, this.things, this.width, this.depth);
     const st = this.stick;
-    if (st.state === 'loose' || st.state === 'gone') st.update(dt, up, this.things, this.width);
+    if (st.state === 'loose' || st.state === 'gone') st.update(dt, up, this.things, this.width, this.depth);
     st.object.visible = st.state === 'held' ? st.object.visible : st.state === 'loose' || st.state === 'gone';
     if (st.state === 'house') st.state = 'block'; // lost: there are more sticks in the woodpile
   }

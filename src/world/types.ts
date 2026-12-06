@@ -10,6 +10,9 @@ import type { SnowState } from './snow';
  *   +X to the right along the rectangle, +Y up the rectangle, +Z out of the paper towards the viewer,
  *   1 unit = the rectangle's height, so the rectangle spans x ∈ [-aspect/2, aspect/2], y ∈ [-0.5, 0.5].
  *
+ * The land that folds out of the card has its own units inside (land units; see `zoom`): at zoom 1 they are
+ * card units.
+ *
  * Real-world frame: +Y up (against gravity), +Z towards the viewer, +X to the viewer's right. In the AR view
  * this is the camera's frame, assuming the camera is held level.
  *
@@ -79,12 +82,26 @@ export interface World {
   readonly seasonName: string;
   setSeason(t: number): void;
   /**
-   * Lays the world out for a new aspect in a few steps, to run one a frame (`next()` until done), so no single
-   * frame takes the whole cost. What is going on in it is kept, as with `setAspect`.
+   * Lays the world out for a new aspect, or a new zoom, or both, in a few steps, to run one a frame (`next()`
+   * until done), so no single frame takes the whole cost. What is going on in it is kept, as with `setAspect`.
+   * Without `zoom` the world keeps the one it has (as far as the new aspect allows).
    */
-  layoutSteps(aspect: number): Iterator<void>;
+  layoutSteps(aspect: number, zoom?: number): Iterator<void>;
   /** The card's aspect the world is laid out for (0 before the first layout). */
   readonly aspect: number;
+  /**
+   * How much the land is magnified: 1 shows the most of it (the world as it always was), `maxZoom()` the
+   * closest look, with the cabin still whole on the slab. Any value in between will do. A zoom is for a card
+   * as it is found, like its aspect: hosts settle it while the world is still folded and then hold it; the
+   * world does not zoom while it is open. Zoomed in, a smaller piece of the same landscape fills the slab,
+   * everything on it as much bigger (the people too, walking as many of their own lengths a second); the
+   * card's own things (the deck, frame and chains, the clouds and rain) stay as they are.
+   */
+  readonly zoom: number;
+  /** The closest zoom a card of this aspect (default: the present one) allows. */
+  maxZoom(aspect?: number): number;
+  /** Lays the world out for a new zoom at once (the sandbox's slider); what is going on is kept. */
+  setZoom(zoom: number): void;
   /**
    * What is going on (the people, the snow, the fire, the field, the events, the time of year), as plain data
    * a host can keep (JSON) and give back after a reload with `loadState`, so the world carries on rather than
@@ -117,6 +134,8 @@ export interface WorldState {
   /** When it was saved (ms since 1970): time away burns the fire down and dries things. */
   saved: number;
   aspect: number;
+  /** The zoom it was laid out at (saves from before there was one: 1). Places in it are landscape coordinates. */
+  zoom?: number;
   season: number;
   wet: { ground: number; things: number };
   field: { rows: string[]; progress: number[]; fromEnd: boolean[] };

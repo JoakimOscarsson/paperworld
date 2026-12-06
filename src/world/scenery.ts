@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
-import { DEPTH, SITES, ground, pathDist, toSlab, type View } from './terrain';
+import { SITES, ground, pathDist, toSlab, type View } from './terrain';
 import { textures } from './textures';
 import type { SeasonState } from './season';
 import { birchTree, pineTree, spruceTree, type TreeGeo } from './trees';
@@ -46,7 +46,7 @@ export interface Surface {
   y: number;
 }
 
-/** What a prop's animation may react to. Vectors are in the prop's parent space (the bridge surface). */
+/** What a prop's animation may react to. Vectors are in the prop's parent space (slab space). */
 export interface PropEnv {
   /** 0 by day, 1 at night */
   night: number;
@@ -328,7 +328,8 @@ export function campfire(): Prop {
       licks.forEach((l, i) => l.scale.set(1, 0.6 + 0.4 * Math.abs(Math.sin(t * (9 + i * 3) + i)), 1));
       glow.scale.setScalar((0.08 + 0.1 * night) * fl);
       glow.material.opacity = (0.25 + 0.6 * night) * shown;
-      light.intensity = (0.05 + 0.4 * night) * fl * shown;
+      // (`gain`: the world's, for the zoom its land is shown at; see index.ts)
+      light.intensity = (0.05 + 0.4 * night) * fl * shown * (light.userData.gain ?? 1);
     },
   };
 }
@@ -633,8 +634,6 @@ export class Scatter {
   readonly meshes: THREE.InstancedMesh[];
   /** Where each item stands on the slab (from `layout`), and whether it fits on it. */
   readonly slab: { x: number; y: number; z: number; inside: boolean }[];
-  /** View zoom from the last `layout` (item sizes are in landscape units). */
-  zoom = 1;
   private lastP = -1;
   private lastRise = -1;
   private m = new THREE.Matrix4();
@@ -664,16 +663,15 @@ export class Scatter {
     this.slab = items.map(() => ({ x: 0, y: 0, z: 0, inside: false }));
   }
 
-  layout(view: View, width: number, heightAt: (x: number, z: number) => number): void {
-    this.zoom = view.zoom;
+  layout(view: View, heightAt: (x: number, z: number) => number): void {
     this.items.forEach((it, i) => {
       const [x, z] = toSlab(view, it.lx, it.lz);
-      const r = it.r * view.zoom;
+      const r = it.r;
       const s = this.slab[i];
-      s.inside = Math.abs(x) + r <= width / 2 && z - r >= 0 && z + r <= DEPTH;
+      s.inside = Math.abs(x) + r <= view.width / 2 && z - r >= 0 && z + r <= view.depth;
       s.x = x;
       s.z = z;
-      s.y = heightAt(x, z) - it.sink * it.s[1] * view.zoom;
+      s.y = heightAt(x, z) - it.sink * it.s[1];
     });
     this.lastP = -1;
   }
@@ -689,7 +687,7 @@ export class Scatter {
         for (const im of this.meshes) im.setMatrixAt(i, this.zero);
         return;
       }
-      const k = g * this.zoom;
+      const k = g;
       this.m.compose(
         this.v.set(s.x, s.y * rise, s.z),
         this.q.setFromAxisAngle(this.yAxis, it.rot).premultiply(it.lean ? this.q2.setFromEuler(this.e.set(it.lean[0], 0, it.lean[1])) : this.q2.identity()),

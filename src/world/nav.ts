@@ -14,9 +14,8 @@
  *  3. The walker (character.ts) does not follow the corners exactly: it steers towards a point a little
  *     way ahead along the route, with a limited turn rate, which rounds the corners into curves.
  *
- * All coordinates are slab space (x across, z from the hinge, in card units).
+ * All coordinates are slab space (x across, z from the hinge, in land units).
  */
-import { DEPTH } from './terrain';
 
 export const CELL = 0.01;
 /** Keep this far from the slab's edges. */
@@ -40,6 +39,7 @@ export class NavGrid {
   nx = 1;
   nz = 1;
   width = 1;
+  depth = 1;
   /** Cost per unit of distance for each cell; Infinity where blocked. */
   cost = new Float32Array(1);
   /** Bumped on every rebuild (for debug views that cache the grid). */
@@ -54,18 +54,19 @@ export class NavGrid {
    * `height(x, z)` the terrain, `path(x, z)` 0..1 how much (x, z) is on the footpath, `radius` how far the
    * walker's body reaches from his centre.
    */
-  build(width: number, height: (x: number, z: number) => number, path: (x: number, z: number) => number, obstacles: Obstacle[], radius: number): void {
+  build(width: number, depth: number, height: (x: number, z: number) => number, path: (x: number, z: number) => number, obstacles: Obstacle[], radius: number): void {
     this.width = width;
+    this.depth = depth;
     this.nx = Math.max(4, Math.round(width / CELL));
-    this.nz = Math.max(4, Math.round(DEPTH / CELL));
+    this.nz = Math.max(4, Math.round(depth / CELL));
     this.cost = new Float32Array(this.nx * this.nz);
-    const cx = width / this.nx, cz = DEPTH / this.nz;
+    const cx = width / this.nx, cz = depth / this.nz;
     let min = Infinity;
     for (let j = 0; j < this.nz; j++) {
       for (let i = 0; i < this.nx; i++) {
         const x = this.x0 + (i + 0.5) * cx, z = (j + 0.5) * cz;
         let c = 1;
-        if (Math.abs(x) > width / 2 - EDGE || z < EDGE || z > DEPTH - EDGE) c = Infinity;
+        if (Math.abs(x) > width / 2 - EDGE || z < EDGE || z > depth - EDGE) c = Infinity;
         else if (obstacles.some((o) => inside(o, x, z, radius))) c = Infinity;
         else {
           const sx = (height(x + cx, z) - height(x - cx, z)) / (2 * cx);
@@ -83,14 +84,14 @@ export class NavGrid {
   }
 
   cellAt(x: number, z: number): number {
-    const i = Math.floor(((x - this.x0) / this.width) * this.nx), j = Math.floor((z / DEPTH) * this.nz);
+    const i = Math.floor(((x - this.x0) / this.width) * this.nx), j = Math.floor((z / this.depth) * this.nz);
     if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) return -1;
     return j * this.nx + i;
   }
 
   centre(k: number): [number, number] {
     const i = k % this.nx, j = (k - i) / this.nx;
-    return [this.x0 + ((i + 0.5) * this.width) / this.nx, ((j + 0.5) * DEPTH) / this.nz];
+    return [this.x0 + ((i + 0.5) * this.width) / this.nx, ((j + 0.5) * this.depth) / this.nz];
   }
 
   costAt(x: number, z: number): number {
@@ -107,7 +108,7 @@ export class NavGrid {
     if (this.free(x, z)) return [x, z];
     const r = Math.ceil(maxDist / CELL);
     let best: [number, number] | null = null, bd = Infinity;
-    const i0 = Math.floor(((x - this.x0) / this.width) * this.nx), j0 = Math.floor((z / DEPTH) * this.nz);
+    const i0 = Math.floor(((x - this.x0) / this.width) * this.nx), j0 = Math.floor((z / this.depth) * this.nz);
     for (let dj = -r; dj <= r; dj++) {
       for (let di = -r; di <= r; di++) {
         const i = i0 + di, j = j0 + dj;
@@ -161,7 +162,7 @@ export class NavGrid {
     const g = this.sg.fill(Infinity), from = this.sfrom.fill(-1), closed = this.sclosed.fill(0);
     const heap = new Heap();
     const gi = goal % nx, gj = (goal - gi) / nx;
-    const cx = this.width / nx, cz = DEPTH / this.nz;
+    const cx = this.width / nx, cz = this.depth / this.nz;
     // octile distance at the cheapest cost, weighted a little (a slightly longer route is fine: string
     // pulling straightens it; the search is much quicker)
     const hk = this.minCost * 1.25;

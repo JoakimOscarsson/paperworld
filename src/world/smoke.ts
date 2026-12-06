@@ -1,8 +1,9 @@
 /**
  * Smoke: a small particle system whose puffs rise against real gravity.
  *
- * Particles live in card space. Each frame every puff is pushed along `up` (the real-world up direction in
- * card space, from the card's orientation) by buoyancy that fades as the smoke cools, slowed by air drag,
+ * Particles live in the space of whatever group holds them: the land layer's slab space (index.ts), so the
+ * numbers below are land units and a zoomed-in world has smoke to match. Each frame every puff is pushed
+ * along `up` (the real-world up direction in that space, from the card's orientation) by buoyancy that fades as the smoke cools, slowed by air drag,
  * and stirred by a little turbulence. Because older puffs keep their momentum, tilting the card bends the
  * plume into a curve instead of snapping it round.
  *
@@ -56,6 +57,8 @@ export class Smoke {
   readonly sources: SmokeSource[] = [];
   /** Optional: solid things the smoke must flow around (see index.ts). */
   collide: Collider | null = null;
+  /** Scene units per unit of the puffs' own space (the land's zoom): point sprites are sized by hand. */
+  unit = 1;
   private P = new THREE.Vector3();
   private windAt: WindAt | null = null;
   /** >1 while the world folds away: puffs age (fade) faster instead of hanging over the folded card. */
@@ -137,7 +140,7 @@ export class Smoke {
     this.object.onBeforeRender = (renderer, _scene, camera) => {
       const h = renderer.getDrawingBufferSize(tmpSize).y;
       const fov = (camera as THREE.PerspectiveCamera).fov ?? 50;
-      this.mat.uniforms.uScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad(fov) / 2));
+      this.mat.uniforms.uScale.value = (this.unit * h) / (2 * Math.tan(THREE.MathUtils.degToRad(fov) / 2));
     };
   }
 

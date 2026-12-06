@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { easeOutCubic, segment } from './anim';
 import { Builder, box, cyl, mat, xf } from './build';
-import { BASE, DEPTH, INSET, Land, type View } from './terrain';
+import { BASE, DEPTH, INSET, Land, viewFor, type LandBox, type View } from './terrain';
 import { textures } from './textures';
 
 /** Plank deck under the soil. */
@@ -47,15 +47,27 @@ const planks = [mat('#7a6249', { map: textures().wood, tile: 6 }), mat('#6c5641'
 /**
  * A slab of landscape on a plank deck, hinged on the rectangle's bottom edge and held by two chains hanging
  * from the top bar of a frame of iron bars that rises out of the drawn rectangle's lines. Folded (p = 0) it
- * lies flat over the rectangle; open (p = 1) it sticks straight out of the card. Things standing on the
- * landscape go into `surface` (y = 0 is the top of the soil base).
+ * lies flat over the rectangle; open (p = 1) it sticks straight out of the card.
+ *
+ * Two layers: `surface` is the card's (card units: the deck, the soil block, and with them the frame and
+ * chains), and `ground` inside it is the land's, scaled by the zoom as a whole (the one zoom transform).
+ * Everything standing or living on the landscape goes into `ground`, in slab space (land units, y = 0 the
+ * top of the soil block, see terrain.ts); none of it knows the zoom.
  */
 export class Drawbridge {
   readonly group = new THREE.Group();
   /** Rotates about the hinge. +z points away from the card, y up from the soil top. */
   readonly surface = new THREE.Group();
+  /** The land layer: slab space (land units), scaled by the zoom. */
+  readonly ground = new THREE.Group();
   readonly land = new Land();
+  /** The slab's width, card units. */
   width = 0;
+  /** The window of the landscape on the slab (terrain.ts), and its magnification. */
+  view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1 };
+  get zoom(): number {
+    return this.view.zoom;
+  }
   /** 0..1, how far the hills have risen out of the flat slab. */
   rise = 0;
   /** 0..1, the slab's thickness relative to its full size. */
@@ -69,7 +81,8 @@ export class Drawbridge {
 
   constructor() {
     this.surface.position.y = HINGE_Y;
-    this.surface.add(this.land.group, this.land.base, this.deck);
+    this.ground.add(this.land.group);
+    this.surface.add(this.ground, this.land.base, this.deck);
     this.group.add(this.surface);
 
     // oval links, long axis along y
@@ -101,14 +114,26 @@ export class Drawbridge {
     this.frame.add(b.build());
   }
 
-  /** Lays the bridge out for a rectangle of this aspect. Returns true if the slab was rebuilt. */
-  layout(aspect: number, view: View): boolean {
-    const w = Math.round(Math.max(0.3, aspect - 2 * SIDE_INSET) / WIDTH_STEP) * WIDTH_STEP;
-    if (w === this.width) return false;
-    this.width = w;
-    this.land.build(w, view);
-    this.buildDeck(w);
-    this.buildFrame(aspect, w);
+  /** The slab's width (card units) for a rectangle of this aspect. */
+  widthFor(aspect: number): number {
+    return Math.round(Math.max(0.3, aspect - 2 * SIDE_INSET) / WIDTH_STEP) * WIDTH_STEP;
+  }
+
+  /**
+   * Lays the bridge out for a rectangle of this aspect, showing the land at this zoom with `keep` on it
+   * (terrain.ts `viewFor`). Returns true if the slab was rebuilt.
+   */
+  layout(aspect: number, zoom: number, keep: LandBox): boolean {
+    const w = this.widthFor(aspect);
+    if (w === this.width && zoom === this.view.zoom) return false;
+    this.view = viewFor(w, zoom, keep);
+    this.ground.scale.setScalar(zoom);
+    this.land.build(w, this.view);
+    if (w !== this.width) {
+      this.width = w;
+      this.buildDeck(w);
+      this.buildFrame(aspect, w);
+    }
     return true;
   }
 

@@ -23,7 +23,6 @@ import type { Route } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
 import type { Axe } from './axe';
-import { DEPTH } from './terrain';
 import { mat } from './build';
 import type { Agent, Village } from './village';
 
@@ -244,6 +243,8 @@ export class Character implements Agent {
   private clip = new THREE.Plane().copy(NO_CLIP);
   private clipping = false;
   private width = 1;
+  /** The slab's depth (land units): its front edge. */
+  private depth = 1;
   private readonly carrot = new THREE.Vector3();
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
@@ -279,8 +280,9 @@ export class Character implements Agent {
    * A new slab (the village has rebuilt the walkable grid). `stand` is what his feet stand on (the terrain
    * or a raised top: a step, the cabin floor).
    */
-  layout(width: number, stand: (x: number, z: number) => number, solids: SolidShape[], sites: CharacterSites): void {
+  layout(width: number, depth: number, stand: (x: number, z: number) => number, solids: SolidShape[], sites: CharacterSites): void {
     this.width = width;
+    this.depth = depth;
     // feet sink most of the way into snow; skis ride on it
     this.standAt = (x, z) => {
       // on the rope over the edge, there is no ground under him
@@ -323,7 +325,7 @@ export class Character implements Agent {
     this.climbing = false;
     this.carryingRope = false;
     this.indoors = true;
-    const inside = Math.abs(s.x) < this.width / 2 - 0.02 && s.z > 0.02 && s.z < DEPTH - 0.02;
+    const inside = Math.abs(s.x) < this.width / 2 - 0.02 && s.z > 0.02 && s.z < this.depth - 0.02;
     const at = s.indoors || !inside || !this.nav ? null : this.nav.nearestFree(s.x, s.z, 0.03);
     if (!at) return;
     this.indoors = false;
@@ -467,7 +469,7 @@ export class Character implements Agent {
    */
   private fall(push: THREE.Vector3): void {
     const b = this.body;
-    this.tumble = new Tumble(this.solids, this.width, b.pelvis, b.neck, b.forward, b.footPositions, b.vel, push);
+    this.tumble = new Tumble(this.solids, this.width, this.depth, b.pelvis, b.neck, b.forward, b.footPositions, b.vel, push);
     // whatever he holds flies out of his hands
     if (this.tool.state === 'held' && this.tool.holder === this) {
       this.poseAxe();
@@ -841,10 +843,10 @@ export class Character implements Agent {
         claims.push('peek');
         for (let k = 0; k < 20 && !goal; k++) {
           const x = (Math.random() - 0.5) * (this.width - 0.2);
-          const f = this.nav.nearestFree(x, DEPTH - 0.07, 0.05);
-          if (f && f[1] > DEPTH - 0.12) {
+          const f = this.nav.nearestFree(x, this.depth - 0.07, 0.05);
+          if (f && f[1] > this.depth - 0.12) {
             goal = new THREE.Vector3(f[0], 0, f[1]);
-            this.edgeAt.set(f[0], 0, DEPTH - 0.016);
+            this.edgeAt.set(f[0], 0, this.depth - 0.016);
           }
         }
         face = this.edgeAt.clone();
@@ -864,7 +866,7 @@ export class Character implements Agent {
           face = S.door.clone();
           stage = 'fetch';
         } else {
-          const f = this.nav.nearestFree(C.edge.x, DEPTH - 0.07, 0.06);
+          const f = this.nav.nearestFree(C.edge.x, this.depth - 0.07, 0.06);
           if (!f) break;
           goal = new THREE.Vector3(f[0], 0, f[1]);
           face = C.tree.clone();
@@ -954,7 +956,7 @@ export class Character implements Agent {
   private meadowSpot(): THREE.Vector3 | null {
     const b = this.body.pos;
     for (let t = 0; t < 60; t++) {
-      const x = (Math.random() - 0.5) * (this.width - 0.12), z = DEPTH * (0.45 + Math.random() * 0.5);
+      const x = (Math.random() - 0.5) * (this.width - 0.12), z = this.depth * (0.45 + Math.random() * 0.5);
       if (Math.hypot(x - b.x, z - b.z) < 0.15) continue;
       const c = this.nav.costAt(x, z);
       if (c > 1.4) continue;
@@ -1776,7 +1778,8 @@ export class Character implements Agent {
     this.lanternOn += (want - this.lanternOn) * Math.min(1, dt * 2);
     const show = this.lanternOn > 0.05 && this.handFree() && this.object.visible;
     L.visible = show;
-    this.lanternLight!.intensity = show ? 0.4 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) : 0;
+    // (`gain`: the world's, for the zoom its land is shown at; see index.ts)
+    this.lanternLight!.intensity = show ? 0.4 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) * (this.lanternLight!.userData.gain ?? 1) : 0;
     const glass = (L.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial;
     glass.emissiveIntensity = show ? 1.4 * this.lanternOn : 0;
     if (!show) {
@@ -1845,9 +1848,9 @@ export class Character implements Agent {
     const start = a.goal;
     switch (a.stage) {
       case 'edge': {
-        const k = 1 - Math.min(1, Math.abs(DEPTH - 0.016 - b.pos.z) / 0.06);
+        const k = 1 - Math.min(1, Math.abs(this.depth - 0.016 - b.pos.z) / 0.06);
         this.careful(pose, k);
-        pose.look = this.tmp2.set(this.edgeAt.x, this.edgeAt.y - 0.1, DEPTH + 0.05);
+        pose.look = this.tmp2.set(this.edgeAt.x, this.edgeAt.y - 0.1, this.depth + 0.05);
         if (this.inch(this.edgeAt, dt)) (a.stage = 'look'), (a.st = 0);
         break;
       }
@@ -1858,7 +1861,7 @@ export class Character implements Agent {
         pose.hands[1] = this.handGoal[1].copy(b.pos).addScaledVector(b.forward, 0.16 * HEIGHT).addScaledVector(b.right, 0.05 * HEIGHT);
         pose.hands[1].y = this.standAt(pose.hands[1].x, pose.hands[1].z) + 0.03 * HEIGHT;
         pose.hands[0] = this.handGoal[0].copy(b.shoulder[0]).addScaledVector(b.right, -0.15 * HEIGHT);
-        pose.look = this.tmp2.set(b.pos.x + Math.sin(a.st * 0.5) * 0.05, -0.3, DEPTH + 0.06);
+        pose.look = this.tmp2.set(b.pos.x + Math.sin(a.st * 0.5) * 0.05, -0.3, this.depth + 0.06);
         if (a.st > 7) (a.stage = 'retreat'), (a.st = 0);
         break;
       }
@@ -2644,7 +2647,7 @@ export class Character implements Agent {
     for (let k = 0; k < 30; k++) {
       const ang = Math.random() * Math.PI * 2, r = 0.1 + Math.random() * 0.07;
       const x = b.x + Math.sin(ang) * r, z = b.z + Math.cos(ang) * r;
-      if (Math.abs(x) > this.width / 2 - 0.05 || z < 0.08 || z > DEPTH - 0.05) continue;
+      if (Math.abs(x) > this.width / 2 - 0.05 || z < 0.08 || z > this.depth - 0.05) continue;
       if (!this.nav.free(x, z) || !this.nav.free(x + 0.02, z) || !this.nav.free(x - 0.02, z) || !this.nav.free(x, z + 0.02) || !this.nav.free(x, z - 0.02)) continue;
       return new THREE.Vector3(x, this.standAt(x, z), z);
     }

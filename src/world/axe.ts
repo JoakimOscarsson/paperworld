@@ -12,7 +12,6 @@ import * as THREE from 'three';
 import { box, cyl, mat } from './build';
 import { HEIGHT } from './body';
 import type { BodySolids } from './bodySolids';
-import { DEPTH } from './terrain';
 
 export type AxeState = 'block' | 'held' | 'loose' | 'gone' | 'house';
 /** Whoever holds it (a villager, or the dog with a stick in its mouth). */
@@ -98,12 +97,12 @@ export class Axe {
     this.headPrev.copy(this.head).addScaledVector(vel, -dt).addScaledVector(spin, -dt);
   }
 
-  /** Physics while loose, fading once gone. `up` is real-world up in slab space; `width` the slab's. */
-  update(dt: number, up: THREE.Vector3, solids: BodySolids, width: number): void {
+  /** Physics while loose, fading once gone. `up` is real-world up in slab space; `width` and `depth` the slab's. */
+  update(dt: number, up: THREE.Vector3, solids: BodySolids, width: number, depth: number): void {
     if (this.state === 'gone') {
       this.fade = Math.max(0, this.fade - dt / FADE_S);
       for (const m of this.mats) m.opacity = this.fade;
-      this.fall(dt, up, solids, width);
+      this.fall(dt, up, solids, width, depth);
       if (this.fade <= 0) {
         // there is a spare in the cabin
         this.state = 'house';
@@ -111,10 +110,10 @@ export class Axe {
         for (const m of this.mats) m.opacity = 1;
       }
     } else if (this.state === 'loose') {
-      this.fall(dt, up, solids, width);
+      this.fall(dt, up, solids, width, depth);
       // over the edge: it falls on, out of the world
       const m = this.middle;
-      if (Math.abs(m.x) > width / 2 + 0.004 || m.z < -0.004 || m.z > DEPTH + 0.004) this.state = 'gone';
+      if (Math.abs(m.x) > width / 2 + 0.004 || m.z < -0.004 || m.z > depth + 0.004) this.state = 'gone';
     }
     this.object.visible = this.state !== 'house';
   }
@@ -129,7 +128,7 @@ export class Axe {
     if (this.state === 'loose') this.state = 'gone';
   }
 
-  private fall(dt: number, up: THREE.Vector3, solids: BodySolids, width: number): void {
+  private fall(dt: number, up: THREE.Vector3, solids: BodySolids, width: number, depth: number): void {
     const g = this.tmp.copy(up).multiplyScalar(-G * dt * dt);
     for (const [p, q] of [[this.grip, this.gripPrev], [this.head, this.headPrev]] as const) {
       const v = new THREE.Vector3().subVectors(p, q);
@@ -139,7 +138,7 @@ export class Axe {
     const m = this.middle;
     solids.focus(m.x, m.z);
     // the ground holds it only over the slab
-    const onSlab = (p: THREE.Vector3) => Math.abs(p.x) < width / 2 && p.z > 0 && p.z < DEPTH;
+    const onSlab = (p: THREE.Vector3) => Math.abs(p.x) < width / 2 && p.z > 0 && p.z < depth;
     for (let it = 0; it < 4; it++) {
       // rigid
       const d = new THREE.Vector3().subVectors(this.head, this.grip);

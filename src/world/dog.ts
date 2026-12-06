@@ -22,7 +22,6 @@ import { BodySolids, type SolidShape } from './bodySolids';
 import type { Route } from './nav';
 import type { Character, CharacterEnv } from './character';
 import type { Agent, Village } from './village';
-import { DEPTH } from './terrain';
 
 const H = HEIGHT;
 const SHOULDER_H = 0.3 * H;
@@ -510,7 +509,7 @@ export class Dog implements Agent {
     this.sliding = false;
     // off the slab now (a smaller card), or nowhere free near: back in the kennel
     const W = this.village.width;
-    const inside = Math.abs(s.x) < W / 2 - 0.02 && s.z > 0.02 && s.z < DEPTH - 0.02;
+    const inside = Math.abs(s.x) < W / 2 - 0.02 && s.z > 0.02 && s.z < this.village.depth - 0.02;
     const at = s.indoors || !inside ? null : this.village.nav.nearestFree(s.x, s.z, 0.03);
     if (!at) {
       this.indoors = true;
@@ -706,7 +705,7 @@ export class Dog implements Agent {
     const nav = this.village.nav, W = this.village.width, b = this.body.pos;
     for (let k = 0; k < 40; k++) {
       const x = b.x + (Math.random() - 0.5) * 0.5, z = b.z + (Math.random() - 0.5) * 0.4;
-      if (Math.abs(x) > W / 2 - 0.04 || z < 0.04 || z > DEPTH - 0.04) continue;
+      if (Math.abs(x) > W / 2 - 0.04 || z < 0.04 || z > this.village.depth - 0.04) continue;
       if (Math.hypot(x - b.x, z - b.z) < 0.06 || !nav.free(x, z) || nav.costAt(x, z) > 1.6) continue;
       return new THREE.Vector3(x, 0, z);
     }
@@ -1048,7 +1047,7 @@ export class Dog implements Agent {
     const W = this.village.width / 2 - 0.012;
     if (Math.abs(b.pos.x) > W) (b.pos.x = Math.sign(b.pos.x) * W), (v.x = 0);
     if (b.pos.z < 0.012) (b.pos.z = 0.012), (v.z = 0);
-    if (b.pos.z > DEPTH - 0.012) (b.pos.z = DEPTH - 0.012), (v.z = 0);
+    if (b.pos.z > this.village.depth - 0.012) (b.pos.z = this.village.depth - 0.012), (v.z = 0);
     // face uphill, trying to climb
     const uphill = Math.atan2(up.x, up.z);
     if (Math.hypot(up.x, up.z) > 0.05) b.heading = wrap(b.heading + THREE.MathUtils.clamp(wrap(uphill - b.heading), -3 * dt, 3 * dt));

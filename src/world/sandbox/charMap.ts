@@ -4,11 +4,11 @@
  * string pulling, magenta: the point he steers at), his goal, his body and feet, and what he is up to with
  * his needs and the activity scores. Click the map to send him somewhere.
  *
- * The slab is drawn with the hinge (paper) at the top and the front edge (towards the viewer) at the bottom.
+ * The slab is drawn with the hinge (paper) at the top and the front edge (towards the viewer) at the bottom,
+ * in slab space (land units): at any zoom it shows the piece of land that is on the slab.
  */
 import type { Character } from '../character';
 import type { Village } from '../village';
-import { DEPTH } from '../terrain';
 
 export class CharMap {
   readonly canvas = document.createElement('canvas');
@@ -31,7 +31,7 @@ export class CharMap {
       const x = ((e.clientX - r.left) / r.width) * W - W / 2;
       // the map keeps the slab's proportions, so the same scale works down the page
       const z = ((e.clientY - r.top) / r.width) * W;
-      if (z <= DEPTH) this.ch.goTo(x, z);
+      if (z <= this.ch.nav.depth) this.ch.goTo(x, z);
       else {
         // below the map: the names, to pick whom to show
         const i = Math.floor(((e.clientX - r.left) / r.width) * this.village.people.length);
@@ -47,7 +47,7 @@ export class CharMap {
   draw(): void {
     if (this.canvas.style.display === 'none') return;
     const nav = this.ch.nav;
-    const W = nav.width;
+    const W = nav.width, DEPTH = nav.depth;
     const mw = this.widthPx, mh = Math.round((mw * DEPTH) / W), info = 140;
     const dpr = Math.min(2, devicePixelRatio);
     if (this.canvas.width !== mw * dpr || this.canvas.height !== (mh + info) * dpr) {

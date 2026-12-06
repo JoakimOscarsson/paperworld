@@ -8,10 +8,11 @@
  *
  * `collide` takes a point in card space, pushes it out of whatever it is inside (along the shortest way
  * out) and removes the part of its velocity that points into the surface, so it slides along it.
+ * `collideLand` does the same for a point in slab space (the land layer, where the smoke lives).
  */
 import * as THREE from 'three';
 import { BAR_R, DECK, TOP_Y, type Drawbridge } from './bridge';
-import { BASE, DEPTH } from './terrain';
+import { BASE } from './terrain';
 import type { Solid } from './scenery';
 import type { Collider } from './smoke';
 
@@ -28,6 +29,10 @@ export class WorldSolids {
   private vl = new THREE.Vector3();
   private q = new THREE.Vector3();
   private n = new THREE.Vector3();
+  private pc = new THREE.Vector3();
+  private vc = new THREE.Vector3();
+  /** Card units per land unit, as of the last `update`. */
+  private zoom = 1;
 
   constructor(private bridge: Drawbridge) {}
 
@@ -39,10 +44,13 @@ export class WorldSolids {
 
   /** Call once per frame, after the world has moved and before anything collides. */
   update(): void {
-    const { group, surface } = this.bridge;
+    const { group, surface, ground } = this.bridge;
     group.updateMatrix();
     surface.updateMatrix();
-    this.fromSlab.multiplyMatrices(group.matrix, surface.matrix);
+    ground.updateMatrix();
+    this.zoom = this.bridge.zoom;
+    // slab space is the land layer's: land units, inside the zoom
+    this.fromSlab.multiplyMatrices(group.matrix, surface.matrix).multiply(ground.matrix);
     this.toSlab.copy(this.fromSlab).invert();
     this.fromSlab3.setFromMatrix4(this.fromSlab);
     this.toSlab3.setFromMatrix4(this.toSlab);
@@ -57,11 +65,13 @@ export class WorldSolids {
     let hit = false;
     // the bars of the frame on the drawn lines
     if (this.bars(p, v, r)) hit = true;
-    // everything else lives on the bridge: work in slab space (y up from the soil top, z out from the hinge)
+    // everything else lives on the bridge: work in slab space (land units, y up from the soil top, z out from
+    // the hinge)
     const pl = this.pl.copy(p).applyMatrix4(this.toSlab);
     const vl = this.vl.copy(v).applyMatrix3(this.toSlab3);
-    let moved = this.slab(pl, vl, r);
-    for (const b of this.buildings) if (b.on && this.building(b, pl, vl, r)) moved = true;
+    const rl = r / this.zoom;
+    let moved = this.slab(pl, vl, rl);
+    for (const b of this.buildings) if (b.on && this.building(b, pl, vl, rl)) moved = true;
     if (moved) {
       p.copy(pl).applyMatrix4(this.fromSlab);
       v.copy(vl).applyMatrix3(this.fromSlab3);
@@ -70,13 +80,24 @@ export class WorldSolids {
     return hit;
   };
 
+  /** The same for a point, velocity and radius in slab space (land units). */
+  readonly collideLand: Collider = (p, v, r) => {
+    const pc = this.pc.copy(p).applyMatrix4(this.fromSlab);
+    const vc = this.vc.copy(v).applyMatrix3(this.fromSlab3);
+    if (!this.collide(pc, vc, r * this.zoom)) return false;
+    p.copy(pc).applyMatrix4(this.toSlab);
+    v.copy(vc).applyMatrix3(this.toSlab3);
+    return true;
+  };
+
   /** The slab: a solid block from the deck's underside up to the terrain. */
   private slab(pl: THREE.Vector3, vl: THREE.Vector3, r: number): boolean {
-    const half = this.bridge.width / 2;
+    const { width, depth } = this.bridge.view;
+    const half = width / 2, DEPTH = depth;
     if (Math.abs(pl.x) > half + r || pl.z < -r || pl.z > DEPTH + r) return false;
     const land = this.bridge.land, rise = this.bridge.rise;
     const top = land.sample(pl.x, pl.z) * rise;
-    const bottom = -BASE - DECK;
+    const bottom = (-BASE - DECK) / this.zoom;
     if (pl.y > top + r || pl.y < bottom - r) return false;
     // shortest way out (the paper is not solid, so out of the back face too)
     const dTop = top + r - pl.y, dBot = pl.y - (bottom - r), dX = half + r - Math.abs(pl.x), dZ = DEPTH + r - pl.z, dBack = pl.z + r;
