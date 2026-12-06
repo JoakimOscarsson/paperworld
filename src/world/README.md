@@ -127,8 +127,8 @@ world's zoom and the card's width decide its size, the pan and `viewFor` where i
 
 - *Zoom*: `minZoom` shows three fifths of the width (the cabin a small thing in the wilderness), `maxZoom`
   the cabin filling the slab. The AR layer picks it from the card's distance (`arLayer.ts`
-  `zoomForDistance`, distance in card-sizes, √area, every card taken to be the same size): 1.3 or nearer
-  gets `maxZoom`, 2.2 (as cards are usually held) zoom 1, 5.5 or farther the widest look.
+  `zoomForDistance`, distance in card heights: the height is the world's depth, the width only how far it reaches
+  sideways): 1.5 or nearer gets `maxZoom`, 2.55 (as cards are usually held) zoom 1, 6.4 or farther the widest.
 - *Pan*: the widest centred view reaches ±1.98 from the cabin; the bluff (x < −2.16) and the far right lie
   beyond it and come into view only with the window slid over (`pan`), the cabin by the slab's edge.
 - *What is there*: home (|x| < 1.25) is the first world unchanged. West of it meadows, woods and a knoll;

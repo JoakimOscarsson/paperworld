@@ -215,7 +215,7 @@ function bindControls(): void {
     const z = content.zoomInfo;
     const c = z?.circle;
     $('zoomNote').textContent = z && c
-      ? `card ${z.distance.toFixed(1)} sizes away → zoom ${z.zoom.toFixed(2)}× (${z.min.toFixed(2)}–${z.max.toFixed(2)}) · circle ${c.at === null ? 'none' : 'at ' + c.at.toFixed(2)} (${c.found} of ${c.found + c.none} frames, last ${c.confidence.toFixed(2)} sure) → cabin at ${((1 - z.pan) / 2).toFixed(2)}`
+      ? `card ${z.distance.toFixed(1)} heights away → zoom ${z.zoom.toFixed(2)}× (${z.min.toFixed(2)}–${z.max.toFixed(2)}) · circle ${c.at === null ? 'none' : 'at ' + c.at.toFixed(2)} (${c.found} of ${c.found + c.none} frames, last ${c.confidence.toFixed(2)} sure) → cabin at ${((1 - z.pan) / 2).toFixed(2)}`
       : '';
   }, 500);
   $('bench').addEventListener('click', () => runBenchmark(30));
