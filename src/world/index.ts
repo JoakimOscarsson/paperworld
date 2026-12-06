@@ -100,6 +100,8 @@ function landBox(it: { prop: Prop; at: { x: number; z: number }; rot: number }, 
 /** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
 const LIVE_UNSEEN_S = 60;
 
+const hazeC = new THREE.Color(), WHITE = new THREE.Color(1, 1, 1), hazeRGB = { r: 1, g: 1, b: 1 };
+
 export function createWorld(): World {
   const root = new THREE.Group();
   root.name = 'world';
@@ -199,7 +201,8 @@ export function createWorld(): World {
   const wetness = new Wetness();
   // the fire's and the lanterns' light, added by the materials themselves (glow.ts)
   const glow = new GlowLights();
-  shadowSync.onBeforeRender = () => {
+  shadowSync.onBeforeRender = (_r, _s, camera) => {
+    paper.setHaze(camera, cloudShadows.worldToCard.copy(root.matrixWorld).invert(), DEPTH * 0.85);
     cloudShadows.worldToCard.copy(root.matrixWorld).invert();
     wetness.up.value.copy(sky.up).transformDirection(root.matrixWorld);
     snow.slabUp.value.set(0, 1, 0).transformDirection(bridge.surface.matrixWorld);
@@ -695,6 +698,10 @@ export function createWorld(): World {
     // paper-coloured while folded; the real colours come in as it swings out
     paper.mix.value = 1 - smooth(0, 0.22, p);
     paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
+    // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
+    hazeC.copy(sky.hemi.color).lerp(WHITE, 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
+    hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
+    paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * (0.24 + 0.12 * clouds.overcast + 0.25 * rainFelt));
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;

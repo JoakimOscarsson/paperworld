@@ -148,7 +148,8 @@ export function cabin(): Prop {
   const zf = D / 2 + r + 0.002;
   for (const s of [-1, 1]) b.add(box(0.008, 0.1, 0.01), M.trim, xf([dx + s * 0.033, f + 0.05, zf + 0.001]));
   b.add(box(0.074, 0.01, 0.01), M.trim, xf([dx, f + 0.1, zf + 0.001]));
-  const glass = mat('#2a2622', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.3 });
+  // (by day the panes take the sky's light: slate, glinting, not holes)
+  const glass = mat('#3d4c5a', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.12, metalness: 0.2 });
   b.add(box(0.046, 0.038, 0.008), glass, xf([0.075, f + 0.08, zf]));
   b.add(box(0.05, 0.005, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
   b.add(box(0.005, 0.042, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
