@@ -9,7 +9,7 @@ import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
 import { BLUFF, LAND, LAND_WIDTH, SITES, STREAM, bluffAt, cliffZ, ground, pathDist, streamDist, streamX, wildness, woods, type View } from './terrain';
 import { textures } from './textures';
-import { GROUND, STYLE, translucent } from './style';
+import { GRASS, GROUND, STYLE, translucent } from './style';
 import type { SeasonState } from './season';
 import { birchTree, birchTreeLite, pineTree, pineTreeLite, spruceTree, spruceTreeLite, type TreeGeo } from './trees';
 
@@ -1146,25 +1146,53 @@ export function cliff(): Scatter {
  * not sway (too many for a spring each, and too short to show it).
  */
 export function turf(): Scatter {
-  const pos: number[] = [], nor: number[] = [];
+  const pos: number[] = [], nor: number[] = [], uvs: number[] = [];
   const B = rng(31);
-  for (let i = 0; i < 3; i++) {
-    const a = (i / 3) * 6.283 + B(), lean = 0.2 + 0.4 * B(), w = 0.09;
-    const ox = Math.cos(a), oz = Math.sin(a), sx = -oz * w, sz = ox * w;
-    const base = [ox * 0.08, 0, oz * 0.08], tip = [ox * (0.08 + lean), 1, oz * (0.08 + lean)];
-    const l = [base[0] - sx, 0, base[2] - sz], r = [base[0] + sx, 0, base[2] + sz];
-    pos.push(...l, ...r, ...tip, ...l, ...tip, ...r);
-    for (let k = 0; k < 6; k++) nor.push(ox * 0.3, 1, oz * 0.3);
+  const tri = (p: number[], q: number[], r: number[], n: number[], uv: number[][] = [[0, 0], [0, 0], [0, 0]]) => {
+    // both ways round: seen from either side, lit the same
+    pos.push(...p, ...q, ...r, ...p, ...r, ...q);
+    uvs.push(...uv[0], ...uv[1], ...uv[2], ...uv[0], ...uv[2], ...uv[1]);
+    for (let k = 0; k < 6; k++) nor.push(...n);
+  };
+  if (GRASS === 'cards') {
+    // two crossed upright cards, a unit wide and high: the blades are in the texture
+    for (const a of [0.3, 0.3 + Math.PI / 2]) {
+      const x = Math.cos(a) * 0.5, z = Math.sin(a) * 0.5, n = [0, 1, 0];
+      tri([-x, 0, -z], [x, 0, z], [x, 1, z], n, [[0, 0], [1, 0], [1, 1]]);
+      tri([-x, 0, -z], [x, 1, z], [-x, 1, -z], n, [[0, 0], [1, 1], [0, 1]]);
+    }
+  } else if (GRASS === 'blades') {
+    // a clump of thin blades, each bending over its own way
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * 6.283 + B() * 1.2, lean = 0.35 + 0.6 * B(), tall = 0.65 + 0.35 * B(), w = 0.03 + 0.012 * B();
+      const ox = Math.cos(a), oz = Math.sin(a), sx = -oz * w, sz = ox * w, n = [ox * 0.35, 1, oz * 0.35];
+      const at = (t: number) => [ox * (0.06 + lean * t * t), tall * (t - 0.22 * t * t * lean), oz * (0.06 + lean * t * t)];
+      const p0 = at(0), p1 = at(0.55), p2 = at(1);
+      const l0 = [p0[0] - sx, p0[1], p0[2] - sz], r0 = [p0[0] + sx, p0[1], p0[2] + sz], l1 = [p1[0] - sx * 0.7, p1[1], p1[2] - sz * 0.7], r1 = [p1[0] + sx * 0.7, p1[1], p1[2] + sz * 0.7];
+      tri(l0, r0, r1, n);
+      tri(l0, r1, l1, n);
+      tri(l1, r1, p2, n);
+    }
+  } else {
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * 6.283 + B(), lean = 0.2 + 0.4 * B(), w = 0.09;
+      const ox = Math.cos(a), oz = Math.sin(a), sx = -oz * w, sz = ox * w;
+      const base = [ox * 0.08, 0, oz * 0.08], tip = [ox * (0.08 + lean), 1, oz * (0.08 + lean)];
+      tri([base[0] - sx, 0, base[2] - sz], [base[0] + sx, 0, base[2] + sz], tip, [ox * 0.3, 1, oz * 0.3]);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   geo.normalizeNormals();
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
-  const greens = ['#7d8f4c', '#8e9a56', '#6f8344', '#96a05a'].map((c) => new THREE.Color(c));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  const cards = GRASS === 'cards', fine = GRASS === 'blades';
+  // (how many are tried; the cards and clumps each stand for several blades)
+  const TRIES = cards ? 11000 : fine ? 15000 : 26000;
+  const greens = (GRASS === 'spikes' ? ['#7d8f4c', '#8e9a56', '#6f8344', '#96a05a'] : ['#6f8344', '#7a8a48', '#657a3e', '#84904e']).map((c) => new THREE.Color(c));
   const R = rng(47);
   const items: ScatterItem[] = [];
-  for (let t = 0; t < 26000; t++) {
+  for (let t = 0; t < TRIES; t++) {
     const lx = (R() - 0.5) * 2.7, lz = -0.36 + R() * 1.05;
     const h = 0.006 + R() * 0.008, rot = R() * 6.28, c = greens[Math.floor(R() * 4)];
     if (pathDist(lx, lz) < 0.024 || near(lx, lz, SITES.fire, 0.07) || near(lx, lz, SITES.door, 0.045)) continue;
@@ -1173,10 +1201,41 @@ export function turf(): Scatter {
     if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     // thin under the woods at the back
     if (lz < -0.17 && hash2(lx * 3.1, lz * 2.7) < 0.55) continue;
-    items.push({ lx, lz, rot, s: [h * 1.5, h, h * 1.5], r: 0.004, appearAt: 0.6 + hash2(lx, lz) * 0.2, sink: 0.05, color: c, minZoom: 0.55 + 0.6 * hash2(lz, lx) });
+    const sw = cards ? 0.022 + h : fine ? h * 1.25 : h * 1.5, sh = cards ? h * 1.25 : fine ? h * 1.2 : h;
+    items.push({ lx, lz, rot, s: [sw, sh, sw], r: 0.004, appearAt: 0.6 + hash2(lx, lz) * 0.2, sink: 0.05, color: c, minZoom: 0.55 + 0.6 * hash2(lz, lx) });
   }
   const m = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
+  if (cards) {
+    m.map = bladesTexture();
+    m.alphaTest = 0.4;
+    m.alphaToCoverage = true;
+  }
   return new Scatter([{ geo, mat: m, shadow: false }], items, 0.15);
+}
+
+/** A card's worth of grass: thin blades fanning up from its lower edge, cut out (the rest see-through). */
+function bladesTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d')!;
+  const R = rng(61);
+  for (let i = 0; i < 26; i++) {
+    const x0 = 12 + R() * 232, lean = (R() - 0.5) * 70, h = 60 + R() * 62, w = 3.5 + R() * 3;
+    const tipX = x0 + lean, tipY = 128 - h, midX = x0 + lean * 0.3, midY = 128 - h * 0.6;
+    const shade = 200 + Math.floor(R() * 55);
+    g.fillStyle = `rgb(${shade},${shade},${shade})`;
+    g.beginPath();
+    g.moveTo(x0 - w, 128);
+    g.quadraticCurveTo(midX - w * 0.6, midY, tipX, tipY);
+    g.quadraticCurveTo(midX + w * 0.6, midY, x0 + w, 128);
+    g.closePath();
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
 }
 
 /** Something grass grows up against (landscape coordinates): a round thing, or a box. */
@@ -1185,9 +1244,10 @@ export type Fringe = { lx: number; lz: number; r: number } | { x0: number; x1: n
 export function tufts(fringe: Fringe[] = []): Scatter {
   const B = rng(11);
   const pos: number[] = [], nor: number[] = [];
-  const BLADES = 7;
+  const FINE = GROUND && GRASS !== 'spikes';
+  const BLADES = FINE ? 9 : 7;
   for (let i = 0; i < BLADES; i++) {
-    const a = (i / BLADES) * 6.283 + B() * 0.6, lean = 0.25 + 0.5 * B(), tall = 0.6 + 0.4 * B(), w = 0.05 + 0.03 * B();
+    const a = (i / BLADES) * 6.283 + B() * 0.6, lean = (FINE ? 0.4 : 0.25) + 0.5 * B(), tall = 0.6 + 0.4 * B(), w = FINE ? 0.022 + 0.014 * B() : 0.05 + 0.03 * B();
     const ox = Math.cos(a), oz = Math.sin(a), sx = -oz, sz = ox;
     // the blade's spine: up and outwards, further out the higher; its width tapering to the tip
     const ring = [0, 0.4, 0.75, 1].map((t) => {

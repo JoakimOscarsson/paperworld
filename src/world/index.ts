@@ -34,7 +34,7 @@ import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
 import { GroundBlend } from './groundBlend';
-import { GROUND, LIGHT, STYLE, UNIFIED } from './style';
+import { GRASS, GROUND, LIGHT, STYLE, UNIFIED } from './style';
 import { groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -166,7 +166,7 @@ export function createWorld(): World {
     for (const it of stones.all) if (Math.abs(it.lx) < 1.4 && it.s[0] > 0.012) fringe.push({ lx: it.lx, lz: it.lz, r: Math.max(it.s[0], it.s[2]) * 0.8 });
   }
   const grass = tufts(fringe);
-  const lawn = GROUND ? turf() : null;
+  const lawn = GROUND && GRASS !== 'lawn' ? turf() : null;
   const scatters: Scatter[] = [...trees, stones, cliff(), grass, ...(lawn ? [lawn] : [])];
 
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke

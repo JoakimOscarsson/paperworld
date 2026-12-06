@@ -38,6 +38,17 @@ export const LIGHT = Math.max(0, Math.min(3, Math.round(Number(params?.get('ligh
  * chips lie round the chopping block; moss at the foot of rocks; and things shade the ground they touch more.
  */
 export const GROUND = !!params?.has('ground');
+/**
+ * With `&ground`, how the meadow's short grass is made (`&grass=`):
+ *  - `spikes`: one flat triangle a blade (the first attempt)
+ *  - `blades`: clumps of thin blades that bend over
+ *  - `cards`: small upright cards, each a cut-out of many thin blades
+ *  - `lawn`: the terrain drawn in a few raised layers with a blade pattern cut out of each
+ * The taller tufts get thinner, more bent blades in all but `spikes`.
+ */
+export type Grass = 'spikes' | 'blades' | 'cards' | 'lawn';
+const g = params?.get('grass');
+export const GRASS: Grass = g === 'blades' || g === 'cards' || g === 'lawn' ? g : 'spikes';
 /** Nothing of the mock-ups: as it is. */
 export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND;
 
