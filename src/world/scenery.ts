@@ -75,7 +75,11 @@ const M = {
   plank: mat('#866a4e', { map: T.wood, tile: 9 }),
   plank2: mat('#765d45', { map: T.wood, tile: 9 }),
   door: mat('#4f3c2b', { map: T.wood, tile: 12 }),
-  roof: mat('#5f544b', { map: T.shingle, tile: 7 }),
+  // roofs are boards, each its own shade (roofSlope)
+  roof: mat('#5f544b'),
+  roof2: mat('#675b50'),
+  roof3: mat('#574d45'),
+  roofDark: mat('#3a332e'),
   stone: mat('#8d8880', { map: T.stone, tile: 12 }),
   stone2: mat('#77736c', { map: T.stone, tile: 12 }),
   iron: mat('#33302d', { metalness: 0.5, roughness: 0.55 }),
@@ -88,6 +92,36 @@ const M = {
 };
 
 /** Gable roof with its ridge along x over walls `w` × `d` whose tops are at `top`. Returns the ridge height. */
+const roofR = rng(19);
+/**
+ * One slope of a roof, in the frame it lies in: x across it (`w` wide), z down it (`len` long, the eave at
+ * z = `down` · len / 2), y out of it. Wooden shingles: small, thin, many. Each course shows about half the
+ * length of its shingles (the rest is under the course above), sits half a shingle across from the one below
+ * so the joints never line up, and ends in a slightly ragged line; every shingle has its own width and one of
+ * three close shades. What reads is the fine stepped texture of the courses, not single pieces.
+ */
+function roofSlope(b: Builder, w: number, len: number, _th: number, down: number): void {
+  const show = len / Math.max(3, Math.round(len / Math.min(0.0125, len / 3)));
+  const courses = Math.round(len / show);
+  const wide = Math.min(0.017, w / 4), thick = show * 0.16;
+  // (a dark sheet under them, so no gap between shingles shows through)
+  b.add(box(w * 0.99, thick, len * 0.99), M.roofDark, xf([0, -thick * 0.5, 0]));
+  for (let i = 0; i < courses; i++) {
+    // from the eave up, so each course lies on the one below it
+    const zc = down * (len / 2 - (i + 0.5) * show);
+    let x = -w / 2 - (i % 2 ? wide * 0.5 : 0) - roofR() * wide * 0.3;
+    while (x < w / 2) {
+      const bw = wide * (0.7 + 0.6 * roofR()), x0 = Math.max(x, -w / 2), x1 = Math.min(x + bw, w / 2);
+      x += bw;
+      if (x1 - x0 < wide * 0.25) continue;
+      const ragged = (roofR() - 0.5) * 0.3 * show, l = show * 1.9;
+      const m = [M.roof, M.roof2, M.roof3][Math.floor(roofR() * 3)];
+      // its lower end out over the course below, its upper end under the course above
+      b.add(box(x1 - x0 - 0.0006, thick, l), m, xf([(x0 + x1) / 2, thick * 0.9, zc - down * (l / 2 - show / 2 - ragged)], [-down * 0.11, 0, 0]));
+    }
+  }
+}
+
 function gableRoof(b: Builder, w: number, d: number, top: number, rise: number, gableMat: THREE.Material, over = 0.045): number {
   const tri = new THREE.Shape([new THREE.Vector2(-d / 2, 0), new THREE.Vector2(d / 2, 0), new THREE.Vector2(0, rise)]);
   const gable = new THREE.ExtrudeGeometry(tri, { depth: 0.02, bevelEnabled: false }).translate(0, 0, -0.01).rotateY(Math.PI / 2);
@@ -98,7 +132,7 @@ function gableRoof(b: Builder, w: number, d: number, top: number, rise: number, 
   const rw = w + 2 * over, th = 0.012;
   for (const s of [-1, 1]) {
     b.within(xf([0, ridgeY - (Math.sin(a) * L) / 2, (s * Math.cos(a) * L) / 2], [s * a, 0, 0]), () => {
-      b.add(box(rw, th, L), M.roof);
+      roofSlope(b, rw, L, th, s);
       // barge boards along the gable edges
       for (const e of [-1, 1]) b.add(box(0.008, th + 0.012, L), M.plank2, xf([(e * rw) / 2, -0.003, 0]));
     });
@@ -471,25 +505,31 @@ export function cherry(): Prop {
     const a = R() * 6.28, d = 0.012 + R() * 0.03, r = 0.027 + R() * 0.014;
     const c: [number, number, number, number] = [Math.cos(a) * d, 0.112 + R() * 0.035, Math.sin(a) * d, r];
     centres.push(c);
-    const g = new THREE.IcosahedronGeometry(1, 2);
-    // lumpy, not smooth balls
+    // a few big facets each, like the other trees' pads: lighter on top, darker underneath and from lump to lump
+    const g = mergeVertices(new THREE.IcosahedronGeometry(1, 1).deleteAttribute('normal').deleteAttribute('uv'));
     const p = g.attributes.position;
     for (let k = 0; k < p.count; k++) {
-      const v = new THREE.Vector3().fromBufferAttribute(p, k);
-      v.multiplyScalar(0.85 + 0.3 * Math.abs(Math.sin(v.x * 7.1 + i) * Math.cos(v.y * 6.3 + v.z * 5.7)));
-      p.setXYZ(k, v.x, v.y, v.z);
+      const j = 0.82 + 0.36 * R();
+      p.setXYZ(k, p.getX(k) * j, p.getY(k) * j, p.getZ(k) * j);
     }
-    g.computeVertexNormals();
-    lumps.push(g.scale(r, r * 0.8, r).translate(c[0], c[1], c[2]).toNonIndexed());
+    const flat = g.toNonIndexed().rotateY(R() * 6.28);
+    flat.computeVertexNormals();
+    const shade = 0.86 + 0.22 * R(), fp = flat.attributes.position;
+    const col = new Float32Array(fp.count * 3);
+    for (let k = 0; k < fp.count; k++) col.fill(shade * (0.9 + 0.2 * Math.max(-1, Math.min(1, fp.getY(k)))), k * 3, k * 3 + 3);
+    flat.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    lumps.push(flat.scale(r, r * 0.8, r).translate(c[0], c[1], c[2]));
   }
   const leafGeo = mergeGeometries(lumps)!;
   const blossomGeo = leafGeo.clone().translate(0, -0.125, 0).scale(1.05, 1.05, 1.05).translate(0, 0.125, 0);
   const leafMat = mat('#5d8a3e', { map: T.grass, roughness: 0.9 });
-  Object.assign(leafMat.userData, { season: 'cherry', leafCell: 420, porosity: 0.35, wetGloss: 0.7 });
+  Object.assign(leafMat.userData, { season: 'cherry', leafCell: 170, porosity: 0.35, wetGloss: 0.7 });
+  leafMat.vertexColors = true;
   const blossomMat = mat('#f4cbd8', { map: T.grass, roughness: 0.8 });
-  Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 460, porosity: 0.2 });
+  Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 190, porosity: 0.2 });
+  blossomMat.vertexColors = true;
   const crown = new THREE.Group();
-  for (const [geo, m, kind, cell] of [[leafGeo, leafMat, 'cherry', 420], [blossomGeo, blossomMat, 'blossom', 460]] as const) {
+  for (const [geo, m, kind, cell] of [[leafGeo, leafMat, 'cherry', 170], [blossomGeo, blossomMat, 'blossom', 190]] as const) {
     const mesh = new THREE.Mesh(geo, m);
     mesh.castShadow = mesh.receiveShadow = true;
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -551,7 +591,7 @@ export function well(): Prop {
   const postH = 0.065;
   for (const s of [-1, 1]) b.add(box(0.004, postH, 0.004), M.plank2, xf([s * (R + 0.002), postH / 2, 0]));
   // a little roof over the windlass
-  for (const s of [-1, 1]) b.add(box(2 * R + 0.02, 0.0025, 0.026), M.roof, xf([0, postH + 0.006, s * 0.011], [s * 0.5, 0, 0]));
+  for (const s of [-1, 1]) b.within(xf([0, postH + 0.006, s * 0.011], [s * 0.5, 0, 0]), () => roofSlope(b, 2 * R + 0.02, 0.026, 0.0032, s));
   const g = b.build();
   const wood = M.plank, dark = M.iron;
   const crank = new THREE.Group();
@@ -619,7 +659,7 @@ export function windmill(): Prop {
   const house = new Builder();
   const W = 0.055, D = 0.06, H0 = 0.078, H1 = 0.168;
   house.add(box(W, H1 - H0, D), M.plank, xf([0, (H0 + H1) / 2, 0]));
-  for (const s of [-1, 1]) house.add(box(W + 0.008, 0.003, D * 0.6), M.roof, xf([0, H1 + 0.006, s * D * 0.22], [s * 0.45, 0, 0]));
+  for (const s of [-1, 1]) house.within(xf([0, H1 + 0.006, s * D * 0.22], [s * 0.45, 0, 0]), () => roofSlope(house, W + 0.008, D * 0.6, 0.0036, s));
   house.add(box(W + 0.006, 0.003, 0.012), M.roof, xf([0, H1 + 0.012, 0]));
   house.add(box(0.014, 0.024, 0.002), M.door, xf([0, H0 + 0.015, -D / 2 - 0.001]));
   for (let i = 0; i < 8; i++) house.add(box(0.016, 0.002, 0.005), M.plank2, xf([0, H0 - 0.004 - i * 0.009, -D / 2 - 0.008 - i * 0.006], [0.6, 0, 0]));
@@ -684,7 +724,11 @@ export function kennel(): Prop {
   const gable = new THREE.ExtrudeGeometry(tri, { depth: t, bevelEnabled: false }).translate(0, 0, -t / 2);
   for (const s of [-1, 1]) b.add(gable, M.plank2, xf([0, wallH, s * (d / 2 - t / 2)]));
   const over = 0.006, a = Math.atan2(rise, w / 2), L = (w / 2 + over) / Math.cos(a);
-  for (const s of [-1, 1]) b.add(box(L, 0.0028, d + 0.012), M.roof, xf([(s * Math.cos(a) * L) / 2, wallH + rise + 0.0016 - (Math.sin(a) * L) / 2, 0], [0, 0, -s * a]));
+  for (const s of [-1, 1])
+    b.within(xf([(s * Math.cos(a) * L) / 2, wallH + rise + 0.0016 - (Math.sin(a) * L) / 2, 0], [0, 0, -s * a]), () =>
+      // (its slope runs along x: turned so the boards' z is that)
+      b.within(xf([0, 0, 0], [0, Math.PI / 2, 0]), () => roofSlope(b, d + 0.012, L, 0.0034, s)),
+    );
   const g = b.build();
   g.userData.footprint = [{ x: 0, z: 0, hx: w / 2 + 0.002, hz: d / 2 + 0.002 }] satisfies Footprint[];
   g.userData.blocks = [{ x: 0, z: 0, hx: w / 2, hz: d / 2, h: wallH + rise * 0.6 }] satisfies Block[];
@@ -993,14 +1037,25 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   return out;
 }
 
-/** A boulder: a lumpy ball, flat underneath (`detail` 2, or 1 for the light one). */
+/**
+ * A boulder: a block of stone broken along a few planes, flat underneath: big flat faces meeting in hard
+ * edges, like everything else here (`detail` 1, or 0 for the light one).
+ */
 function boulder(detail: number): THREE.BufferGeometry {
   const geo = mergeVertices(new THREE.IcosahedronGeometry(1, detail).deleteAttribute('normal').deleteAttribute('uv'));
   const pos = geo.attributes.position;
+  const R = rng(5 + detail);
+  // where it broke: planes that cut the ball's lumps off, most of them on its upper half
+  const cuts: [THREE.Vector3, number][] = [];
+  for (let i = 0; i < (detail ? 7 : 3); i++) cuts.push([new THREE.Vector3(R() - 0.5, R() * 0.9 - 0.15, R() - 0.5).normalize(), 0.62 + 0.26 * R()]);
+  const v = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const k = 1 + 0.18 * Math.sin(x * 3.1 + y * 1.7) * Math.cos(z * 2.3 - y) + 0.08 * Math.sin(x * 7 + z * 5);
-    pos.setXYZ(i, x * k, Math.max(y * k, -0.4), z * k);
+    v.fromBufferAttribute(pos, i).multiplyScalar(0.88 + 0.3 * R());
+    for (const [n, d] of cuts) {
+      const over = v.dot(n) - d;
+      if (over > 0) v.addScaledVector(n, -over);
+    }
+    pos.setXYZ(i, v.x, Math.max(v.y, -0.4), v.z);
   }
   geo.computeVertexNormals();
   // the stone's grain laid on each face from the side it mostly faces (a wrap round the whole rock tears
@@ -1070,7 +1125,7 @@ export function rocks(): Scatter {
     if (b.on > 0.05 || roll > b.talus * 1.6 + 0.05) continue;
     add(lx, lz, 0.018 + size * (0.025 + 0.07 * b.talus), 0.55 + W() * 0.15, W);
   }
-  return new Scatter([{ geo: boulder(2), lite: boulder(1), mat: mat('#ffffff', { map: T.stone, roughness: 0.95 }), shadow: true }], items, 0.15);
+  return new Scatter([{ geo: boulder(1), lite: boulder(0), mat: mat('#ffffff', { map: T.stone, roughness: 0.95 }), shadow: true }], items, 0.15);
 }
 
 /**
