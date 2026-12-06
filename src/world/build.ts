@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { STYLE } from './style';
+import { STYLE, UNIFIED } from './style';
 
 type V3 = [number, number, number];
 
@@ -126,7 +126,7 @@ export class Builder {
         const pos = merged.attributes.position;
         const col = new Float32Array(pos.count * 3);
         for (let i = 0; i < pos.count; i++) {
-          const k = (1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H)) * (STYLE === 'unified' ? 1.22 : 1);
+          const k = (1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H)) * (UNIFIED ? 1.22 : 1);
           col[i * 3] = tint.r * k;
           col[i * 3 + 1] = tint.g * k;
           col[i * 3 + 2] = tint.b * k;

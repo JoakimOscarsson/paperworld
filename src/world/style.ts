@@ -18,9 +18,14 @@
  */
 import type { Material } from 'three';
 
-export type Style = 'now' | 'faceted' | 'soft' | 'luminous' | 'unified';
-const asked = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('style') : null;
-export const STYLE: Style = asked === 'faceted' || asked === 'soft' || asked === 'luminous' || asked === 'unified' ? asked : 'now';
+export type Style = 'now' | 'faceted' | 'soft' | 'luminous';
+const params = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+const asked = params?.get('style') ?? null;
+export const STYLE: Style = asked === 'faceted' || asked === 'soft' || asked === 'luminous' ? asked : 'now';
+/** The unified palette (`?style=unified`, or `&unified` with any of the looks): colour only, see above. */
+export const UNIFIED = asked === 'unified' || !!params?.has('unified');
+/** Nothing of the mock-ups: as it is. */
+export const PLAIN = STYLE === 'now' && !UNIFIED;
 
 /**
  * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,

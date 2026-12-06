@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cyl, rng } from './build';
-import { STYLE } from './style';
+import { STYLE, PLAIN } from './style';
 
 type Rand = () => number;
 
@@ -99,7 +99,7 @@ function shadeCrown(l: THREE.BufferGeometry): void {
     const out = Math.min(1, Math.hypot(p.getX(i), p.getZ(i)) / reach[band(p.getY(i))]);
     const up = (p.getY(i) - y0) / span;
     // (mock-ups, style.ts: lighter crowns, nearer the ground's brightness)
-    const k = (STYLE === 'now' ? 0.5 + 0.5 * out * out : (0.72 + 0.28 * out * out) * 1.5) * (0.8 + 0.25 * up);
+    const k = (PLAIN ? 0.5 + 0.5 * out * out : (0.72 + 0.28 * out * out) * 1.5) * (0.8 + 0.25 * up);
     // (luminous: a gradient up the crown, deep and blue-green below, light and yellow above)
     const g = STYLE === 'luminous' ? [0.8 + 0.5 * up, 0.9 + 0.3 * up, 1.15 - 0.55 * up] : [1, 1, 1];
     c.setXYZ(i, c.getX(i) * k * g[0], c.getY(i) * k * g[1], c.getZ(i) * k * g[2]);
