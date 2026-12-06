@@ -35,6 +35,11 @@ export class SyntheticScene {
   readonly gt = new Float64Array(8);
   speed = 1;
   tilt = 1;
+  /**
+   * A worse (or different) camera, for testing calibration: sensor noise (0.07 is the default webcam),
+   * contrast (1 = as drawn; lower squeezes towards mid grey) and light (1 = as lit; lower is dimmer).
+   */
+  camera = { noise: 0.07, contrast: 1, light: 1 };
   occlusion = true;
   blips = true;
 
@@ -220,8 +225,17 @@ export class SyntheticScene {
       ctx.fill();
     }
 
-    // sensor noise
-    ctx.globalAlpha = 0.07;
+    // the camera: flat contrast and dim light, then sensor noise
+    const cam = this.camera;
+    if (cam.contrast < 1) {
+      ctx.fillStyle = `rgba(128,128,128,${1 - cam.contrast})`;
+      ctx.fillRect(0, 0, this.W, this.H);
+    }
+    if (cam.light < 1) {
+      ctx.fillStyle = `rgba(0,0,0,${1 - cam.light})`;
+      ctx.fillRect(0, 0, this.W, this.H);
+    }
+    ctx.globalAlpha = cam.noise;
     ctx.drawImage(this.noise, -((this.rnd() * 64) | 0), -((this.rnd() * 64) | 0));
     ctx.globalAlpha = 1;
 

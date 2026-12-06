@@ -28,6 +28,7 @@ export class QuadDetector {
   params = {
     radiusFrac: 1 / 32, // adaptive-threshold window radius as a fraction of width
     offset: 8, // pixel must be this much darker than its neighbourhood mean
+    minContrast: 20, // least contrast between the line and the paper on both sides (camcal.ts tunes it)
     close: true,
     minSideFrac: 0.1, // minimum rectangle side as a fraction of min(W,H)
     strictAngleDev: 22,
@@ -427,7 +428,7 @@ export class QuadDetector {
     const med = (a: number[]) => a.sort((p, q) => p - q)[a.length >> 1];
     const mLine = med(lines), mA = med(near), mB = med(far);
     const contrast = Math.min(mA, mB) - mLine;
-    if (contrast < 20) return this.reject(hole, 11, k);
+    if (contrast < this.params.minContrast) return this.reject(hole, 11, k);
     const balance = Math.min(mA, mB) / Math.max(1, Math.max(mA, mB));
 
     const strict = maxDev <= this.params.strictAngleDev && minSup >= 0.85 && fill >= 0.88 && balance >= 0.7;

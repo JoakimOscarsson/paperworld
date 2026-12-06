@@ -10,6 +10,7 @@ import { ContentHost } from './content';
 import { PaperColorSampler } from './paperColor';
 import { DebugRecorder } from './debugRecorder';
 import { FocalEstimator } from './focal';
+import { PhotometricCalibrator } from './camcal';
 import { homographyFromCorners, bestRotationDist } from './geometry';
 import type { Gray } from './image';
 
@@ -42,12 +43,14 @@ interface Settings {
   rain: number;
   /** Fair-weather cloud cover for the 3D world, 0..1. */
   clouds: number;
+  /** Tune the tracker's thresholds to the camera's noise and contrast (camcal.ts). */
+  autoCal: boolean;
 }
 const defaults: Settings = {
   source: 'camera', deviceId: '', camRes: '640x480', capture: 'gpu', procW: 640,
   synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true,
   mirror: true, smooth: true, syncView: true, debug: true, binary: false, content: true,
-  timeOfDay: 14, dayCycle: false, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3,
+  timeOfDay: 14, dayCycle: false, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3, autoCal: true,
 };
 const settings: Settings = { ...defaults };
 try {
@@ -84,6 +87,10 @@ const paperColor = new PaperColorSampler();
 const recorder = new DebugRecorder();
 /** Learns the camera's focal length from the tracked rectangle (see focal.ts). */
 const focal = new FocalEstimator(tracker.params.focalFrac);
+/** Learns the camera's noise and contrast and tunes the thresholds to them (see camcal.ts). */
+const photo = new PhotometricCalibrator();
+const DEFAULT_PHOTO = { offset: tracker.detector.params.offset, minContrast: tracker.detector.params.minContrast, minThr: tracker.edges.minThr };
+let photoFrame = 0;
 const hud = $('hud');
 const notice = $('notice');
 // Smoothing runs in processing px (so it behaves the same at any video resolution). beta 0.3 keeps
@@ -174,6 +181,7 @@ const DEFAULT_FOCAL = tracker.params.focalFrac;
 /** Switches the focal estimate to this camera / file, restoring what was learned for it before. */
 function setFocalSource(id: string): void {
   focal.useCamera(id);
+  photo.useCamera(id);
   tracker.params.focalFrac = focal.focalFrac;
 }
 
@@ -302,6 +310,16 @@ async function startSource(): Promise<void> {
     await video.play();
     await listDevices();
     const track = stream.getVideoTracks()[0];
+    // let the camera keep focus, exposure and white balance adjusting by themselves where it can (some
+    // default to fixed values, which suit neither a hand-held card nor changing light)
+    try {
+      const caps = (track.getCapabilities?.() ?? {}) as Record<string, unknown>;
+      const want: Record<string, string> = {};
+      for (const k of ['focusMode', 'exposureMode', 'whiteBalanceMode']) if (Array.isArray(caps[k]) && (caps[k] as string[]).includes('continuous')) want[k] = 'continuous';
+      if (Object.keys(want).length) await track.applyConstraints({ advanced: [want as MediaTrackConstraintSet] });
+    } catch (e) {
+      console.info('camera: could not set continuous focus/exposure', e);
+    }
     setFocalSource('camera:' + (track.label || track.getSettings().deviceId || 'default'));
     const st = stream.getVideoTracks()[0].getSettings();
     showNotice(null);
@@ -461,6 +479,18 @@ async function runPipeline(
     if (!gray) gray = captures[settings.capture === 'gpu' ? 'gpu' : 'cpu'].grab(src, pw, ph, prof);
     prof.end();
 
+    // the thresholds follow the camera's noise and contrast (camcal.ts), measured every few frames
+    if (settings.autoCal) {
+      if (photoFrame++ % 6 === 0) photo.add(gray);
+      const P = photo.params;
+      tracker.detector.params.offset = P.offset;
+      tracker.detector.params.minContrast = P.minContrast;
+      tracker.edges.minThr = P.minThr;
+    } else {
+      tracker.detector.params.offset = DEFAULT_PHOTO.offset;
+      tracker.detector.params.minContrast = DEFAULT_PHOTO.minContrast;
+      tracker.edges.minThr = DEFAULT_PHOTO.minThr;
+    }
     const out = tracker.process(gray, t, prof);
     // learn the focal length from confidently tracked frames (synthetic: its focal is known)
     if (settings.source !== 'synthetic' && out.state === 'tracking' && !out.event && out.corners && out.confidence > 0.8 && out.inlierFrac > 0.9) {
