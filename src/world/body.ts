@@ -658,6 +658,18 @@ export class Body {
   }
 
   /** The planted (or swinging) foot positions, for debug views. */
+  /** The head (hats go on it), and the torso and arm capsules (a thick coat fattens them). */
+  get headObject(): THREE.Mesh {
+    return this.parts.head;
+  }
+  get clothMeshes(): { torso: THREE.Mesh; upper: THREE.Mesh[]; fore: THREE.Mesh[] } {
+    return { torso: this.parts.torso.mesh, upper: this.parts.upper.map((s) => s.mesh), fore: this.parts.fore.map((s) => s.mesh) };
+  }
+  /** The spine's direction (pelvis to neck). */
+  get spine(): THREE.Vector3 {
+    return new THREE.Vector3().subVectors(this.neck, this.pelvis).normalize();
+  }
+
   /** Called when a foot comes down (a footprint), with where and which way it points. */
   onStep: ((at: THREE.Vector3, yaw: number) => void) | null = null;
 

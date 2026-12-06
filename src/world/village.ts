@@ -19,6 +19,7 @@ import { Axe } from './axe';
 import { BODY_RADIUS, HEIGHT, LOOKS } from './body';
 import { Character, type CharacterEnv, type CharacterSites } from './character';
 import { Dog, type KennelSite } from './dog';
+import { WARDROBES } from './outfit';
 import type { Bushes } from './flora';
 import type { SeasonState } from './season';
 import type { Snow } from './snow';
@@ -118,6 +119,9 @@ export class Village {
   /** The berry bushes to forage, and the time of year (set by the world). */
   bushes: Bushes | null = null;
   snow: Snow | null = null;
+  /** Time of year 0..1, and the wind in slab space (set by the world). */
+  seasonT = 0.3;
+  readonly windVec = new THREE.Vector3();
   season: SeasonState | null = null;
   kennel: KennelSite | null = null;
   width = 1;
@@ -127,7 +131,7 @@ export class Village {
   private tmp = new THREE.Vector3();
 
   constructor() {
-    this.people = [new Character(this, 'Tor', LOOKS[0]), new Character(this, 'Ylva', LOOKS[1])];
+    this.people = [new Character(this, 'Tor', LOOKS[0], WARDROBES[0]), new Character(this, 'Ylva', LOOKS[1], WARDROBES[1])];
     // skiing is an outing they take now and then when there is snow, not every time they go out
     this.addEvent({ name: 'ski', chance: 0.08, span: 120, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.day > 0.6 && v.world.rain < 0.2 });
     this.dog = new Dog(this);

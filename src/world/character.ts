@@ -17,6 +17,7 @@
  */
 import * as THREE from 'three';
 import { Body, HEIGHT, type Look } from './body';
+import { Outfit, type Wardrobe } from './outfit';
 import type { Route } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
@@ -221,9 +222,19 @@ export class Character implements Agent {
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
 
-  constructor(readonly village: Village, readonly name: string, look: Look) {
+  /** Seasonal clothes (outfit.ts). */
+  readonly outfit: Outfit;
+
+  constructor(readonly village: Village, readonly name: string, look: Look, wardrobe: Wardrobe) {
     this.body = new Body((x, z) => this.standAt(x, z), look);
     this.object.add(this.body.object);
+    this.outfit = new Outfit(this.body, look, wardrobe);
+    this.object.add(this.outfit.object);
+    // clipped, shaded and wetted with him
+    for (const m of this.outfit.materials) {
+      Object.assign(m.userData, { porosity: 0.9, wetGloss: 0.15, wetSelf: this.body.wet });
+      this.body.materials.push(m);
+    }
     // one clip plane, always there (adding one later would recompile the shaders); far away unless needed
     for (const m of this.body.materials) m.clippingPlanes = [this.clip];
     this.object.visible = false;
@@ -341,7 +352,9 @@ export class Character implements Agent {
   }
 
   private finishFrame(dt: number): void {
-    void dt;
+    const V = this.village;
+    this.outfit.update(dt, V.seasonT, V.season?.cold ?? 0.3, V.windVec, this.object.visible && !this.indoors);
+    if (this.baseColors) this.baseColors[0].copy(this.outfit.tunic);
     this.updateClip();
     this.shade();
     this.drawDebug();
