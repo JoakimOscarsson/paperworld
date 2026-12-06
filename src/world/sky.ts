@@ -68,6 +68,7 @@ export function sunDirection(hours: number, out = new THREE.Vector3(), year = 0.
 }
 
 const tmpC = new THREE.Color();
+const tmpX = new THREE.Vector3(), tmpY = new THREE.Vector3(), tmpZ = new THREE.Vector3(), tmpO = new THREE.Vector3(), tmpP = new THREE.Vector3();
 const WHITE = new THREE.Color(1, 1, 1);
 const tmpRGB = { r: 1, g: 1, b: 1 };
 
@@ -139,8 +140,14 @@ export class Sky {
     }
   }
 
-  /** The part of card space the shadows must cover. */
-  setBounds(centre: THREE.Vector3, radius: number): void {
+  /**
+   * What the shadows are for: `centre` and `radius` (card space) hold everything that casts one (the slab, the
+   * frame, the chains); `box` (min, max; card space) holds what they fall on, the land and what stands on it.
+   * The shadow map is fitted to the box as the light sees it, every frame (`fitShadow`): a shadow's caster is
+   * always straight up the light from where it falls, so nothing is lost and no texels are spent on the air
+   * round the world.
+   */
+  setBounds(centre: THREE.Vector3, radius: number, box?: THREE.Box3): void {
     this.centre.copy(centre);
     this.radius = radius;
     const c = this.light.shadow.camera;
@@ -148,6 +155,51 @@ export class Sky {
     c.right = c.top = radius;
     c.near = 0.05;
     c.far = 2 * radius + 1;
+    c.updateProjectionMatrix();
+    if (box) this.box.copy(box);
+    else this.box.makeEmpty();
+  }
+
+  private box = new THREE.Box3();
+  /** Whether the land is where the box has it (false while the slab is still swinging down: then the shadows cover everything). */
+  tight = false;
+
+  /** Fits the shadow camera's sides to the receivers' box as seen along the light (see `setBounds`). */
+  private fitShadow(): void {
+    const root = this.light.parent;
+    const c = this.light.shadow.camera;
+    if (!this.tight) {
+      if (c.right - c.left < 2 * this.radius) {
+        c.left = c.bottom = -this.radius;
+        c.right = c.top = this.radius;
+        c.updateProjectionMatrix();
+      }
+      return;
+    }
+    if (this.box.isEmpty() || !root) return;
+    // the shadow camera looks from the light at its target with world +y up: its axes, in world space
+    const z = tmpZ.copy(this.dir).transformDirection(root.matrixWorld);
+    const x = tmpX.set(0, 1, 0).cross(z);
+    if (x.lengthSq() < 1e-6) return;
+    x.normalize();
+    const y = tmpY.copy(z).cross(x);
+    const o = tmpO.copy(this.centre).applyMatrix4(root.matrixWorld);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const b = this.box;
+    for (let i = 0; i < 8; i++) {
+      tmpP.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).applyMatrix4(root.matrixWorld).sub(o);
+      const px = tmpP.dot(x), py = tmpP.dot(y);
+      x0 = Math.min(x0, px);
+      x1 = Math.max(x1, px);
+      y0 = Math.min(y0, py);
+      y1 = Math.max(y1, py);
+    }
+    // (the world may be drawn at any size: the camera's own units are the light's parent's)
+    const k = 1 / root.matrixWorld.getMaxScaleOnAxis(), pad = 0.02;
+    c.left = Math.max(-this.radius, x0 * k - pad);
+    c.right = Math.min(this.radius, x1 * k + pad);
+    c.bottom = Math.max(-this.radius, y0 * k - pad);
+    c.top = Math.min(this.radius, y1 * k + pad);
     c.updateProjectionMatrix();
   }
 
@@ -211,6 +263,7 @@ export class Sky {
     h.position.copy(this.up);
     l.target.position.copy(this.centre);
     l.position.copy(this.centre).addScaledVector(this.dir, this.radius + 0.5);
+    this.fitShadow();
     // the bounce comes up from the ground: from below, along real-world up
     this.bounce.target.position.copy(this.centre);
     this.bounce.position.copy(this.centre).addScaledVector(this.up, -(this.radius + 0.5));

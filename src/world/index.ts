@@ -577,7 +577,12 @@ export function createWorld(): World {
     const W = bridge.width;
     // shadows must cover the slab, the chains and the frame of bars on the drawn lines
     // …and the cloud layers above, which overhang the ground (their shadows fall on it)
-    sky.setBounds(new THREE.Vector3(0, -0.1, 0.5), Math.hypot(W * 0.65 + 0.12, 0.75, 0.8));
+    // …falling on the land and what stands on it (the tallest trees and the mill, with room to sway)
+    sky.setBounds(
+      new THREE.Vector3(0, -0.1, 0.5),
+      Math.hypot(W * 0.65 + 0.12, 0.75, 0.8),
+      new THREE.Box3(new THREE.Vector3(-W / 2 - 0.03, -0.5 - BASE - DECK - 0.02, -0.03), new THREE.Vector3(W / 2 + 0.03, -0.5 + Math.min(1, 0.45 * Math.max(1, z)), DEPTH + 0.05)),
+    );
     const heightAt = (x: number, z: number) => bridge.land.heightAt(x, z);
     for (const p of placed) {
       const [x, z] = toSlab(view, p.at.x, p.at.z);
@@ -683,6 +688,7 @@ export function createWorld(): World {
 
   function apply(p: number): void {
     bridge.apply(p);
+    sky.tight = p >= 0.42;
     // paper-coloured while folded; the real colours come in as it swings out
     paper.mix.value = 1 - smooth(0, 0.22, p);
     paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
@@ -704,6 +710,16 @@ export function createWorld(): World {
 
   setAspect(1.4);
   const paper = new PaperTint();
+  // props are shaded at their base through vertex colours (build.ts): whatever else uses one of their
+  // materials needs colours too (white), or it would be drawn black
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.geometry.attributes.color) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (!mats.some((m) => m.vertexColors)) return;
+    const n = mesh.geometry.attributes.position?.count ?? 0;
+    mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+  });
   paper.apply(root);
   cloudShadows.apply(root);
   wetness.apply(root);

@@ -261,6 +261,7 @@ function glowTexture(): THREE.Texture {
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const leanTo = new THREE.Vector3();
 
+const sparkPx = new THREE.Vector2();
 export function campfire(): Prop {
   const b = new Builder();
   for (let i = 0; i < 10; i++) {
@@ -278,19 +279,119 @@ export function campfire(): Prop {
   b.add(cyl(0.013, 0.014, 0.022), M.bark, xf([0.035, 0.011, -0.065]));
   const g = b.build();
 
-  const flameMat = (color: string, opacity: number) =>
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  // the flames: one mesh of nested shells whose vertices lick upwards in the shader, and sparks above it
   const flame = new THREE.Group();
-  flame.position.y = 0.012;
-  const outer = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.05, 10, 1, true).translate(0, 0.025, 0), flameMat('#ff6a14', 0.6));
-  const inner = new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.032, 8, 1, true).translate(0, 0.016, 0), flameMat('#ffd27a', 0.8));
-  const licks = [0, 1, 2].map((i) => {
-    const m = new THREE.Mesh(new THREE.ConeGeometry(0.005, 0.026, 6, 1, true).translate(0, 0.013, 0), flameMat('#ff8a2a', 0.55));
-    const a = (i / 3) * Math.PI * 2;
-    m.position.set(Math.cos(a) * 0.011, 0, Math.sin(a) * 0.011);
-    return m;
-  });
-  flame.add(outer, inner, ...licks);
+  flame.position.y = 0.01;
+  const fireTime = { value: 0 };
+  const shells: THREE.BufferGeometry[] = [];
+  for (const [r, h, k] of [[0.023, 0.088, 0], [0.014, 0.058, 1]] as const) {
+    const sh = new THREE.CylinderGeometry(r * 0.5, r, h, 14, 10, true).translate(0, h / 2, 0);
+    sh.setAttribute('aShell', new THREE.BufferAttribute(new Float32Array(sh.attributes.position.count).fill(k), 1));
+    sh.setAttribute('aHeight', new THREE.BufferAttribute(Float32Array.from({ length: sh.attributes.position.count }, (_, i) => sh.attributes.position.getY(i) / h), 1));
+    shells.push(sh);
+  }
+  const flames = new THREE.Mesh(
+    mergeGeometries(shells),
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: fireTime },
+      vertexShader: /* glsl */ `
+        attribute float aShell;
+        attribute float aHeight;
+        uniform float uTime;
+        varying float vH;
+        varying float vShell;
+        varying float vFacing;
+        varying float vTongue;
+        void main() {
+          float a = atan(position.z, position.x);
+          float t = uTime * (1.0 + 0.25 * aShell);
+          // tongues: the flame is taller here and shorter there, and they wander round and flicker
+          float tongue = 0.62 + 0.38 * sin(a * 3.0 + t * 2.3 + aShell * 2.0) * sin(a * 2.0 - t * 3.7) + 0.16 * sin(a * 5.0 + t * 9.0);
+          float h = aHeight;
+          vec3 p = position;
+          p.y *= tongue;
+          // narrowing to points, swaying more the higher up
+          float taper = 1.0 - h * h;
+          p.xz *= taper * (1.0 + 0.25 * sin(h * 9.0 - t * 11.0 + a * 2.0) * h);
+          p.x += sin(t * 6.3 + h * 7.0) * 0.004 * h;
+          p.z += cos(t * 5.1 + h * 6.0 + 1.3) * 0.004 * h;
+          vH = h;
+          vShell = aShell;
+          vTongue = tongue;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vec3 n = normalize(normalMatrix * vec3(position.x, 0.02, position.z));
+          vFacing = abs(dot(n, normalize(-mv.xyz)));
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vH;
+        varying float vShell;
+        varying float vFacing;
+        varying float vTongue;
+        void main() {
+          // hot and pale at the base, orange, then deep red where it thins out
+          vec3 hot = mix(vec3(1.0, 0.82, 0.42), vec3(1.0, 0.95, 0.72), vShell);
+          vec3 mid = mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.62, 0.14), vShell);
+          vec3 tip = vec3(0.75, 0.1, 0.02);
+          vec3 c = mix(hot, mid, smoothstep(0.05, 0.5, vH));
+          c = mix(c, tip, smoothstep(0.5, 1.0, vH));
+          // a body seen through its middle, thinning to nothing at its outline and its tips
+          float alpha = pow(vFacing, 1.2) * (1.0 - smoothstep(0.55, 1.0, vH)) * smoothstep(0.0, 0.08, vH) * mix(0.75, 0.9, vShell);
+          gl_FragColor = vec4(c * alpha * (0.8 + 0.4 * vTongue), 1.0);
+        }`,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    }),
+  );
+  // sparks: carried up in the heat, weaving, burning out
+  const SPARKS = 14;
+  const sparkGeo = new THREE.BufferGeometry();
+  const sr = rng(77);
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));
+  sparkGeo.setAttribute('aSeed', new THREE.BufferAttribute(Float32Array.from({ length: SPARKS * 3 }, () => sr()), 3));
+  const sparkSize = { value: 1 };
+  const sparks = new THREE.Points(
+    sparkGeo,
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: fireTime, uSize: sparkSize },
+      vertexShader: /* glsl */ `
+        attribute vec3 aSeed;
+        uniform float uTime;
+        uniform float uSize;
+        varying float vLife;
+        void main() {
+          float life = fract(uTime * (0.25 + 0.3 * aSeed.x) + aSeed.y * 7.0);
+          float a = aSeed.z * 6.283 + life * (2.0 + 4.0 * aSeed.x);
+          float r = 0.004 + 0.012 * life * (0.5 + aSeed.y);
+          vec3 p = vec3(cos(a) * r, 0.02 + life * (0.07 + 0.08 * aSeed.z), sin(a) * r);
+          vLife = life;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = uSize * (1.0 - 0.6 * life) / max(0.01, -mv.z);
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vLife;
+        void main() {
+          vec2 q = gl_PointCoord * 2.0 - 1.0;
+          float d = max(0.0, 1.0 - dot(q, q));
+          gl_FragColor = vec4(mix(vec3(1.0, 0.8, 0.4), vec3(1.0, 0.25, 0.05), vLife) * d * d * (1.0 - vLife * vLife), 1.0);
+        }`,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      toneMapped: false,
+    }),
+  );
+  sparks.frustumCulled = false;
+  sparks.onBeforeRender = (renderer, _s, camera) => {
+    // about a thousandth of a land unit across, in pixels at distance 1 (the group's scale is the zoom's)
+    const h = renderer.getDrawingBufferSize(sparkPx).y;
+    sparkSize.value = (0.0022 * sparks.matrixWorld.getMaxScaleOnAxis() * h) / (2 * Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov ?? 50) / 2));
+  };
+  flame.add(flames, sparks);
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false }));
   glow.position.y = 0.03;
   const light = new THREE.PointLight('#ff9440', 0, 0.6, 1);
@@ -322,10 +423,9 @@ export function campfire(): Prop {
       leanTo.copy(up).addScaledVector(wind, 1.6).normalize();
       flame.quaternion.setFromUnitVectors(Y_AXIS, leanTo);
       const fl = 0.85 + 0.15 * Math.sin(t * 15) * Math.sin(t * 6.1 + 1);
-      outer.scale.set(1, fl, 1);
-      inner.scale.set(1, 0.9 + 0.1 * Math.sin(t * 21), 1);
-      outer.rotation.y = t * 2;
-      licks.forEach((l, i) => l.scale.set(1, 0.6 + 0.4 * Math.abs(Math.sin(t * (9 + i * 3) + i)), 1));
+      fireTime.value = t;
+      // sparks fly at night's fire more than by day (they are there, but outshone)
+      sparks.visible = fire > 0.3;
       glow.scale.setScalar((0.08 + 0.1 * night) * fl);
       glow.material.opacity = (0.25 + 0.6 * night) * shown;
       // (`gain`: the world's, for the zoom its land is shown at; see index.ts)

@@ -80,11 +80,24 @@ export class Builder {
     return this;
   }
 
-  build(castShadow = true): THREE.Group {
+  /**
+   * `shade`: darkens what is close to the prop's base (y = 0, the ground it stands on) through vertex
+   * colours, as the ground and the walls keep the sky's light off each other there: a prop sits on its
+   * ground instead of floating over it. Costs nothing per frame. Not for props whose materials are also
+   * used on geometry without vertex colours.
+   */
+  build(castShadow = true, shade = true): THREE.Group {
     const g = new THREE.Group();
     for (const [material, list] of this.parts) {
       const merged = mergeGeometries(list);
       list.forEach((x) => x.dispose());
+      if (shade) {
+        const pos = merged.attributes.position;
+        const col = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) col.fill(1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H), i * 3, i * 3 + 3);
+        merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        (material as THREE.MeshStandardMaterial).vertexColors = true;
+      }
       const mesh = new THREE.Mesh(merged, material);
       mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
@@ -94,6 +107,9 @@ export class Builder {
     return g;
   }
 }
+
+/** Height over which a prop's base shade fades out (land units). */
+const SHADE_H = 0.011;
 
 export const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
 export const cyl = (rt: number, rb: number, h: number, seg = 12) => new THREE.CylinderGeometry(rt, rb, h, seg);

@@ -368,7 +368,7 @@ function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THRE
   const outcrop = gauss(lx, lz, SITES.outcrop.x, SITES.outcrop.z, 0.02, 0.03);
   // (a bank that is only steepish is worn earth: rock shows where it is really steep)
   const rock = clamp01(smooth(0.6, 1, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3) + scree);
-  const bank = smooth(0.3, 0.6, slope) * 0.55;
+  const bank = smooth(0.3, 0.6, slope) * 0.42;
   // trampled earth round the fire and in front of the door
   const fire = 1 - smooth(0.045, 0.09, Math.hypot(lx - SITES.fire.x, lz - SITES.fire.z));
   const door = 1 - smooth(0.02, 0.06, Math.hypot(lx - SITES.door.x, lz - SITES.door.z - 0.01));
