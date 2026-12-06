@@ -51,6 +51,8 @@ export class SyntheticScene {
   markAt = 0.5;
   /** How far the paper is held (1: 0.6 m, the rectangle 1/3 of the picture's width). */
   distance = 1;
+  /** Quarter turns of the paper in its own plane (tests: a card held sideways or upside down). */
+  turn = 0;
   private arrowStrokes: number[][] = [];
 
   constructor() {
@@ -176,7 +178,7 @@ export class SyntheticScene {
 
     const yaw = a * 0.6 * Math.sin(0.43 * s);
     const pitch = a * 0.5 * Math.sin(0.31 * s);
-    const roll = 0.5 * Math.sin(0.19 * s) + 0.2 * Math.sin(0.57 * s);
+    const roll = 0.5 * Math.sin(0.19 * s) + 0.2 * Math.sin(0.57 * s) + (this.turn * Math.PI) / 2;
     const T = [0.07 * Math.sin(0.37 * s), 0.04 * Math.sin(0.29 * s + 2), (0.6 + 0.12 * Math.sin(0.23 * s + 1)) * this.distance];
     // R = Rz(roll) · Ry(yaw) · Rx(pitch); we need columns 0,1 (paper plane) and 2 (normal)
     const cr = Math.cos(roll), sr = Math.sin(roll), cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);

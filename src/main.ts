@@ -94,6 +94,33 @@ const stage = $('stage');
 const content = new ContentHost(stage);
 const paperColor = new PaperColorSampler();
 const circles = new CircleDetector();
+
+/**
+ * The world unfolds from the edge between the rectangle's 3rd and 4th corners (TL, TR, BR, BL as the 3D
+ * expects them). The tracker keeps the order the corners had when the card was first found, so a card first
+ * seen turned would unfold sideways. Each time the world is about to unfold, the corners are turned so the
+ * edge lowest in the image (the camera is taken to be level) is that one: whatever is down is the hinge.
+ */
+let hingeTurn = 0;
+/** How far to turn the corners so the lowest edge (largest image y at its middle) comes 3rd → 4th. */
+function lowestEdgeTurn(c: ArrayLike<number>): number {
+  let best = 0, by = -Infinity;
+  for (let k = 0; k < 4; k++) {
+    const y = c[2 * k + 1] + c[2 * ((k + 1) % 4) + 1];
+    if (y > by) (by = y), (best = k);
+  }
+  return (best + 2) % 4;
+}
+/** The corners with corner i taken from corner (i + turn) mod 4. */
+function turnCorners(c: ArrayLike<number>, turn: number): Float64Array {
+  const o = new Float64Array(8);
+  for (let i = 0; i < 4; i++) {
+    const j = (i + turn) % 4;
+    o[2 * i] = c[2 * j];
+    o[2 * i + 1] = c[2 * j + 1];
+  }
+  return o;
+}
 /** The last circle reading (dev: `__rt.circle`). */
 let lastCircle: CircleReading | null = null;
 let lastGray: Gray | null = null;
@@ -285,6 +312,8 @@ function applySettings(key?: keyof Settings): void {
   scene.occlusion = settings.synOcc;
   scene.blips = settings.synBlips;
   scene.mark = settings.synMark;
+  // (tests: ?turn=1..3 holds the synthetic paper turned by that many quarter turns)
+  scene.turn = Number(qs.get('turn') ?? 0) || 0;
   scene.markAt = settings.synMarkAt;
   scene.distance = settings.synDist;
   if (key === 'source' || key === 'camRes' || key === 'deviceId') startSource();
@@ -581,16 +610,20 @@ async function runPipeline(
 
     if (settings.content) {
       prof.start('content');
-      const H = dispCorners ? homographyFromCorners(dispCorners) : null;
+      // whatever edge is down is the hinge: chosen while the world is folded flat, held while it is out
+      if (out.corners && (content.world?.progress ?? 0) === 0) hingeTurn = lowestEdgeTurn(out.corners);
+      const corners = out.corners ? turnCorners(out.corners, hingeTurn) : null;
+      const disp = dispCorners ? turnCorners(dispCorners, hingeTurn) : null;
+      const H = disp ? homographyFromCorners(disp) : null;
       lastH = H;
       if (out.event === 'acquired') paperColor.reset();
       // a filled circle drawn in the rectangle (circle.ts): read on the processed grey image, only while the
-      // card is being taken in
-      lastCircle = out.corners && content.wantsCircle ? circles.read(gray, out.corners, tracker.detector.params.offset, settings.autoCal ? photo.spread : 150, cardAspect(out.corners, gray)) : null;
+      // card is being taken in (across the card as the world will stand on it)
+      lastCircle = corners && content.wantsCircle ? circles.read(gray, corners, tracker.detector.params.offset, settings.autoCal ? photo.spread : 150, cardAspect(corners, gray)) : null;
       content.update(
-        dispCorners && H
+        disp && H
           ? {
-              corners: [0, 1, 2, 3].map((k) => ({ x: dispCorners![2 * k], y: dispCorners![2 * k + 1] })),
+              corners: [0, 1, 2, 3].map((k) => ({ x: disp[2 * k], y: disp[2 * k + 1] })),
               homography: H,
               paperColor: (lastPaper = paperColor.sample(src, sw, sh, H, settings.capture === 'videoframe' ? null : captures[settings.capture === 'gpu' ? 'gpu' : 'cpu'].lastRGBA)),
               width: sw,
