@@ -19,6 +19,7 @@ import { Bushes, Flowers } from './flora';
 import { rng } from './build';
 import { Snow } from './snow';
 import { Field } from './field';
+import { Storm } from './storm';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -152,6 +153,9 @@ export function createWorld(): World {
   const clouds = new CloudLayer();
   const rain = new Rain(clouds);
   root.add(clouds.object, rain.object, rain.flakes);
+  // lightning in a thunderstorm (storm.ts)
+  const storm = new Storm();
+  root.add(storm.object);
   // the clouds' shadows are computed on the surfaces (cloudShadow.ts); the card's world matrix must be
   // current when that happens, so an empty object refreshes it right before each render
   const cloudShadows = new CloudShadows();
@@ -615,6 +619,24 @@ export function createWorld(): World {
       flowers.object.visible = bushes.object.visible = leaves.object.visible = p > 0.5;
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
+      // lightning: somewhere on (or just off) the ground, from the cloud base; its flash lights everything
+      storm.update(
+        dt,
+        p >= 0.97 && village.event('storm'),
+        sky.up,
+        (out) => {
+          const x = (Math.random() - 0.5) * bridge.width * 1.05, z = 0.05 + Math.random() * DEPTH * 0.9;
+          out.set(x, bridge.land.sample(Math.max(-bridge.width / 2, Math.min(bridge.width / 2, x)), Math.max(0, Math.min(DEPTH, z))), z);
+          bridge.surface.updateWorldMatrix(true, false);
+          return root.worldToLocal(bridge.surface.localToWorld(out));
+        },
+        0.75,
+      );
+      if (storm.flash > 0) {
+        sky.hemi.intensity += 2.2 * storm.flash;
+        sky.fill.intensity += 1.6 * storm.flash;
+        paper.grade.lerp(new THREE.Vector3(1.15, 1.18, 1.3), 0.5 * storm.flash);
+      }
     },
     dispose() {
       root.traverse((o) => {

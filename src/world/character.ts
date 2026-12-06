@@ -515,7 +515,7 @@ export class Character implements Agent {
     const cur = this.activity?.kind;
     const s: Record<ActivityKind, number> = {
       // once in, he settles: stays until rested
-      home: (env.night > 0.55 ? 2 : 0) + (env.rain > 0.6 ? 1.4 : 0) + 0.05 + 1.5 * n.rest * n.rest + (othersOut ? 0.3 * n.rest : 0) + (this.indoors ? 0.9 * smooth(0.15, 0.45, n.rest) : 0),
+      home: (V.event('storm') ? 1.6 : 0) + (env.night > 0.55 ? 2 : 0) + (env.rain > 0.6 ? 1.4 : 0) + 0.05 + 1.5 * n.rest * n.rest + (othersOut ? 0.3 * n.rest : 0) + (this.indoors ? 0.9 * smooth(0.15, 0.45, n.rest) : 0),
       shelter: env.rain > 0.15 ? 1 + env.rain : 0,
       fire: (0.1 + n.warmth + evening * 0.6 + (this.company() ? 0.3 * n.social : 0)) * dry * (cur === 'fire' || this.freeSeat() >= 0 ? 1 : 0),
       chop: n.chores * day * dry * (V.free('chop', this) ? 1 : 0),

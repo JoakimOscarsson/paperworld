@@ -136,6 +136,8 @@ export class Village {
 
   constructor() {
     this.people = [new Character(this, 'Tor', LOOKS[0], WARDROBES[0]), new Character(this, 'Ylva', LOOKS[1], WARDROBES[1])];
+    // thunderstorms now and then in heavy rain under an overcast sky
+    this.addEvent({ name: 'storm', chance: 0.12, span: 70, rest: 240, when: (v) => v.world.overcast > 0.5 && v.world.rain > 0.35 && (v.snow?.mean ?? 0) < 0.003 });
     // skiing is an outing they take now and then when there is snow, not every time they go out
     this.addEvent({ name: 'ski', chance: 0.08, span: 120, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.day > 0.6 && v.world.rain < 0.2 });
     this.dog = new Dog(this);
