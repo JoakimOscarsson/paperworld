@@ -655,6 +655,10 @@ export class Scatter {
   /** Bumped by every layout (whoever keeps something per item rebuilds it then). */
   version = 0;
   private lite = false;
+  /** Whether the light geometry is on (a wide view: everything is small on the card). */
+  get isLite(): boolean {
+    return this.lite;
+  }
   private colors: (THREE.Color | undefined)[];
   private profile: Float32Array | null = null;
   private lastP = -1;

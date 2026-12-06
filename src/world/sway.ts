@@ -115,6 +115,7 @@ export class Sway {
   private groups: Group[] = [];
   private uniforms: Record<string, THREE.IUniform>;
   private maxOmega = 1;
+  private frame = 0;
   private p = new THREE.Vector3();
   private w = new THREE.Vector3();
   /** Shadow-pass material for meshes using this sway. */
@@ -192,12 +193,17 @@ export class Sway {
   update(dt: number, down: THREE.Vector3, windAt: (p: THREE.Vector3, out: THREE.Vector3) => THREE.Vector3, meanWind: THREE.Vector3, time: number): void {
     if (dt <= 0) return;
     // semi-implicit Euler stays stable while ω·h stays well below 1
-    const steps = Math.min(12, Math.max(1, Math.ceil((dt * this.maxOmega) / 0.4)));
-    const h = dt / steps;
+    this.frame++;
     for (const g of this.groups) {
       if (g.version !== g.scatter.version) this.plant(g);
       const { scatter, plants, bend } = g;
-      for (let i = 0; i < plants.length; i++) {
+      // in a wide view (plants a few pixels of sway at most, and several times as many of them) every other
+      // plant is stepped each frame, over twice the time
+      const skip = scatter.isLite ? 2 : 1;
+      // semi-implicit Euler stays stable while ω·h stays well below 1
+      const steps = Math.min(12, Math.max(1, Math.ceil((dt * skip * this.maxOmega) / 0.4)));
+      const hh = (dt * skip) / steps;
+      for (let i = skip > 1 ? this.frame % 2 : 0; i < plants.length; i += skip) {
         const pl = plants[i], at = scatter.slab[i];
         const w = windAt(this.p.set(at.x, at.y, at.z), this.w);
         // only the sideways parts bend a plant standing along y
@@ -205,10 +211,10 @@ export class Sway {
         const tz = down.z * pl.flexG + w.z * pl.flexW;
         const o2 = pl.omega * pl.omega, c = 2 * pl.zeta * pl.omega;
         for (let s = 0; s < steps; s++) {
-          pl.vx += (o2 * (tx - pl.bx) - c * pl.vx) * h;
-          pl.vz += (o2 * (tz - pl.bz) - c * pl.vz) * h;
-          pl.bx += pl.vx * h;
-          pl.bz += pl.vz * h;
+          pl.vx += (o2 * (tx - pl.bx) - c * pl.vx) * hh;
+          pl.vz += (o2 * (tz - pl.bz) - c * pl.vz) * hh;
+          pl.bx += pl.vx * hh;
+          pl.bz += pl.vz * hh;
         }
         bend[i * 3] = pl.bx;
         bend[i * 3 + 2] = pl.bz;
