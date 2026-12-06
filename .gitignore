@@ -6,3 +6,5 @@ debug/
 *.log
 # test clips for ?source=file and the pose/tracking measurements: local only, kept out of git and builds
 test-media/
+# wrangler's local state
+.wrangler/

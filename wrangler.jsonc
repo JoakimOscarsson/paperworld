@@ -1,0 +1,12 @@
+// Cloudflare Workers (static assets): `npm run build`, then `npx wrangler deploy` uploads dist/.
+// No Worker code: Cloudflare serves the files. public/_headers (copied into dist/) sets the response headers;
+// /debug and /world reach debug.html and world.html.
+{
+  "name": "paperworld",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  }
+}

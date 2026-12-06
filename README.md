@@ -17,15 +17,15 @@ Two pages:
 
 Both run the same camera → tracker → world path (src/pipeline.ts).
 
-### Cloudflare Pages (the default way to serve it)
-It is all static files, so Pages serves it as it is. Connect the GitHub repository in the Cloudflare dashboard
-(Workers & Pages → Create → Pages → Connect to Git) with:
-- Framework preset: None (or Vite)
+### Cloudflare (the default way to serve it)
+It is all static files, so Cloudflare serves them as they are (Workers with static assets; `wrangler.jsonc`
+points it at `dist/`, no Worker code). Connect the GitHub repository in the Cloudflare dashboard (Workers &
+Pages → Create → Import a repository) with:
 - Build command: `npm run build`
-- Build output directory: `dist`
+- Deploy command: `npx wrangler deploy`
 
 Node comes from `.node-version` (22). The response headers (the camera for the site only, a content
-security policy, assets cached for good) are in `public/_headers`. Pages serves over HTTPS, so the camera
+security policy, assets cached for good) are in `public/_headers`. It is served over HTTPS, so the camera
 works; `/debug` and `/world` reach the other pages. Cloudflare features that inject scripts (Web Analytics'
 automatic beacon, Rocket Loader) would be blocked by the content security policy: leave them off, or add
 their hosts to it.
