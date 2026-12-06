@@ -19,6 +19,34 @@ const ASPECT_LOCK_AT = 0.3;
 const RELAYOUT_OVER = 0.025;
 const RELAYOUT_SAMPLES = 5;
 /**
+ * The world's zoom is chosen once per card, as it is found, from how far away it is held: the card's distance
+ * from the camera in card-widths (from the pose, so it does not depend on the camera's resolution or lens:
+ * a card twice as wide held twice as far away counts the same). At `ZOOM_FAR` or beyond the world is
+ * unzoomed (the most land), at `ZOOM_NEAR` or nearer it is as close as it gets (`World.maxZoom`: the cabin
+ * still whole), and in between the zoom goes evenly with the distance's ratio (log-linear: each step nearer
+ * by the same factor magnifies by the same factor). Outside the range the distance is clamped, not refused:
+ * whatever card the tracker holds gets a world.
+ *
+ * For a hand-held card in front of a webcam (~65° wide): a 12 cm rectangle at 60 cm is 5 widths (it spans
+ * ~1/6 of the picture's width), at 24 cm 2 widths (~40 % of it).
+ */
+export const ZOOM_NEAR = 2;
+export const ZOOM_FAR = 5;
+/**
+ * Like `RELAYOUT_OVER`, for the zoom: the world is laid out anew only when the zoom for this card's distance
+ * differs from the one it has by more than this, so the same card held about as far away keeps its world
+ * untouched (with the defaults, 5 % of zoom is ~6 % of distance).
+ */
+const RELAYOUT_ZOOM_OVER = 0.05;
+
+/** The zoom for a card `distance` card-widths away, in a world that allows up to `maxZoom`. */
+export function zoomForDistance(distance: number, maxZoom: number): number {
+  const t = Math.log(ZOOM_FAR / distance) / Math.log(ZOOM_FAR / ZOOM_NEAR);
+  return Math.pow(maxZoom, Math.min(1, Math.max(0, t)));
+}
+
+const median = (v: number[]): number => [...v].sort((a, b) => a - b)[v.length >> 1];
+/**
  * The time the page was closed is lived through on load up to this long (the world's own limit, see
  * LIVE_UNSEEN_S in world/index.ts); away longer, only the clock and the year have gone on.
  */
@@ -40,6 +68,10 @@ export class ArLayer {
   private lastTime: number | null = null;
   private haveAspect = false;
   private aspectSamples: number[] = [];
+  /** The card's distance from the camera in card-widths, frame by frame while it is being measured. */
+  private distanceSamples: number[] = [];
+  /** Dev readout: the card's measured distance (card-widths) and the zoom that is for; null before any card. */
+  zoomInfo: { distance: number; zoom: number } | null = null;
   private aspect = 1.4;
   private hasPose = false;
   /** A new layout under way (World.layoutSteps). */
@@ -144,15 +176,11 @@ export class ArLayer {
         // later would make things at the edges vanish and reappear.
         // The median, since an occasional bad frame gives a wildly wrong estimate.
         // The same card again (the usual case) keeps its layout and everything going on in it.
-        if (!this.haveAspect || this.world.progress < ASPECT_LOCK_AT) {
-          if (!this.haveAspect) this.aspectSamples.length = 0;
+        const measuring = !this.haveAspect || this.world.progress < ASPECT_LOCK_AT;
+        if (measuring) {
+          if (!this.haveAspect) (this.aspectSamples.length = 0), (this.distanceSamples.length = 0);
           this.aspectSamples.push(pose.aspect);
-          const sorted = [...this.aspectSamples].sort((a, b) => a - b);
-          const median = sorted[sorted.length >> 1];
           this.haveAspect = true;
-          const have = this.world.aspect;
-          if (!this.relayout && (!(have > 0) || (this.aspectSamples.length >= RELAYOUT_SAMPLES && Math.abs(median / have - 1) > RELAYOUT_OVER)))
-            this.relayout = this.world.layoutSteps(median);
           this.aspect = this.world.aspect;
         }
         // the decomposition above only measures the aspect; the pose itself is fitted to the corners
@@ -162,12 +190,36 @@ export class ArLayer {
         });
         const fit = this.poseTracker.update(this.corners, this.aspect, target.width, target.height, target.focal, target.homography);
         this.anchor.matrix.fromArray(fit?.matrix ?? pose.matrix);
+        if (measuring) {
+          // The zoom is chosen in the same breath, from how far away the card is held: the pose's distance
+          // (in card heights, the pose's unit) in card-widths. Also a median over these first frames, also
+          // held from then on: the world never zooms while it is open.
+          const e = this.anchor.matrix.elements;
+          const a = median(this.aspectSamples);
+          const d = Math.hypot(e[12], e[13], e[14]) / a;
+          if (d > 0 && Number.isFinite(d)) this.distanceSamples.push(d);
+          const have = this.world.aspect, haveZoom = this.world.zoom;
+          const enough = this.aspectSamples.length >= RELAYOUT_SAMPLES;
+          // a different card, not a new estimate of the same one
+          const aspect = !(have > 0) || (enough && Math.abs(a / have - 1) > RELAYOUT_OVER) ? a : have;
+          let zoom = haveZoom;
+          if (this.distanceSamples.length) {
+            const distance = median(this.distanceSamples);
+            const wanted = zoomForDistance(distance, this.world.maxZoom(aspect));
+            // …or the same card held nearer or farther than the world was laid out for
+            if (this.distanceSamples.length >= RELAYOUT_SAMPLES && Math.abs(wanted / haveZoom - 1) > RELAYOUT_ZOOM_OVER) zoom = wanted;
+            this.zoomInfo = { distance, zoom: wanted };
+          }
+          if (!this.relayout && (aspect !== have || zoom !== haveZoom)) this.relayout = this.world.layoutSteps(aspect, zoom);
+        }
         this.lastDebug = {
           decomposed: { matrix: pose.matrix, aspect: pose.aspect },
           fit: fit ? { matrix: fit.matrix, error: fit.error } : null,
           solver: this.poseTracker.last ? { ...this.poseTracker.last } : null,
           aspect: this.aspect,
           aspectSamples: this.aspectSamples.length,
+          distance: this.zoomInfo?.distance ?? null,
+          zoom: this.world.zoom,
           aspectLocked: this.world.progress >= ASPECT_LOCK_AT,
           progress: this.world.progress,
           camera: { fov: this.camera.fov, aspect: this.camera.aspect },

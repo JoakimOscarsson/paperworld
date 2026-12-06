@@ -165,6 +165,11 @@ function bindControls(): void {
     const note = w.triggerEvent(n);
     $('eventNote').textContent = note ? n + ': ' + note : '';
   });
+  // dev: how far away the card was when it was found, and the zoom the world got for that
+  setInterval(() => {
+    const z = content.zoomInfo;
+    $('zoomNote').textContent = z ? `card ${z.distance.toFixed(1)} w → zoom ${z.zoom.toFixed(2)}× (max ${z.max.toFixed(2)})` : '';
+  }, 500);
   $('bench').addEventListener('click', () => runBenchmark(30));
   $('analyze').addEventListener('click', () => analyzeFile());
   ($('file') as HTMLInputElement).addEventListener('change', (e) => {

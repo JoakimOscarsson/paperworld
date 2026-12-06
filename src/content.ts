@@ -161,6 +161,12 @@ export class ContentHost {
     return this.layer?.world ?? null;
   }
 
+  /** Dev readout: the card's distance (card-widths) as measured when it was found, the zoom for that, and the zoom the world has (see arLayer.ts). */
+  get zoomInfo(): { distance: number; wanted: number; zoom: number; max: number } | null {
+    const L = this.layer, z = L?.zoomInfo;
+    return L && z ? { distance: z.distance, wanted: z.zoom, zoom: L.world.zoom, max: L.world.maxZoom() } : null;
+  }
+
   private loaded: Promise<void> | null = null;
 
   /**
