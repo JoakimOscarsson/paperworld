@@ -766,7 +766,7 @@ export function createWorld(): World {
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
     hazeC.copy(sky.hemi.color).lerp(WHITE, STYLE === 'luminous' ? 0.25 : 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
-    paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * ((STYLE === 'luminous' ? 0.42 : 0.24) + 0.12 * clouds.overcast + 0.25 * rainFelt));
+    paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * ((STYLE === 'luminous' ? 0.42 : 0.24) + 0.12 * clouds.overcast + 0.1 * sky.cover + 0.25 * rainFelt));
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
@@ -940,7 +940,7 @@ export function createWorld(): World {
       groundTime.value = (groundTime.value + dt) % 3600;
       groundWet.value = wetness.ground.value;
       // (mock-up `&bounce`) lively at midsummer, muted in midwinter and under a closed sky
-      lively.value = BOUNCE ? Math.max(0, Math.min(1, 0.55 + 0.45 * Math.cos(2 * Math.PI * (seasons.t - 0.3)))) * (1 - 0.5 * clouds.overcast) : 1;
+      lively.value = BOUNCE ? Math.max(0, Math.min(1, 0.55 + 0.45 * Math.cos(2 * Math.PI * (seasons.t - 0.3)))) * (1 - 0.8 * Math.max(sky.cover, 0.6 * clouds.overcast)) : 1;
       updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);
@@ -1034,6 +1034,7 @@ export function createWorld(): World {
         });
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
+      sky.cover = smooth(0.55, 1, clouds.shown);
       // lightning: somewhere on (or just off) the ground, from the cloud base; its flash lights everything
       storm.update(
         dt,

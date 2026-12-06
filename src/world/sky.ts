@@ -120,6 +120,13 @@ export class Sky {
   snowGlow = 0;
   /** 0..1: rain clouds dim the sun and its bounce and grey the sky (set by the world from the rain). */
   overcast = 0;
+  /**
+   * 0..1: how closed the sky is, whatever the clouds are like (set by the world from the cloud cover). A closed
+   * sky, white or dark, lets hardly any direct sun through: the light comes from the whole sky, evenly, so
+   * shadows go, the shade loses its blue, and colours are flatter. How thick the clouds are (`overcast`) then
+   * says how bright that sky is: a white one brighter than a clear sky's blue, a dark one much dimmer.
+   */
+  cover = 0;
   /** For things lit by the sky without lights of their own (clouds): direct light colour × intensity, and the
    * light filling their shadow side. Linear RGB. */
   readonly directLight = new THREE.Color();
@@ -259,7 +266,7 @@ export class Sky {
       l.color.lerp(LOW.sun, 0.55 * gold);
       if (this.hours > 12) l.color.lerp(LOW.red, 0.45 * (1 - smooth(0.03, 0.16, e)));
       if (LUM) l.color.lerp(LUM.sun, 0.55 * smooth(0.1, 0.4, e));
-      l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * gold + 0.25 * (low - gold)) * strength * (1 - 0.6 * this.overcast);
+      l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * gold + 0.25 * (low - gold)) * strength * (1 - 0.6 * this.overcast * (1 - this.cover)) * (1 - 0.9 * this.cover);
     } else {
       l.color.copy(SKY.moon);
       l.intensity = 0.8 * strength;
@@ -269,7 +276,7 @@ export class Sky {
 
     this.night = 1 - smooth(-0.12, 0.12, e);
     const h = this.hemi;
-    sample(SKYLIGHT, e, h.color).lerp(SKY.overcast, this.overcast * 0.5);
+    sample(SKYLIGHT, e, h.color).lerp(SKY.overcast, Math.max(this.overcast * 0.5, this.cover * 0.85));
     sample(GROUND, e, h.groundColor);
     {
       // at sunrise and sunset the sky's own light stays cool and strong enough to fill the shade
@@ -281,7 +288,7 @@ export class Sky {
       this.lift = smooth(-0.02, 0.15, e) * (1 - smooth(0.15, 0.34, e));
     }
     if (LUM) {
-      const day = smooth(0.05, 0.35, e) * (1 - this.overcast);
+      const day = smooth(0.05, 0.35, e) * (1 - Math.max(this.overcast, this.cover));
       h.color.lerp(LUM.sky, 0.6 * day);
       h.groundColor.lerp(LUM.ground, 0.6 * day);
     }
@@ -290,12 +297,19 @@ export class Sky {
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
     this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.4);
-    this.bounce.intensity = 1.15 * CONTRAST.bounce * (BOUNCE ? 0.35 : 1) * sunOnGround * (1 - 0.6 * this.overcast);
-    this.sunOnGround = sunOnGround * (1 - 0.6 * this.overcast);
+    this.bounce.intensity = 1.15 * CONTRAST.bounce * (BOUNCE ? 0.35 : 1) * sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
+    this.sunOnGround = sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
     // the fill carries the afterglow a little past sunset
-    sample(FILL, e, this.fill.color).lerp(SKY.overcast, this.overcast * 0.4);
+    sample(FILL, e, this.fill.color).lerp(SKY.overcast, Math.max(this.overcast * 0.4, this.cover * 0.8));
     this.fill.intensity = 0.65 * CONTRAST.fill * smooth(-0.12, 0.14, e);
     this.fill.intensity += 0.3 * this.lowSky;
+    {
+      // a closed sky is the light: bright if the clouds are thin and white, dim if they are thick and dark
+      const thick = this.cover > 0 ? Math.min(1, Math.max(0, (this.overcast / this.cover - 0.35) / 0.65)) : 0;
+      const sunUpK = smooth(-0.05, 0.15, e);
+      h.intensity *= 1 + this.cover * (1.5 - 1.9 * thick) * sunUpK;
+      this.fill.intensity += 0.7 * this.cover * (1 - 0.8 * thick) * sunUpK;
+    }
 
     // the grade is applied to final (sRGB) colours: keep its factors in sRGB terms, softened by overcast
     // snow on the ground throws the moonlight and the night sky's light back up: everything shadowed is lit
@@ -310,7 +324,7 @@ export class Sky {
       this.fill.intensity += 0.07 * glow;
     }
     // (the grade's cast at low sun is halved: with the sun's own colour it made everything brown)
-    sample(GRADE, e, tmpC).lerp(WHITE, Math.min(1, this.overcast * 0.6 + 0.35 * glow + 0.5 * smooth(0.03, 0.12, e) * (1 - smooth(0.12, 0.34, e))));
+    sample(GRADE, e, tmpC).lerp(WHITE, Math.min(1, Math.max(this.overcast, this.cover) * 0.6 + 0.35 * glow + 0.5 * smooth(0.03, 0.12, e) * (1 - smooth(0.12, 0.34, e))));
     tmpC.getRGB(tmpRGB, THREE.SRGBColorSpace);
     this.grade.setRGB(tmpRGB.r, tmpRGB.g, tmpRGB.b, THREE.LinearSRGBColorSpace);
     this.directLight.copy(l.color).multiplyScalar(l.intensity);
