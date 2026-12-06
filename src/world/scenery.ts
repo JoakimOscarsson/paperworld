@@ -9,6 +9,7 @@ import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
 import { BLUFF, LAND, LAND_WIDTH, SITES, STREAM, bluffAt, cliffZ, ground, pathDist, streamDist, streamX, wildness, woods, type View } from './terrain';
 import { textures } from './textures';
+import { STYLE } from './style';
 import type { SeasonState } from './season';
 import { birchTree, birchTreeLite, pineTree, pineTreeLite, spruceTree, spruceTreeLite, type TreeGeo } from './trees';
 
@@ -484,7 +485,7 @@ export function cherry(): Prop {
   }
   const leafGeo = mergeGeometries(lumps)!;
   const blossomGeo = leafGeo.clone().translate(0, -0.125, 0).scale(1.05, 1.05, 1.05).translate(0, 0.125, 0);
-  const leafMat = mat('#5d8a3e', { map: T.grass, roughness: 0.9 });
+  const leafMat = mat('#5d8a3e', { map: STYLE === 'soft' ? T.leaf : T.grass, roughness: 0.9 });
   Object.assign(leafMat.userData, { season: 'cherry', leafCell: 420, porosity: 0.35, wetGloss: 0.7 });
   const blossomMat = mat('#f4cbd8', { map: T.grass, roughness: 0.8 });
   Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 460, porosity: 0.2 });
@@ -966,8 +967,16 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   Object.assign(birchLeaves.userData, { porosity: 0.35, wetGloss: 0.7, season: 'birch' });
   // own materials (not the shared bark): trees bend in their shader, the cabin's logs must not
   // faceted, low-poly foliage (trees.ts)
-  crownMat.flatShading = true;
-  birchLeaves.flatShading = true;
+  crownMat.flatShading = STYLE !== 'soft';
+  birchLeaves.flatShading = STYLE !== 'soft';
+  if (STYLE === 'soft') {
+    // (mock-up, style.ts) leaves with a texture and relief of their own
+    for (const m of [crownMat, birchLeaves]) {
+      m.map = T.leaf;
+      m.normalMap = T.leaf.userData.normal;
+      m.normalScale.set(0.8, 0.8);
+    }
+  }
   const bark = { spruce: mat('#5a4636', { map: T.bark, tile: 14 }), pine: mat('#7d4f36', { map: T.bark, tile: 14 }), birch: mat('#d8d3c6', { map: T.bark, tile: 18 }) };
   const grow: Record<Species, (seed: number) => TreeGeo> = { spruce: spruceTree, pine: pineTree, birch: birchTree };
   const growLite: Record<Species, (seed: number) => TreeGeo> = { spruce: spruceTreeLite, pine: pineTreeLite, birch: birchTreeLite };

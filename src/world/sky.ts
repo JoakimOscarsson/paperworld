@@ -7,6 +7,10 @@
  */
 import * as THREE from 'three';
 import { smooth } from './terrain';
+import { STYLE } from './style';
+
+/** (Mock-ups, style.ts.) More sun against less of the light that reaches everywhere: sides in shade are darker. */
+const CONTRAST = STYLE === 'now' ? { sun: 1, fill: 1, bounce: 1 } : { sun: 1.18, fill: 0.5, bounce: 0.75 };
 
 /** Smoothing time constant for the orientation (s): hides pose jitter, reads as the light settling. */
 const SMOOTH_S = 0.08;
@@ -216,7 +220,7 @@ export class Sky {
     const l = this.light;
     if (sunUp) {
       sample(SUN, e, l.color);
-      l.intensity = 2.6 * strength * (1 - 0.6 * this.overcast);
+      l.intensity = 2.6 * CONTRAST.sun * strength * (1 - 0.6 * this.overcast);
     } else {
       l.color.copy(SKY.moon);
       l.intensity = 0.8 * strength;
@@ -233,10 +237,10 @@ export class Sky {
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
     this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.4);
-    this.bounce.intensity = 1.15 * sunOnGround * (1 - 0.6 * this.overcast);
+    this.bounce.intensity = 1.15 * CONTRAST.bounce * sunOnGround * (1 - 0.6 * this.overcast);
     // the fill carries the afterglow a little past sunset
     sample(FILL, e, this.fill.color).lerp(SKY.overcast, this.overcast * 0.4);
-    this.fill.intensity = 0.65 * smooth(-0.12, 0.14, e);
+    this.fill.intensity = 0.65 * CONTRAST.fill * smooth(-0.12, 0.14, e);
 
     // the grade is applied to final (sRGB) colours: keep its factors in sRGB terms, softened by overcast
     // snow on the ground throws the moonlight and the night sky's light back up: everything shadowed is lit

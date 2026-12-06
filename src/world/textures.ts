@@ -3,6 +3,7 @@
  * the texture only adds grain; that keeps one palette across wood, stone, soil and grass.
  */
 import * as THREE from 'three';
+import { STYLE } from './style';
 
 function hash(x: number, y: number, seed: number): number {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(seed, 1442695041);
@@ -92,6 +93,14 @@ function make(size: number, px: (u: number, v: number) => Texel, relief = 0): TH
       col[k + 3] = 255;
       hgt[y * size + x] = h;
     }
+  }
+  if (STYLE === 'faceted') {
+    // nearly flat colour: what grain is left is a hint, and nothing catches the light
+    let mean = 0;
+    for (let k = 0; k < col.length; k += 4) mean += col[k] + col[k + 1] + col[k + 2];
+    mean /= (col.length / 4) * 3;
+    for (let k = 0; k < col.length; k += 4) for (let c = 0; c < 3; c++) col[k + c] = mean + (col[k + c] - mean) * 0.3;
+    relief = 0;
   }
   const t = canvas(col, true);
   if (relief > 0) {
@@ -220,6 +229,13 @@ function build() {
       const l = 0.9 - 0.16 * ring - 0.35 * crack - 0.3 * rim + 0.08 * (tileFbm(u, v, 24, 24, 93, 2) - 0.5);
       return grey(l, 0.5 + 0.3 * ring - 0.5 * crack);
     }, 1.2),
+    /** Foliage (the soft look): leaves in overlapping clumps, lit on their tops. */
+    leaf: make(128, (u, v) => {
+      const [d1, , id] = tileWorley(u + (tileNoise(u, v, 12, 12, 97) - 0.5) * 0.06, v, 9, 9, 95);
+      const dome = 1 - sstep(0.05, 0.75, d1);
+      const fine = tileFbm(u, v, 32, 32, 99, 2);
+      return grey(0.7 + 0.22 * dome + 0.1 * (fine - 0.5) + 0.08 * (id - 0.5), 0.7 * dome + 0.3 * fine);
+    }, 1.6),
     /** Bark: plates between dark fissures running along u. */
     bark: make(256, (u, v) => {
       const warp = tileFbm(u, v, 4, 6, 7, 2) * 0.08;

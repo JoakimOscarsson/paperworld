@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { STYLE } from './style';
 
 type V3 = [number, number, number];
 
@@ -17,6 +18,8 @@ export function mat(
   // a texture's relief comes with it (textures.ts)
   const normal = rest.map?.userData.normal as THREE.Texture | undefined;
   if (normal && !rest.normalMap) m.normalMap = normal;
+  // (mock-up, style.ts: everything in facets)
+  if (STYLE === 'faceted') m.flatShading = true;
   m.userData.tile = tile ?? 8;
   return m;
 }

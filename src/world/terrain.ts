@@ -13,6 +13,7 @@
  * block, the frame, the chains, the clouds and rain) are in card units.
  */
 import * as THREE from 'three';
+import { STYLE } from './style';
 import { clamp01 } from './anim';
 import { textures } from './textures';
 
@@ -453,6 +454,9 @@ function groundMaterial(): THREE.MeshStandardMaterial {
   const T = textures().ground;
   const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: T.pack, normalMap: T.normal });
   m.normalScale.set(0.7, 0.7);
+  // (mock-up, style.ts) faceted: no relief, hardly any grain, and the wide variation in a few flat steps like painted patches
+  const painted = STYLE === 'faceted';
+  if (painted) m.normalScale.set(0, 0);
   Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uGroundTime = groundTime;
@@ -471,6 +475,7 @@ function groundMaterial(): THREE.MeshStandardMaterial {
 		float rag = ( gFine.b - 0.5 ) * 0.3 + ( gWide.b - 0.5 ) * 0.55;
 		groundBare = smoothstep( 0.4, 0.56, vBare.a * 1.2 - 0.1 + rag );
 		groundWater = smoothstep( 0.45, 0.55, vWater + rag * 0.4 );
+		${painted ? 'gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.12 ); gWide.r = floor( gWide.r * 4.0 + 0.5 ) / 4.0; gWide.g = floor( gWide.g * 3.0 + 0.5 ) / 3.0;' : ''}
 		vec3 grassC = vGrass * ( 0.42 + 1.0 * gFine.r ) * ( 0.78 + 0.44 * gWide.r );
 		grassC *= mix( vec3( 1.1, 1.0, 0.78 ), vec3( 0.92, 1.0, 1.06 ), gFine.a * 0.6 + gWide.a * 0.4 );
 		vec3 bareC = vBare.rgb * ( 0.36 + 0.95 * gFine.g ) * ( 0.85 + 0.3 * gWide.g );
@@ -508,7 +513,7 @@ function groundMaterial(): THREE.MeshStandardMaterial {
  */
 function sideMaterial(): THREE.MeshStandardMaterial {
   const soil = textures().soil;
-  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: soil, normalMap: soil.userData.normal });
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: soil, normalMap: soil.userData.normal ?? null });
   Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6, season: 'ground' });
   m.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader

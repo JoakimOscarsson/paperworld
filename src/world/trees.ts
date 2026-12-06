@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cyl, rng } from './build';
+import { STYLE } from './style';
 
 type Rand = () => number;
 
@@ -76,6 +77,7 @@ function finish(wood: THREE.BufferGeometry[], leaves: THREE.BufferGeometry[]): T
   w.computeVertexNormals();
   l.computeVertexNormals();
   shadeCrown(l);
+  if (STYLE === 'soft') roundCrown(l);
   return { wood: w, leaves: l };
 }
 
@@ -96,8 +98,29 @@ function shadeCrown(l: THREE.BufferGeometry): void {
   for (let i = 0; i < p.count; i++) {
     const out = Math.min(1, Math.hypot(p.getX(i), p.getZ(i)) / reach[band(p.getY(i))]);
     const up = (p.getY(i) - y0) / span;
-    const k = (0.5 + 0.5 * out * out) * (0.8 + 0.25 * up);
+    // (mock-ups, style.ts: lighter crowns, nearer the ground's brightness)
+    const k = (STYLE === 'now' ? 0.5 + 0.5 * out * out : (0.72 + 0.28 * out * out) * 1.5) * (0.8 + 0.25 * up);
     c.setXYZ(i, c.getX(i) * k, c.getY(i) * k, c.getZ(i) * k);
+  }
+}
+
+/**
+ * (Mock-up, style.ts `soft`.) Foliage shaded as soft rounded masses: each vertex's normal points mostly out
+ * from the crown's middle at its height instead of along its own facet, so a crown takes the light as one
+ * body, bright on its sunny side and shading round into its dark side.
+ */
+function roundCrown(l: THREE.BufferGeometry): void {
+  const p = l.attributes.position, n = l.attributes.normal;
+  l.computeBoundingBox();
+  const mid = (l.boundingBox!.min.y + l.boundingBox!.max.y) / 2, half = Math.max(1e-6, (l.boundingBox!.max.y - l.boundingBox!.min.y) / 2);
+  const v = new THREE.Vector3(), f = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    // out from the trunk's line, and up: more so the higher in the crown (a dome's normals)
+    const out = Math.hypot(p.getX(i), p.getZ(i)) + 1e-6, up = (p.getY(i) - mid) / half;
+    v.set((p.getX(i) / out) * 0.75, 0.55 + 0.45 * up, (p.getZ(i) / out) * 0.75).normalize();
+    f.fromBufferAttribute(n, i);
+    v.multiplyScalar(0.85).addScaledVector(f, 0.15).normalize();
+    n.setXYZ(i, v.x, v.y, v.z);
   }
 }
 
