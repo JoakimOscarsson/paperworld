@@ -263,8 +263,15 @@ export class DogBody {
     // up and forward over the snow, legs stretched, head held high; a plunge back into it, the legs gathered
     // under it for the next (a hole the size of its body where it lands)
     const SH = this.d.SHOULDER_H;
+    // (judged by the snow it is heading into: under its chest and a little ahead, not only under its middle,
+    // so it starts bounding as it meets a drift rather than once it is in it to the chest)
     const depth = this.snowAt ? this.snowAt(this.pos.x, this.pos.z) : 0;
-    const bounding = (speed > 0.012 ? 1 : 0) * smooth(0.35 * SH, 0.6 * SH, depth) * (1 - sm.lie) * (1 - sm.sit);
+    let ahead = depth;
+    if (this.snowAt && speed > 0.012) {
+      const r = this.d.HALF + 0.12 * this.h;
+      ahead = Math.max(depth, this.snowAt(this.pos.x + fwd.x * r, this.pos.z + fwd.z * r));
+    }
+    const bounding = (speed > 0.012 ? 1 : 0) * smooth(0.35 * SH, 0.55 * SH, ahead) * (1 - sm.lie) * (1 - sm.sit);
     this.bound += (bounding - this.bound) * follow(4, dt);
     const B = this.bound;
     let arc = 0;
@@ -341,10 +348,12 @@ export class DogBody {
     _b.y = this.ground(_b.x, _b.z);
     const Hp = _b.addScaledVector(U, hh);
     if (B > 0.02) {
-      // in the snow up to its chest between leaps; at the top of a leap clear of it, the front rising first
+      // in the snow up to its chest between leaps; at the top of a leap clear of it, the front rising first.
+      // Snow deeper than it is tall packs down under it: it sinks only so far below the surface, so its head
+      // stays out (depth where that part of it is: a drift can be deeper at its chest than at its hips)
       const lift = (base: THREE.Vector3, h0: number, k: number) => {
-        const g = this.ground(base.x, base.z);
-        const low = g + 0.62 * h0, high = g + depth + 0.4 * h0 + 0.07 * this.h;
+        const g = this.ground(base.x, base.z), dd = this.snowAt ? this.snowAt(base.x, base.z) : depth;
+        const low = g + Math.max(0.62 * h0, dd - 0.1 * h0), high = g + dd + 0.4 * h0 + 0.07 * this.h;
         base.y += (low + (high - low) * k - base.y) * B;
       };
       lift(S, sh, arc);
@@ -383,7 +392,7 @@ export class DogBody {
     // ── neck and head: looking at something, nose to the ground, or resting on its paws
     const neckBase = new THREE.Vector3().copy(this.shoulder).addScaledVector(back, 0.04 * this.h).addScaledVector(U, 0.04 * this.h);
     // (bounding through snow, the head is held high, out of it)
-    const want = new THREE.Vector3().copy(back).multiplyScalar(0.5 - 0.3 * this.bound).addScaledVector(U, 0.85 + 0.6 * this.bound);
+    const want = new THREE.Vector3().copy(back).multiplyScalar(0.5 - 0.35 * this.bound).addScaledVector(U, 0.85 + 1.1 * this.bound);
     if (p.look) {
       const to = _a.subVectors(p.look, neckBase);
       // it can not look behind itself
