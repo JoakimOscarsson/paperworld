@@ -355,8 +355,10 @@ export function createWorld(): World {
       for (const b of bushAt) obstacles.push({ x: b.x, z: b.z, r: 0.024 });
     }
     bushes.layout(bushAt);
+    yield;
     // the ground is shaded under and round what stands on it
     bridge.land.shade(obstacles);
+    yield;
     {
       const dress: Dress[] = [];
       scatters.forEach((sc) => {
@@ -383,7 +385,9 @@ export function createWorld(): World {
       spot(placed[1], 0, 0.1, 0.032, 'wear'); // at the foot of the storehouse's ladder
       bridge.land.dress(dress);
     }
+    yield;
     bridge.land.bakeColour();
+    yield;
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -626,6 +630,7 @@ export function createWorld(): World {
     zoom = z;
     pan = p;
     view = bridge.view;
+    yield;
     // the slab on the card (card units), and the land on it (land units)
     const W = bridge.width;
     // shadows must cover the slab, the chains and the frame of bars on the drawn lines
