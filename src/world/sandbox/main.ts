@@ -345,6 +345,45 @@ const dev = {
       px: [renderer.domElement.width, renderer.domElement.height],
     };
   },
+  /**
+   * What a frame costs, steadier than `bench` on a busy machine: `gpu` is the least time the graphics card
+   * took over a frame of `n` (a timer query round the draw; the least, since other programs' drawing gets
+   * into the others), `cpu` the median time of the draw call on this thread, `update` of the world's step.
+   */
+  cost: async (n = 60) => {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const queries: WebGLQuery[] = [], cpu: number[] = [], up: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = performance.now();
+      world.update(1 / 30);
+      const t1 = performance.now();
+      const q = ext ? gl.createQuery()! : null;
+      if (q) gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+      renderer.render(scene, camera);
+      if (q) {
+        gl.endQuery(ext.TIME_ELAPSED_EXT);
+        queries.push(q);
+      }
+      cpu.push(performance.now() - t1);
+      up.push(t1 - t0);
+      gl.flush();
+      await wait(0);
+    }
+    await wait(120);
+    const gpu: number[] = [];
+    for (const q of queries) {
+      for (let k = 0; k < 40 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); k++) await wait(10);
+      if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) gpu.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+      gl.deleteQuery(q);
+    }
+    const sorted = (a: number[]) => a.sort((x, y) => x - y);
+    const round = (x: number) => Math.round(x * 100) / 100;
+    sorted(gpu);
+    const r = renderer.info.render;
+    return { gpu: round(gpu[0] ?? NaN), gpuMedian: round(gpu[gpu.length >> 1] ?? NaN), cpu: round(sorted(cpu)[n >> 1]), update: round(sorted(up)[n >> 1]), calls: r.calls, tris: r.triangles };
+  },
   /** Renders a frame and saves it as debug/<dir>/<name>.png (dev server only). */
   save: async (name: string, dir = 'visuals') => {
     renderer.render(scene, camera);

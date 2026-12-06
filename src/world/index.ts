@@ -32,6 +32,7 @@ import { Wind } from './wind';
 import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
+import { GlowLights } from './glow';
 import { smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -196,6 +197,8 @@ export function createWorld(): World {
   shadowSync.frustumCulled = false;
   // things get wet in the rain and dry after (wet.ts); which way is up for the water, in world space
   const wetness = new Wetness();
+  // the fire's and the lanterns' light, added by the materials themselves (glow.ts)
+  const glow = new GlowLights();
   shadowSync.onBeforeRender = () => {
     cloudShadows.worldToCard.copy(root.matrixWorld).invert();
     wetness.up.value.copy(sky.up).transformDirection(root.matrixWorld);
@@ -720,6 +723,7 @@ export function createWorld(): World {
     const n = mesh.geometry.attributes.position?.count ?? 0;
     mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
   });
+  glow.apply(root);
   paper.apply(root);
   cloudShadows.apply(root);
   wetness.apply(root);
@@ -906,7 +910,9 @@ export function createWorld(): World {
       if (!dormant) village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
       villageShown.visible = p >= 0.97;
       village.watched(p >= 0.97 && pinned === null, dt);
+      glow.take(village.lights);
       if (p < 0.97) for (const l of village.lights.children) (l as THREE.PointLight).intensity = 0;
+      glow.sync();
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
       const sun = (1 - sky.night) * (1 - clouds.overcast);
       const cold = seasons.state.cold + 0.12 * sky.night - 0.1 * sun;

@@ -17,7 +17,8 @@
  */
 import * as THREE from 'three';
 import { mat } from './build';
-import { HEIGHT, ik, Segment } from './body';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { HEIGHT, ik, Segment, turned } from './body';
 import { BodySolids, type SolidShape } from './bodySolids';
 import type { Route } from './nav';
 import type { Character, CharacterEnv } from './character';
@@ -119,6 +120,7 @@ export class DogBody {
   readonly mouth = new THREE.Vector3();
   readonly headFwd = new THREE.Vector3(0, 0, 1);
   readonly materials: THREE.Material[];
+  private antler: THREE.MeshStandardMaterial | null = null;
   /** How wet its coat is, 0..1 (wet.ts). */
   readonly wet = { value: 0 };
   private up = new THREE.Vector3(0, 1, 0);
@@ -146,8 +148,8 @@ export class DogBody {
     this.materials = [coat, light, dark, nose];
     for (const m of [coat, light, dark]) Object.assign(m.userData, { porosity: 0.85, wetGloss: 0.35, wetSelf: this.wet });
     nose.userData.noWet = true;
-    const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
-      const s = new Segment(len, r, m, flat);
+    const seg = (len: number, r: number, m: THREE.Material, flat = 1, rEnd = r, geo?: THREE.BufferGeometry) => {
+      const s = new Segment(len, r, m, flat, rEnd, geo);
       this.object.add(s.mesh);
       return s;
     };
@@ -157,55 +159,56 @@ export class DogBody {
       parent.add(b);
       return b;
     };
-    // the head: built looking along +z
+    // the head: built looking along +z, its pieces merged by material (one draw each): a skull with a brow,
+    // a muzzle tapering to the nose, ears, eyes
     const head = new THREE.Group();
     this.object.add(head);
-    const skull = ball(0.075 * this.h, coat, head);
-    skull.scale.set(0.95, 0.9, 1.05);
-    const muzzle = new THREE.Mesh(new THREE.CapsuleGeometry(0.038 * this.h, 0.06 * this.h, 3, 8).rotateX(Math.PI / 2), light);
-    muzzle.position.set(0, -0.022 * this.h, 0.085 * this.h);
-    muzzle.castShadow = true;
-    head.add(muzzle);
-    const tip = ball(0.018 * this.h, nose, head);
-    tip.position.set(0, -0.012 * this.h, 0.15 * this.h);
+    const h = this.h;
+    const pieces = new Map<THREE.Material, THREE.BufferGeometry[]>();
+    const piece = (g: THREE.BufferGeometry, m: THREE.Material) => {
+      const list = pieces.get(m) ?? [];
+      pieces.set(m, list);
+      const flat = g.index ? g.toNonIndexed() : g;
+      flat.deleteAttribute('uv');
+      list.push(flat);
+    };
+    piece(new THREE.SphereGeometry(0.075 * h, 10, 8).scale(0.95, 0.9, 1.05), coat);
+    piece(turned([[0, -0.055 * h], [0.03 * h, -0.05 * h], [0.042 * h, -0.02 * h], [0.036 * h, 0.03 * h], [0.027 * h, 0.065 * h], [0, 0.075 * h]], 0.85, 8).rotateX(Math.PI / 2).translate(0, -0.022 * h, 0.085 * h), light);
+    piece(new THREE.SphereGeometry(0.018 * h, 8, 6).translate(0, -0.012 * h, 0.155 * h), nose);
     for (const s of [-1, 1]) {
       // floppy ears hang at the sides; a fox's stand up, pointed; a deer's are big and stick out
-      const ear = P.ears === 'floppy' ? new THREE.Mesh(new THREE.SphereGeometry(0.04 * this.h, 8, 6), dark) : new THREE.Mesh(new THREE.ConeGeometry(0.03 * this.h, (P.ears === 'deer' ? 0.11 : 0.08) * this.h, 4), P.ears === 'deer' ? coat : dark);
-      if (P.ears === 'floppy') {
-        ear.scale.set(0.35, 1.2, 0.8);
-        ear.position.set(s * 0.068 * this.h, -0.01 * this.h, -0.01 * this.h);
-        ear.rotation.z = s * 0.25;
-      } else {
-        ear.scale.set(1, 1, 0.45);
-        ear.position.set(s * 0.05 * this.h, 0.07 * this.h, -0.02 * this.h);
-        ear.rotation.z = -s * (P.ears === 'deer' ? 0.9 : 0.25);
-      }
-      ear.castShadow = true;
-      head.add(ear);
+      if (P.ears === 'floppy') piece(new THREE.SphereGeometry(0.04 * h, 8, 6).scale(0.35, 1.25, 0.8).rotateZ(s * 0.25).translate(s * 0.068 * h, -0.012 * h, -0.01 * h), dark);
+      else
+        piece(
+          new THREE.ConeGeometry(0.03 * h, (P.ears === 'deer' ? 0.11 : 0.08) * h, 4).scale(1, 1, 0.45).rotateZ(-s * (P.ears === 'deer' ? 0.9 : 0.25)).translate(s * 0.05 * h, 0.07 * h, -0.02 * h),
+          P.ears === 'deer' ? coat : dark,
+        );
       if (P.antlers) {
-        const ant = mat('#d8c8a8');
-        const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.006 * this.h, 0.01 * this.h, 0.16 * this.h, 4).translate(0, 0.08 * this.h, 0), ant);
-        beam.position.set(s * 0.03 * this.h, 0.06 * this.h, -0.01 * this.h);
-        beam.rotation.set(-0.3, 0, -s * 0.35);
-        const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.004 * this.h, 0.007 * this.h, 0.07 * this.h, 4).translate(0, 0.035 * this.h, 0), ant);
-        tine.position.set(0, 0.08 * this.h, 0);
-        tine.rotation.set(0.8, 0, 0);
-        beam.add(tine);
-        head.add(beam);
+        const ant = (this.antler ??= mat('#d8c8a8'));
+        const place = new THREE.Matrix4().compose(new THREE.Vector3(s * 0.03 * h, 0.06 * h, -0.01 * h), new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.3, 0, -s * 0.35)), new THREE.Vector3(1, 1, 1));
+        piece(new THREE.CylinderGeometry(0.006 * h, 0.01 * h, 0.16 * h, 4).translate(0, 0.08 * h, 0).applyMatrix4(place), ant);
+        piece(new THREE.CylinderGeometry(0.004 * h, 0.007 * h, 0.07 * h, 4).translate(0, 0.035 * h, 0).rotateX(0.8).translate(0, 0.08 * h, 0).applyMatrix4(place), ant);
       }
-      const eye = ball(0.011 * this.h, nose, head);
-      eye.position.set(s * 0.034 * this.h, 0.025 * this.h, 0.06 * this.h);
+      piece(new THREE.SphereGeometry(0.011 * h, 6, 4).translate(s * 0.034 * h, 0.025 * h, 0.06 * h), nose);
     }
+    for (const [m, list] of pieces) {
+      const mesh = new THREE.Mesh(mergeGeometries(list)!, m);
+      mesh.receiveShadow = true;
+      head.add(mesh);
+    }
+    // the body: deep in the chest, drawn up towards the loins (hips at y−, shoulders at y+)
+    const HL = this.d.HALF;
+    const body = turned([[0, -HL - 0.085 * h], [0.06 * h, -HL - 0.065 * h], [0.09 * h, -HL - 0.01 * h], [0.084 * h, -HL * 0.2], [0.098 * h, HL * 0.55], [0.104 * h, HL], [0.07 * h, HL + 0.075 * h], [0, HL + 0.1 * h]], 0.86, 10);
     this.parts = {
-      torso: seg(2 * this.d.HALF, 0.1 * this.h, coat, 0.88),
-      chest: ball(0.115 * this.h, coat),
-      rump: ball(0.1 * this.h, coat),
-      neck: seg(0.1 * this.h * P.neck, 0.058 * this.h, coat),
+      torso: seg(2 * HL, 0.1 * h, coat, 1, 0.1 * h, body),
+      chest: ball(0.112 * h, coat),
+      rump: ball(0.096 * h, coat),
+      neck: seg(0.1 * h * P.neck, 0.066 * h, coat, 1, 0.05 * h),
       head,
-      upper: [0, 1, 2, 3].map((i) => seg(this.d.UPPER, (i < 2 ? 0.038 : 0.045) * this.h, coat)),
-      lower: [0, 1, 2, 3].map(() => seg(this.d.LOWER, 0.03 * this.h, coat)),
-      paw: [0, 1, 2, 3].map(() => ball(0.033 * this.h, light)),
-      tail: [0, 1].map((i) => seg(0.1 * this.h * P.tail, (i ? 0.02 : 0.026) * this.h * (P.bushy ? 1.9 : 1), i ? light : coat)),
+      upper: [0, 1, 2, 3].map((i) => seg(this.d.UPPER, (i < 2 ? 0.044 : 0.054) * h, coat, 1, (i < 2 ? 0.031 : 0.034) * h)),
+      lower: [0, 1, 2, 3].map(() => seg(this.d.LOWER, 0.03 * h, coat, 1, 0.021 * h)),
+      paw: [0, 1, 2, 3].map(() => ball(0.031 * h, light)),
+      tail: [0, 1].map((i) => seg(0.1 * h * P.tail, (i ? 0.02 : 0.03) * h * (P.bushy ? 1.9 : 1), i ? light : coat, 1, (i ? 0.009 : 0.02) * h * (P.bushy ? 1.9 : 1))),
     };
     this.parts.chest.scale.set(0.9, 1, 1);
     // small parts cast no shadow (fewer draws in the shadow pass)

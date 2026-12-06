@@ -146,7 +146,9 @@ export class Snow {
 		float pressed = texture2D( bumpMap, vBumpMapUv ).x;
 		// thin snow is patchy, and the ground shows through prints in it
 		float lying = vSnowD * ( 1.0 - 0.85 * pressed );
-		if ( lying < 0.004 + 0.07 * snowHash( floor( vBumpMapUv * vec2( 420.0, 300.0 ) ) ) ) discard;
+		// (ragged at two sizes: patches, and a crumbly edge to them)
+		vec2 patchAt = vBumpMapUv * vec2( 420.0, 300.0 );
+		if ( lying < 0.004 + 0.07 * ( 0.65 * snowNoise( patchAt * 0.22 ) + 0.35 * snowNoise( patchAt * 0.9 ) ) ) discard;
 		// trodden snow is a little grey-blue
 		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.6, 0.66, 0.77 ), 0.62 * pressed );
 	}`,
@@ -555,7 +557,9 @@ export class Snow {
 		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.9, 0.93, 0.97 ), snowK );
 	}`,
         )
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.85, snowK );');
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.85, snowK );')
+        // snow lies smooth over whatever relief the surface has
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n\tnormal = normalize( mix( normal, nonPerturbedNormal, snowK ) );');
     };
     const key = m.customProgramCacheKey.bind(m);
     m.customProgramCacheKey = () => key() + '|snow';
