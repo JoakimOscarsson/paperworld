@@ -884,6 +884,7 @@ export function createWorld(): World {
         rain.clear();
         clouds.shown = 0;
         cloudShadows.count.value = 0;
+        cloudShadows.bake();
       } else {
         solids.update();
         // once the world starts folding, let the smoke fade out quickly rather than linger over the card
@@ -895,6 +896,7 @@ export function createWorld(): World {
         rain.update(dt, sky.up, windInCard, open, solids.collide);
         cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
         cloudShadows.light.copy(sky.lightDir);
+        cloudShadows.bake();
       }
       // how hard it rains (on average over the world), for the villager. Folded, the clouds are not drawn and
       // cannot tell: the weather goes on as set (the rain the clouds would bring, roughly)

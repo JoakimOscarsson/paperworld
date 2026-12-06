@@ -79,6 +79,9 @@ const LAYER_UP = new THREE.Vector3(0, 1, 0);
  * puff was more than the rest of the world together. What is left per pixel is the soft shape, its edge
  * roughened by a noise texture, and the blend between the puff's colour and its backlit rim's.
  */
+/** The share of a puff's radius that is drawn. */
+const TRIM = '0.84';
+
 const vert = /* glsl */ `
   attribute float aSize;
   attribute float aSeed;
@@ -109,7 +112,8 @@ const vert = /* glsl */ `
   void main() {
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = aAlpha < 0.003 ? 0.0 : aSize * uGrow * uScale / max(0.01, -mv.z);
+    // (the sprite is cut to the part of the puff that shows: its faint outer fifth cost a third of the filling)
+    gl_PointSize = aAlpha < 0.003 ? 0.0 : ${TRIM} * aSize * uGrow * uScale / max(0.01, -mv.z);
     vSeed = aSeed;
     vAlpha = aAlpha * uOpacity;
     // shade as part of the whole cloud
@@ -136,13 +140,13 @@ const frag = /* glsl */ `
   varying vec2 vLit;
 
   void main() {
-    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    vec2 p = (gl_PointCoord * 2.0 - 1.0) * ${TRIM};
     float r2 = dot(p, p);
-    if (r2 > 1.0) discard;
+    if (r2 > ${TRIM} * ${TRIM}) discard;
     float r = sqrt(r2);
     // soft, overlapping puffs blend into one body; the noise only roughens the outer edge
     float n = texture2D(uNoise, p * 0.275 + vSeed * 2.125).r;
-    float body = exp(-r2 * 2.4) * (1.0 - smoothstep(0.55 + 0.35 * n, 1.0, r));
+    float body = exp(-r2 * 2.4) * (1.0 - smoothstep(0.5 + 0.3 * n, ${TRIM}, r));
     body *= 0.85 + 0.15 * n;
     gl_FragColor = vec4(vCol * (1.0 + dot(p, vLit)) + vRim * (r2 * r), body * vAlpha);
   }`;
@@ -368,6 +372,11 @@ export class CloudLayer {
       c.alpha = byCover * byEdge;
     }
     const total = CLOUDS * PUFFS;
+    // the overcast deck comes in at high cover; as it closes the sky, every other puff of the cumulus in it
+    // goes (they are lost in the deck, and drawing them all, a dozen deep over the whole picture, is the one
+    // dear thing about a grey day)
+    this.deck = smooth(DECK_FROM, 1, this.shown);
+    const thin = 1 - smooth(0.25, 0.9, this.deck);
     for (let i = 0; i < total; i++) {
       const c = this.clouds[this.puffCloud[i]], off = this.puffOff[i];
       const g = this.grow * c.vigour;
@@ -375,10 +384,9 @@ export class CloudLayer {
       this.pos[i * 3] = base.x + c.o[0] * this.extent[0] + off.x * g;
       this.pos[i * 3 + 1] = base.y + off.y * g * this.flat + breathe;
       this.pos[i * 3 + 2] = base.z + c.o[1] * this.extent[1] + off.z * g;
-      this.alpha[i] = c.alpha;
+      this.alpha[i] = i % 2 ? c.alpha * thin : c.alpha;
     }
-    // the overcast deck comes in at high cover, drifting with the rest
-    this.deck = smooth(DECK_FROM, 1, this.shown);
+    // the deck drifts with the rest
     for (let k = 0; k < DECK; k++) {
       const i = CLOUDS * PUFFS + k, o = this.deckO[k];
       o[0] = wrap(o[0] + d1);
