@@ -233,7 +233,10 @@ export class Seasons {
         .replace(
           'void main() {',
           `varying vec3 vLeafP;\nuniform float uLeaf;\nuniform float uLeafTurn;\nuniform vec3 uLeafColor;\n${HASH}\nvoid main() {
-	float leafCell = seasonHash( floor( vLeafP * ${cell.toFixed(1)} ) );
+	// (the cells' walls waver, so what comes and goes are ragged tufts, not little cubes)
+	vec3 leafAt = vLeafP * ${cell.toFixed(1)};
+	leafAt += 0.42 * sin( leafAt.yzx * 2.3 + leafAt.zxy * 1.1 );
+	float leafCell = seasonHash( floor( leafAt ) );
 	// the last few leaves cling on in random places; the first come out in random places
 	if ( leafCell > uLeaf * 1.02 ) discard;`,
         )

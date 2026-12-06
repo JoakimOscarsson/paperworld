@@ -143,10 +143,11 @@ function groundTextures(size: number): { pack: THREE.DataTexture; normal: THREE.
       // grass: clumps (domes round scattered points) of fine blades, darker between them
       const [d1, , id] = tileWorley(u + (tileNoise(u, v, 24, 24, 73) - 0.5) * 0.04, v + (tileNoise(u, v, 24, 24, 75) - 0.5) * 0.04, 20, 20, 71);
       const clump = (1 - sstep(0.05, 0.7 + 0.25 * id, d1)) * (0.5 + 0.5 * id);
-      // blades: fine streaks, each clump's leaning its own way
       const a = id * 6.28;
       const bu = u * Math.cos(a) + v * Math.sin(a);
-      const blade = 0.72 * tileFbm(u, v, 64, 64, 61, 3) + 0.28 * (0.5 + 0.5 * Math.sin(bu * 700 + tileNoise(u, v, 48, 48, 77) * 14));
+      // blades: short streaks, each clump's lying its own way (a noise stretched along that way)
+      const bv = -u * Math.sin(a) + v * Math.cos(a);
+      const blade = 0.6 * tileFbm(u, v, 64, 64, 61, 3) + 0.4 * tileNoise(((bu % 1) + 1) % 1, ((bv % 1) + 1) % 1, 40, 220, 77);
       const patch = tileFbm(u, v, 6, 6, 67, 3);
       hG[k] = 0.45 * clump + 0.55 * blade;
       const lum = 0.46 + 0.2 * clump + 0.3 * (blade - 0.5) + 0.2 * (patch - 0.5) + 0.12 * (id - 0.5);

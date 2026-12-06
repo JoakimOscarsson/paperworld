@@ -448,7 +448,7 @@ export const groundTime = { value: 0 };
 function groundMaterial(): THREE.MeshStandardMaterial {
   const T = textures().ground;
   const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: T.pack, normalMap: T.normal });
-  m.normalScale.set(0.9, 0.9);
+  m.normalScale.set(0.7, 0.7);
   Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uGroundTime = groundTime;
