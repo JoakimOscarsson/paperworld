@@ -123,6 +123,7 @@ function raw(x: number, z: number): number {
 const FLATS = [
   { x: 0.03, z: 0.06, r0: 0.2, r1: 0.3, h: 0.062 },
   { x: SITES.store.x, z: SITES.store.z, r0: 0.07, r1: 0.13, h: raw(SITES.store.x, SITES.store.z) },
+  { x: SITES.field.x, z: SITES.field.z, r0: 0.1, r1: 0.16, h: raw(SITES.field.x, SITES.field.z) },
 ];
 
 export interface Ground {

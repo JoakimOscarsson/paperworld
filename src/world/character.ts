@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { Body, HEIGHT, type Look } from './body';
 import { Outfit, type Wardrobe } from './outfit';
+import type { Field, RowState } from './field';
 import type { Route } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
@@ -26,7 +27,7 @@ import { DEPTH } from './terrain';
 import { mat } from './build';
 import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend' | 'water';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend' | 'water' | 'farm';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -48,6 +49,8 @@ export interface CharacterSites {
   /** The well (where to stand, the crank's handle, and winding it), and the rain barrel's top. */
   well: { at: THREE.Vector3; stand: THREE.Vector3; handle: THREE.Object3D; wind: (depth: number, angle: number) => void } | null;
   barrel: THREE.Vector3 | null;
+  /** The field (field.ts), and turning its own coordinates into slab space. */
+  field: { field: Field; toSlab: (v: THREE.Vector3) => THREE.Vector3 } | null;
   /** Dry spots, and a point each faces (outwards); under a tree, the trunk (to put a hand on). */
   shelters: { at: THREE.Vector3; face: THREE.Vector3; trunk?: THREE.Vector3 }[];
 }
@@ -165,6 +168,11 @@ export class Character implements Agent {
       if (old.kind === 'ski') this.onSkis = false;
       if (old.kind === 'tend') this.carrying = false;
       if (old.kind === 'water') this.pailFull = 0;
+      if (old.kind === 'farm' && this.farm && this.sites?.field) {
+        // stopped half way: the row is left as it was (the work there is lost)
+        this.sites.field.field.progress[this.farm.row] = 0;
+        this.farm = null;
+      }
       for (const k of old.claims) this.village.release(k, this);
       // a stick in hand is put down where he stands
       if (old.kind === 'play') {
@@ -247,6 +255,7 @@ export class Character implements Agent {
     this.poseLog();
     this.poseLantern(0);
     this.posePail();
+    this.poseTool();
   }
 
   /**
@@ -369,6 +378,7 @@ export class Character implements Agent {
     this.poseLog();
     this.poseLantern(dt);
     this.posePail();
+    this.poseTool();
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -519,6 +529,7 @@ export class Character implements Agent {
       ski: cur === 'ski' ? 1.1 : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 ? (0.7 + 0.6 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
       // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
       // bothers; in the evening, at night and in the cold they do
+      farm: cur === 'farm' ? 1.1 : this.farmRow() ? (0.3 + 0.75 * n.chores) * day * dry : 0,
       water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * day * dry : 0,
       tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,
       forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * day * dry : 0,
@@ -528,7 +539,7 @@ export class Character implements Agent {
     // a cold fire is no place to warm up
     if (cur !== 'fire') s.fire *= 0.25 + 0.75 * V.fireLevel;
     // something done a moment ago is less tempting (so the day is not the same loop over and over)
-    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage', 'ski', 'water'] as ActivityKind[]) {
+    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage', 'ski', 'water', 'farm'] as ActivityKind[]) {
       if (k === cur) continue;
       const last = this.lastDone[k];
       if (last !== undefined) s[k] -= 0.35 * Math.exp(-(this.clock - last) / 90);
@@ -715,6 +726,21 @@ export class Character implements Agent {
         span = Infinity;
         break;
       }
+      case 'farm': {
+        // to the nearer end of a row that needs the season's work
+        const job = this.farmRow();
+        if (!job) break;
+        claims.push('row:' + job.row);
+        const F = S.field!;
+        const [a0, b0] = F.field.rowEnds(job.row).map((v) => F.toSlab(v));
+        const near = a0.distanceTo(b.pos) < b0.distanceTo(b.pos);
+        this.farm = { row: job.row, work: job.work, from: near ? a0 : b0, to: near ? b0 : a0, flip: !near };
+        goal = this.farm.from.clone();
+        face = this.farm.to.clone();
+        stage = 'tour';
+        span = Infinity;
+        break;
+      }
       case 'water': {
         // to the well, beside the crank
         const W = S.well;
@@ -875,7 +901,7 @@ export class Character implements Agent {
         break;
       case 'act':
         a.w = Math.min(1, a.w + dt / (a.kind === 'fire' ? SIT_S : 0.8));
-        if (a.kind !== 'ski' || a.stage !== 'tour') this.brake(dt);
+        if ((a.kind !== 'ski' && a.kind !== 'farm') || a.stage !== 'tour') this.brake(dt);
         this.perform(a, dt);
         if (a.t > a.span) {
           a.phase = 'leave';
@@ -1204,6 +1230,9 @@ export class Character implements Agent {
         break;
       case 'water':
         this.water(a, pose, _dt);
+        break;
+      case 'farm':
+        this.work(a, pose, _dt);
         break;
       case 'chop':
         this.chop(a, pose);
@@ -1620,6 +1649,101 @@ export class Character implements Agent {
     this.lanternBob.copy(fixed);
     L.position.copy(this.lanternBob);
     L.quaternion.setFromUnitVectors(UP, this.tmp.subVectors(hand, this.lanternBob).normalize());
+  }
+
+  /** The row he is working, the work, and which way along it. */
+  private farm: { row: number; work: RowState; from: THREE.Vector3; to: THREE.Vector3; flip: boolean } | null = null;
+  private farmTool: THREE.Group | null = null;
+
+  /** The season's work on the field and a free row needing it, if any. */
+  private farmRow(): { row: number; work: RowState } | null {
+    const F = this.sites?.field, s = this.village.season;
+    if (!F || !s) return null;
+    const work = F.field.workNow(this.village.seasonT, s);
+    if (!work) return null;
+    const rows = F.field.rowFor(work).filter((i) => this.village.free('row:' + i, this));
+    return rows.length ? { row: rows[0], work } : null;
+  }
+
+  /**
+   * Working a row of the field, walking slowly along it: digging it over with a hoe (raised and struck
+   * into the ground ahead), sowing (a handful flung out in an arc), or cutting the ripe grain with a sickle,
+   * stooped low. The row shows the work as he goes.
+   */
+  private work(a: Activity, pose: Body['pose'], dt: number): void {
+    const J = this.farm, F = this.sites?.field, b = this.body;
+    if (!J || !F) return this.phase(a, 'leave');
+    if (a.phase === 'leave') return;
+    if ((a.st ?? 0) === 0 && a.t < dt * 1.5) this.setRoute({ path: [J.from.x, J.from.z, J.to.x, J.to.z], raw: [] });
+    a.st = (a.st ?? 0) + dt;
+    const arrived = this.steer(dt, J.work === 'sown' ? 0.03 : 0.018);
+    const along = J.from.distanceTo(b.pos) / Math.max(1e-6, J.from.distanceTo(J.to));
+    // the row shows the work from the end he started at
+    F.field.progress[J.row] = THREE.MathUtils.clamp(along, 0, 1);
+    F.field.fromEnd[J.row] = J.flip;
+    const t = this.clock, fwd = b.forward, right = b.right;
+    const u = (t * (J.work === 'dug' ? 1.1 : 0.8)) % 1;
+    if (J.work === 'dug') {
+      // up over the shoulder, and down into the earth ahead
+      const up = Math.sin(Math.PI * Math.min(1, u / 0.6)), strike = u > 0.6 ? 1 : 0;
+      for (let s = 0; s < 2; s++) {
+        const h = this.handGoal[s].copy(b.shoulder[s]).addScaledVector(fwd, (0.12 + 0.06 * strike) * HEIGHT).addScaledVector(right, (s ? 0.02 : -0.02) * HEIGHT);
+        h.y += (-0.18 + 0.32 * up - 0.12 * strike) * HEIGHT;
+        pose.hands[s] = h;
+      }
+      pose.lean = 0.25 + 0.25 * strike;
+      pose.crouch = 0.25;
+    } else if (J.work === 'sown') {
+      // a handful from the bag at his hip, flung out in an arc
+      const fling = Math.sin(Math.PI * u);
+      pose.hands[1] = this.handGoal[1].copy(b.shoulder[1]).addScaledVector(fwd, (0.05 + 0.15 * fling) * HEIGHT).addScaledVector(right, (0.15 * fling - 0.05) * HEIGHT);
+      pose.hands[1].y -= (0.2 - 0.12 * fling) * HEIGHT;
+      pose.hands[0] = this.handGoal[0].copy(b.pelvis).addScaledVector(right, -0.08 * HEIGHT).addScaledVector(fwd, 0.04 * HEIGHT);
+      pose.lean = 0.1;
+    } else {
+      // stooped, the sickle sweeping low through the stalks, the other hand gathering
+      const sweep = Math.sin(u * Math.PI * 2);
+      pose.crouch = 0.85;
+      pose.lean = 0.65;
+      pose.hands[1] = this.handGoal[1].copy(b.pos).addScaledVector(fwd, 0.25 * HEIGHT).addScaledVector(right, sweep * 0.12 * HEIGHT);
+      pose.hands[1].y += 0.12 * HEIGHT;
+      pose.hands[0] = this.handGoal[0].copy(b.pos).addScaledVector(fwd, 0.22 * HEIGHT).addScaledVector(right, -0.06 * HEIGHT);
+      pose.hands[0].y += 0.18 * HEIGHT;
+    }
+    pose.look = this.tmp2.copy(b.pos).addScaledVector(fwd, 0.4 * HEIGHT).setY(b.pos.y);
+    if (arrived) {
+      F.field.rows[J.row] = J.work;
+      F.field.progress[J.row] = 0;
+      this.farm = null;
+      this.needs.chores = Math.max(0, this.needs.chores - 0.25);
+      this.phase(a, 'leave');
+    }
+  }
+
+  /** The hoe or the sickle in his right hand while he works the field. */
+  private poseTool(): void {
+    if (!this.farmTool) {
+      const g = new THREE.Group(), wood = mat('#7a5a3c'), iron = mat('#5a5753', { metalness: 0.5, roughness: 0.5 });
+      const hoe = new THREE.Group();
+      hoe.add(new THREE.Mesh(new THREE.CylinderGeometry(0.012 * HEIGHT, 0.012 * HEIGHT, 0.55 * HEIGHT, 5).translate(0, -0.15 * HEIGHT, 0), wood));
+      hoe.add(new THREE.Mesh(new THREE.BoxGeometry(0.07 * HEIGHT, 0.012 * HEIGHT, 0.05 * HEIGHT).translate(0, -0.42 * HEIGHT, 0.025 * HEIGHT), iron));
+      const sickle = new THREE.Group();
+      sickle.add(new THREE.Mesh(new THREE.CylinderGeometry(0.012 * HEIGHT, 0.012 * HEIGHT, 0.12 * HEIGHT, 5), wood));
+      sickle.add(new THREE.Mesh(new THREE.TorusGeometry(0.07 * HEIGHT, 0.008 * HEIGHT, 4, 10, Math.PI * 1.1).translate(0.07 * HEIGHT, 0.06 * HEIGHT, 0), iron));
+      g.add(hoe, sickle);
+      g.visible = false;
+      this.farmTool = g;
+      this.object.add(g);
+    }
+    const J = this.farm, g = this.farmTool, b = this.body;
+    const working = !!J && this.activity?.kind === 'farm' && this.activity.phase === 'act' && !this.indoors && !this.tumble;
+    g.visible = working && J!.work !== 'sown';
+    if (!g.visible) return;
+    g.children[0].visible = J!.work === 'dug';
+    g.children[1].visible = J!.work === 'cut';
+    g.position.copy(b.hand[1]);
+    const dir = this.tmp.subVectors(b.hand[1], b.elbow[1]).normalize();
+    g.quaternion.setFromUnitVectors(UP, J!.work === 'dug' ? this.tmp2.copy(dir).negate().lerp(b.forward, 0.3).normalize().negate() : dir);
   }
 
   /** A pail of water he carries from the well (0 none, 1 full; shown in his right hand). */

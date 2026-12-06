@@ -18,6 +18,7 @@ import { FallingLeaves, type LeafSource } from './leaves';
 import { Bushes, Flowers } from './flora';
 import { rng } from './build';
 import { Snow } from './snow';
+import { Field } from './field';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -88,6 +89,7 @@ export function createWorld(): World {
 
   const place = (prop: Prop, at: { x: number; z: number }, rot: number, r: number, appearAt: number): Placed =>
     ({ prop, at, rot, r, appearAt, x: 0, y: 0, z: 0, inside: false });
+  const field = new Field();
   const placed: Placed[] = [
     place(cabin(), SITES.cabin, 0, 0.2, 0.56),
     place(storehouse(), SITES.store, -0.45, 0.1, 0.64),
@@ -98,6 +100,7 @@ export function createWorld(): World {
     place(well(), SITES.well, 0.3, 0.03, 0.76),
     place(barrel(), SITES.barrel, 0, 0.015, 0.76),
     place(windmill(), SITES.mill, 0.4, 0.05, 0.6),
+    place({ object: field.object }, SITES.field, 0.1, 0.09, 0.66),
   ];
   const trees = forest();
   const grass = tufts();
@@ -296,7 +299,7 @@ export function createWorld(): World {
         surfaces.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, y: at.y, rot: it.rot });
       }
     }
-    const [cab, store, fire, pile, ken, cher, wel, bar] = placed;
+    const [cab, store, fire, pile, ken, cher, wel, bar, , fie] = placed;
     const sp = (it: Placed) => it.prop.object.userData.spots;
     const out = onSlab(cab, { x: 0, z: 1 }).sub(onSlab(cab, { x: 0, z: 0 }));
     const shelters: CharacterSites['shelters'] = [];
@@ -361,6 +364,7 @@ export function createWorld(): World {
         shelters,
         well: wel.inside ? { at: onSlab(wel, { x: 0, z: 0 }), stand: onSlab(wel, sp(wel).stand), handle: wel.prop.object.userData.handle, wind: wel.prop.object.userData.wind } : null,
         barrel: bar.inside ? onSlab(bar, sp(bar).top) : null,
+        field: fie.inside ? { field, toSlab: (v: THREE.Vector3) => onSlab(fie, v) } : null,
       },
       {
         front: onSlab(ken, sp(ken).front),
@@ -595,6 +599,7 @@ export function createWorld(): World {
       // the year's plants: berries on the bushes, leaves and petals coming down
       const st = seasons.state;
       bushes.update(st);
+      field.update(seasons.t);
       const nb = leaves.sources.filter((x) => x.kind === 'birch').length;
       leaves.update(
         dt,
