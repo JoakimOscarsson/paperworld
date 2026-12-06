@@ -557,6 +557,19 @@ export function createWorld(): World {
     fauna.reset();
   }
 
+  /**
+   * The first day of the season after the one `from` (0..1) was in (spring, summer, autumn, winter); if the
+   * year has already gone past that, of the season after the present one. The year never goes back.
+   */
+  function startNextSeason(from: number): void {
+    const next = (t: number) => (Math.floor(t * 4 + 1e-6) + 1) / 4;
+    const target = next(from);
+    // how far the year has gone since `from`, and how far the target is from it (both forwards)
+    const gone = (((seasons.t - from) % 1) + 1) % 1, ahead = target - from;
+    seasons.set((gone >= ahead ? next(seasons.t) : target) % 1);
+    sky.year = seasons.t;
+  }
+
   /** Hours go by at once: the clock and the time of year move on (the rest of the world does not). */
   function passTime(hours: number): void {
     if (!(hours > 0)) return;
@@ -695,6 +708,7 @@ export function createWorld(): World {
     loadState,
     settle,
     passTime,
+    startNextSeason,
     setSeason(t) {
       seasons.set(t);
       sky.year = seasons.t;

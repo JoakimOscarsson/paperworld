@@ -2,6 +2,7 @@ import type { Pt } from './geometry';
 import type { TrackState } from './tracker';
 import type { ArLayer } from './ar/arLayer';
 import type { WorldState } from './world';
+import { LIVE_UNSEEN_S, NEW_SEASON_AFTER_S, MORNING } from './away';
 
 export { homographyToCssMatrix3d } from './geometry';
 
@@ -30,8 +31,7 @@ export interface ContentTarget {
 /** Where the world is kept between visits, and how often it is saved. */
 const STATE_KEY = 'rt-world-state';
 const SAVE_EVERY_MS = 15000;
-/** Longer than this away (a hidden tab), the world's life stood still: everyone starts from home. */
-const LIVE_UNSEEN_S = 60;
+
 
 /** A full day-night cycle takes this many seconds when the cycle runs. */
 const DAY_S = 240;
@@ -64,8 +64,22 @@ export class ContentHost {
     const gap = this.lastTime === null ? 0 : Math.max(0, (time - this.lastTime) / 1000);
     this.lastTime = time;
     const W = this.layer?.world;
-    if (W && gap > LIVE_UNSEEN_S) W.settle();
-    if (this.cycle && gap > 0) {
+    // folded away: since when, and at what time of year
+    if (W) {
+      if (W.progress > 0) this.foldedAt = null;
+      else if (this.foldedAt === null) (this.foldedAt = time), (this.foldedSeason = W.season);
+    }
+    let jumped = false;
+    if (W && gap > NEW_SEASON_AFTER_S) {
+      // a hidden tab, long: the morning of the next season
+      this.newSeason(W.season);
+      jumped = true;
+    } else if (W && target && this.foldedAt !== null && (time - this.foldedAt) / 1000 > NEW_SEASON_AFTER_S) {
+      // the card back after a long time folded away: the same, before it unfolds
+      this.newSeason(this.foldedSeason);
+      jumped = true;
+    } else if (W && gap > LIVE_UNSEEN_S) W.settle();
+    if (this.cycle && gap > 0 && !jumped) {
       const h = gap * DAY_HOURS_PER_S;
       // a big jump: the world moves the clock and the season on together
       if (W && h > 6) {
@@ -84,6 +98,21 @@ export class ContentHost {
     this.layer.world.setRain(this.rain);
     this.layer.world.setClouds(this.clouds);
     this.layer.update(target, time);
+  }
+
+  /** When the world was folded away (ms, the frames' clock) and the time of year then; null while open. */
+  private foldedAt: number | null = null;
+  private foldedSeason = 0;
+
+  /** After a long time away: everyone at home, the fire out, the morning of the next season's first day. */
+  private newSeason(from: number): void {
+    const W = this.layer!.world;
+    W.settle();
+    W.startNextSeason(from);
+    this.foldedAt = null;
+    this.hours = MORNING;
+    W.setTimeOfDay(MORNING);
+    this.onTimeOfDay?.(this.hours);
   }
 
   /** Fair-weather cloud cover, 0..1. */

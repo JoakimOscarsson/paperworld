@@ -7,6 +7,7 @@ import { createWorld, setupRenderer, type World, type WorldState } from '../worl
 import { poseFromHomography } from './pose';
 import { PoseTracker } from './poseTracker';
 import type { ContentTarget } from '../content';
+import { NEW_SEASON_AFTER_S, MORNING } from '../away';
 
 /** Fold progress after which the world's aspect is frozen (the flap is still paper-coloured until then). */
 const ASPECT_LOCK_AT = 0.3;
@@ -22,10 +23,6 @@ const RELAYOUT_SAMPLES = 5;
  * LIVE_UNSEEN_S in world/index.ts); away longer, only the clock and the year have gone on.
  */
 const CATCH_UP_S = 60;
-/** Closed longer than this, the world opens at the start of the next season. */
-const NEW_SEASON_AFTER_S = 300;
-/** …in the morning, at this hour. */
-const MORNING = 8;
 
 /**
  * Lets the page paint (the loading bar) between steps. A timeout, not an animation frame: a page loading in a
@@ -90,7 +87,7 @@ export class ArLayer {
         newSeason = awayS > NEW_SEASON_AFTER_S;
         if (newSeason) {
           W.setTimeOfDay(MORNING);
-          W.setSeason(((Math.floor(state.season * 4) + 1) / 4) % 1);
+          W.startNextSeason(state.season);
         } else if (hoursPerSecond > 0 && state.hours !== undefined) {
           W.setTimeOfDay(state.hours);
           W.passTime(awayS * hoursPerSecond);

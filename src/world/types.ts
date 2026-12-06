@@ -100,6 +100,12 @@ export interface World {
   settle(): void;
   /** Hours go by at once: the clock and the time of year move on (for time away; the rest stands still). */
   passTime(hours: number): void;
+  /**
+   * After a long time away (a host's call: closed, folded or hidden over 5 minutes): the first day of the
+   * season after the one the year was at, `from` (0..1); or after the present one, if the year has gone past
+   * that already. The clock is the host's to set (morning).
+   */
+  startNextSeason(from: number): void;
   /** Advance animations. `dt` in seconds (hosts clamp it). */
   update(dt: number): void;
   dispose(): void;
