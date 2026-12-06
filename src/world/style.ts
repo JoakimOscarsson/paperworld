@@ -31,8 +31,15 @@ export const UNIFIED = asked === 'unified' || !!params?.has('unified');
  *  3: stronger still, with those shadows
  */
 export const LIGHT = Math.max(0, Math.min(3, Math.round(Number(params?.get('light') ?? 0)) || 0));
+/**
+ * `&ground`: the ground shows what stands on it. Tall grass grows up against walls, posts, trunks and stones
+ * (and the cleared rings round things are gone); needle litter lies under the conifers; the earth is worn
+ * where people stand (well, kennel, woodpile, the storehouse's ladder) and bare in a strip along foundations;
+ * chips lie round the chopping block; moss at the foot of rocks; and things shade the ground they touch more.
+ */
+export const GROUND = !!params?.has('ground');
 /** Nothing of the mock-ups: as it is. */
-export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT;
+export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND;
 
 /**
  * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,

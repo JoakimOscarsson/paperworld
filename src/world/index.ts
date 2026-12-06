@@ -7,8 +7,8 @@ import * as THREE from 'three';
 import type { World, WorldState } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
-import { SITES, DEPTH, INSET, BASE, EDGE_REACH, HOME_RANGE, maxZoom, minZoom, pathAt, toLand, toSlab, type LandBox } from './terrain';
-import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Solid, type Surface } from './scenery';
+import { SITES, DEPTH, INSET, BASE, EDGE_REACH, HOME_RANGE, maxZoom, minZoom, pathAt, toLand, toSlab, type Dress, type LandBox } from './terrain';
+import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Fringe, type Prop, type Scatter, type Solid, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
@@ -33,7 +33,7 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
-import { LIGHT, STYLE, UNIFIED } from './style';
+import { GROUND, LIGHT, STYLE, UNIFIED } from './style';
 import { groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -154,8 +154,18 @@ export function createWorld(): World {
   const maxZoomFor = (a: number) => maxZoom(bridge.widthFor(a), keepBox);
   const minZoomFor = (a: number) => minZoom(bridge.widthFor(a));
   const trees = forest();
-  const grass = tufts();
-  const scatters: Scatter[] = [...trees, rocks(), cliff(), grass];
+  const stones = rocks();
+  // (mock-up `&ground`) what tall grass grows up against: buildings, the well, bare trunks, stones
+  const fringe: Fringe[] = [];
+  if (GROUND) {
+    // (a building's box is its roof's outline: the walls are well inside the eaves)
+    for (const i of [0, 1, 3, 4, 8]) fringe.push(landBox(placed[i], i < 2 ? -0.042 : -0.004));
+    fringe.push({ lx: SITES.well.x, lz: SITES.well.z, r: 0.016 }, { lx: SITES.cherry.x, lz: SITES.cherry.z, r: 0.009 });
+    for (const sc of trees) for (const it of sc.all) if (Math.abs(it.lx) < 1.4 && (it as { species?: string }).species !== 'spruce') fringe.push({ lx: it.lx, lz: it.lz, r: 0.008 });
+    for (const it of stones.all) if (Math.abs(it.lx) < 1.4 && it.s[0] > 0.012) fringe.push({ lx: it.lx, lz: it.lz, r: Math.max(it.s[0], it.s[2]) * 0.8 });
+  }
+  const grass = tufts(fringe);
+  const scatters: Scatter[] = [...trees, stones, cliff(), grass];
 
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
   const treeSway = new Sway(TREE_SWAY);
@@ -354,6 +364,32 @@ export function createWorld(): World {
     bushes.layout(bushAt);
     // the ground is shaded under and round what stands on it
     bridge.land.shade(obstacles);
+    if (GROUND) {
+      const dress: Dress[] = [];
+      scatters.forEach((sc) => {
+        if (sc === grass) return;
+        const kind = (sc as Scatter & { kind?: string }).kind;
+        if (!kind && sc !== stones) return;
+        sc.items.forEach((item, i) => {
+          const at = sc.slab[i];
+          if (!at.inside) return;
+          if (kind) dress.push({ x: at.x, z: at.z, r: Math.max(0.03, sc.reachBelow(1) * item.s[0] * 1.05), kind: kind === 'birch' ? 'leaf' : 'litter' });
+          else dress.push({ x: at.x, z: at.z, r: 0.85 * Math.max(item.s[0], item.s[2]), kind: 'moss' });
+        });
+      });
+      for (const o of obstacles) if ('hx' in o && o.hx > 0.02) dress.push({ ...o, kind: 'strip' });
+      const spot = (it: Placed, x: number, z: number, r: number, kind: Dress['kind']) => {
+        if (!it.inside) return;
+        const at = onSlab(it, { x, z });
+        dress.push({ x: at.x, z: at.z, r, kind });
+      };
+      spot(placed[6], 0, 0.035, 0.036, 'wear'); // the well
+      spot(placed[4], 0, 0.04, 0.028, 'wear'); // before the kennel
+      spot(placed[3], 0.01, 0.065, 0.03, 'wear'); // by the woodpile
+      spot(placed[3], -0.045, 0.075, 0.034, 'chips'); // round the chopping block
+      spot(placed[1], 0, 0.1, 0.032, 'wear'); // at the foot of the storehouse's ladder
+      bridge.land.dress(dress);
+    }
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {

@@ -13,7 +13,7 @@
  * block, the frame, the chains, the clouds and rain) are in card units.
  */
 import * as THREE from 'three';
-import { STYLE, UNIFIED } from './style';
+import { GROUND, STYLE, UNIFIED } from './style';
 import { clamp01 } from './anim';
 import { textures } from './textures';
 
@@ -437,6 +437,9 @@ class Walls {
   }
 }
 
+/** What `Land.dress` lays on the ground, and where (slab space). */
+export type Dress = { x: number; z: number; kind: 'litter' | 'leaf' | 'moss' | 'wear' | 'chips' | 'strip' } & ({ r: number } | { hx: number; hz: number; rot?: number });
+
 /**
  * The terrain top's material. Each vertex carries the grass's colour there (`aGrass`), what bare ground there
  * is (`aBare`: its colour, and how much) and the stream's water (`aWater`); the shader draws the line between
@@ -692,7 +695,7 @@ export class Land {
       const rot = round ? 0 : t.rot ?? 0;
       const c = Math.cos(rot), sn = Math.sin(rot);
       // small things shade less: a trunk a little, a house deeply
-      const depth = Math.min(0.6, 0.3 + size * 4);
+      const depth = Math.min(0.6, 0.3 + size * 4) * (GROUND ? 1.3 : 1);
       const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
       const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
       for (let j = j0; j <= j1; j++) {
@@ -711,6 +714,68 @@ export class Land {
       }
     }
     a.needsUpdate = true;
+  }
+
+  /**
+   * (Mock-up `&ground`.) The ground takes on what stands on it (slab space): needle litter under conifers,
+   * a little shade-thinned grass under birches, moss at the foot of rocks, worn earth where people stand,
+   * a bare strip along foundations, chips round the chopping block.
+   */
+  dress(things: Dress[]): void {
+    if (!this.top) return;
+    const gA = this.top.geometry.attributes.aGrass as THREE.BufferAttribute, bA = this.top.geometry.attributes.aBare as THREE.BufferAttribute;
+    const grass = gA.array as Float32Array, bareAt = bA.array as Float32Array;
+    const { nx, nz, w, d } = this.grid;
+    const dx = w / nx, dz = d / nz;
+    const LITTER = new THREE.Color('#4b3f27'), MOSS = new THREE.Color('#3f5a2a'), CHIPS = new THREE.Color('#bfa070'), EARTH = C.dirt, STRIP = new THREE.Color('#6f5c45');
+    const tintGrass = (k: number, c: THREE.Color, t: number) => {
+      grass[k * 3] += (c.r - grass[k * 3]) * t;
+      grass[k * 3 + 1] += (c.g - grass[k * 3 + 1]) * t;
+      grass[k * 3 + 2] += (c.b - grass[k * 3 + 2]) * t;
+    };
+    const lay = (k: number, c: THREE.Color, amount: number) => {
+      if (amount <= bareAt[k * 4 + 3]) return;
+      bareAt.set([c.r, c.g, c.b, amount], k * 4);
+    };
+    for (const t of things) {
+      const round = 'r' in t;
+      const reach = t.kind === 'strip' ? 0.02 : t.kind === 'moss' ? 0.022 : 0;
+      const ext = (round ? t.r : Math.hypot(t.hx, t.hz)) + reach + dx;
+      const rot = round ? 0 : t.rot ?? 0, c = Math.cos(rot), sn = Math.sin(rot);
+      const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
+      const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const px = -w / 2 + i * dx - t.x, pz = j * dz - t.z, k = j * (nx + 1) + i;
+          let dist: number;
+          if (round) dist = Math.hypot(px, pz) - t.r;
+          else {
+            const qx = Math.abs(px * c - pz * sn) - t.hx, qz = Math.abs(px * sn + pz * c) - t.hz;
+            dist = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
+          }
+          // 1 at the thing's middle .. 0 at its edge (for what lies under it)
+          const under = round ? Math.max(0, Math.min(1, -dist / t.r)) : 0;
+          if (t.kind === 'litter') {
+            if (dist < 0) {
+              tintGrass(k, LITTER, 0.8 * smooth(0, 0.45, under));
+              lay(k, LITTER, 0.55 * smooth(0.15, 0.7, under));
+            }
+          } else if (t.kind === 'leaf') {
+            if (dist < 0) tintGrass(k, C.grassDark, 0.5 * smooth(0, 0.5, under));
+          } else if (t.kind === 'moss') {
+            if (dist < reach) tintGrass(k, MOSS, 0.75 * (1 - Math.max(0, dist) / reach));
+          } else if (t.kind === 'wear') {
+            if (dist < 0) lay(k, EARTH, 0.85 * smooth(0, 0.6, under));
+          } else if (t.kind === 'chips') {
+            if (dist < 0) lay(k, CHIPS, 0.7 * smooth(0, 0.5, under));
+          } else if (dist < reach && dist > -0.02) {
+            lay(k, STRIP, 0.8 * (1 - Math.max(0, dist) / reach));
+            tintGrass(k, MOSS, 0.4 * (1 - Math.max(0, dist) / reach));
+          }
+        }
+      }
+    }
+    gA.needsUpdate = bA.needsUpdate = true;
   }
 
   private clear(): void {

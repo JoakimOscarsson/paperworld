@@ -9,7 +9,7 @@ import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
 import { BLUFF, LAND, LAND_WIDTH, SITES, STREAM, bluffAt, cliffZ, ground, pathDist, streamDist, streamX, wildness, woods, type View } from './terrain';
 import { textures } from './textures';
-import { STYLE, translucent } from './style';
+import { GROUND, STYLE, translucent } from './style';
 import type { SeasonState } from './season';
 import { birchTree, birchTreeLite, pineTree, pineTreeLite, spruceTree, spruceTreeLite, type TreeGeo } from './trees';
 
@@ -1140,7 +1140,10 @@ export function cliff(): Scatter {
  * so a tuft is lit like the ground it grows from (and fades into it at its base: season.ts `patchTufts`
  * darkens the foot of the blades) instead of flashing with every blade's own facing.
  */
-export function tufts(): Scatter {
+/** Something grass grows up against (landscape coordinates): a round thing, or a box. */
+export type Fringe = { lx: number; lz: number; r: number } | { x0: number; x1: number; z0: number; z1: number };
+
+export function tufts(fringe: Fringe[] = []): Scatter {
   const B = rng(11);
   const pos: number[] = [], nor: number[] = [];
   const BLADES = 7;
@@ -1181,14 +1184,45 @@ export function tufts(): Scatter {
     items.push({ lx, lz, rot: R0() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R0() * 0.2, sink: 0.1, color: greens[Math.floor(R0() * 4)], minZoom: Math.sqrt(hash2(lx, lz)) * 0.98 });
   for (let t = 0; items.length < MANY && t < MANY * 9; t++) {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
-    if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, 0.08)) continue;
-    if (Math.abs(lx) < 0.19 && Math.abs(lz) < 0.15) continue; // under the cabin
-    if (near(lx, lz, SITES.woodpile, 0.06) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045) || near(lx, lz, SITES.barrel, 0.03) || near(lx, lz, SITES.mill, 0.05)) continue;
+    // (mock-up `&ground`, K: no cleared rings round things, only what is under them)
+    const K = GROUND ? 0.55 : 1;
+    if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, GROUND ? 0 : 0.08)) continue;
+    if (Math.abs(lx) < (GROUND ? 0.175 : 0.19) && Math.abs(lz) < (GROUND ? 0.128 : 0.15)) continue; // under the cabin
+    if (near(lx, lz, SITES.woodpile, 0.06 * K) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045 * K) || near(lx, lz, SITES.barrel, 0.03 * K) || near(lx, lz, SITES.mill, 0.05 * K)) continue;
     if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     if (ground(lx, lz).h > 0.11 && R() < 0.6) continue; // sparser on the ridge, where the trees are
     // mostly short, a few tall
     const tall = R();
     add(lx, lz, 0.009 + tall * tall * 0.026, R);
+  }
+  // tall grass up against things, where no one treads: close-set round their foot
+  {
+    const F = rng(23);
+    const grow = (lx: number, lz: number) => {
+      if (pathDist(lx, lz) < 0.022 || near(lx, lz, SITES.door, 0.05) || near(lx, lz, SITES.fire, 0.055)) return;
+      add(lx, lz, 0.02 + F() * 0.018, F);
+      items[items.length - 1].minZoom = 0.6;
+    };
+    const STEP = 0.0095;
+    for (const f of fringe) {
+      if ('r' in f) {
+        const n = Math.max(4, Math.round((6.283 * f.r) / STEP));
+        for (let k = 0; k < n; k++) {
+          const a = (k / n) * 6.283 + F() * 0.5, d = f.r + 0.002 + F() * 0.007;
+          grow(f.lx + Math.cos(a) * d, f.lz + Math.sin(a) * d);
+        }
+      } else {
+        const out = () => 0.002 + F() * 0.008;
+        for (let x = f.x0; x <= f.x1; x += STEP) {
+          grow(x + (F() - 0.5) * STEP, f.z0 - out());
+          grow(x + (F() - 0.5) * STEP, f.z1 + out());
+        }
+        for (let z = f.z0; z <= f.z1; z += STEP) {
+          grow(f.x0 - out(), z + (F() - 0.5) * STEP);
+          grow(f.x1 + out(), z + (F() - 0.5) * STEP);
+        }
+      }
+    }
   }
   // the wilderness: as thick in the meadows, thinner under the trees, none in the water or on rock
   const W = rng(79);
