@@ -9,7 +9,7 @@ import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
 import { BLUFF, LAND, LAND_WIDTH, SITES, STREAM, bluffAt, cliffZ, ground, pathDist, streamDist, streamX, wildness, woods, type View } from './terrain';
 import { textures } from './textures';
-import { STYLE } from './style';
+import { STYLE, translucent } from './style';
 import type { SeasonState } from './season';
 import { birchTree, birchTreeLite, pineTree, pineTreeLite, spruceTree, spruceTreeLite, type TreeGeo } from './trees';
 
@@ -485,7 +485,8 @@ export function cherry(): Prop {
   }
   const leafGeo = mergeGeometries(lumps)!;
   const blossomGeo = leafGeo.clone().translate(0, -0.125, 0).scale(1.05, 1.05, 1.05).translate(0, 0.125, 0);
-  const leafMat = mat('#5d8a3e', { map: STYLE === 'soft' ? T.leaf : T.grass, roughness: 0.9 });
+  const leafMat = mat(STYLE === 'luminous' ? '#6fa53a' : '#5d8a3e', { map: STYLE === 'soft' ? T.leaf : T.grass, roughness: 0.9 });
+  translucent(leafMat);
   Object.assign(leafMat.userData, { season: 'cherry', leafCell: 420, porosity: 0.35, wetGloss: 0.7 });
   const blossomMat = mat('#f4cbd8', { map: T.grass, roughness: 0.8 });
   Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 460, porosity: 0.2 });
@@ -967,8 +968,10 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   Object.assign(birchLeaves.userData, { porosity: 0.35, wetGloss: 0.7, season: 'birch' });
   // own materials (not the shared bark): trees bend in their shader, the cabin's logs must not
   // faceted, low-poly foliage (trees.ts)
-  crownMat.flatShading = STYLE !== 'soft';
-  birchLeaves.flatShading = STYLE !== 'soft';
+  crownMat.flatShading = STYLE !== 'soft' && STYLE !== 'luminous';
+  birchLeaves.flatShading = crownMat.flatShading;
+  translucent(crownMat);
+  translucent(birchLeaves);
   if (STYLE === 'soft') {
     // (mock-up, style.ts) leaves with a texture and relief of their own
     for (const m of [crownMat, birchLeaves]) {
@@ -1168,13 +1171,15 @@ export function tufts(): Scatter {
   geo.normalizeNormals();
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
   const R = rng(5);
-  const greens = ['#7d8f4c', '#8e9a56', '#6a7e40', '#9a9a5c'].map((c) => new THREE.Color(c));
+  const greens = (STYLE === 'luminous' ? ['#7fb83a', '#93c744', '#6fae34', '#a6d04c'] : ['#7d8f4c', '#8e9a56', '#6a7e40', '#9a9a5c']).map((c) => new THREE.Color(c));
+  // (luminous: a field of grass, not tufts on a lawn)
+  const MANY = STYLE === 'luminous' ? 3600 : 1000;
   const items: ScatterItem[] = [];
   // a wide view shows fewer of them (as many on the card): each has its own least zoom, so a share of
   // zoom² of them is left under zoom 1
   const add = (lx: number, lz: number, h: number, R0: () => number) =>
     items.push({ lx, lz, rot: R0() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R0() * 0.2, sink: 0.1, color: greens[Math.floor(R0() * 4)], minZoom: Math.sqrt(hash2(lx, lz)) * 0.98 });
-  for (let t = 0; items.length < 1000 && t < 9000; t++) {
+  for (let t = 0; items.length < MANY && t < MANY * 9; t++) {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
     if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, 0.08)) continue;
     if (Math.abs(lx) < 0.19 && Math.abs(lz) < 0.15) continue; // under the cabin
@@ -1196,5 +1201,7 @@ export function tufts(): Scatter {
     if ((b.on > 0.03 && b.on < 0.97) || b.talus > 0.35) continue;
     add(lx, lz, h, W);
   }
-  return new Scatter([{ geo, mat: Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } }), shadow: false }], items, 0.15);
+  const tuftMat = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
+  translucent(tuftMat);
+  return new Scatter([{ geo, mat: tuftMat, shadow: false }], items, 0.15);
 }

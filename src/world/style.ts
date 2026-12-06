@@ -7,9 +7,40 @@
  *  - `faceted`: the trees set the rule. Everything flat-shaded, textures nearly flat colour with no relief,
  *    the ground in broad painted patches
  *  - `soft`: the cabin sets the rule. Foliage shaded as soft rounded masses with a leaf texture and relief
+ *  - `luminous`: clean and glowing. No grain anywhere: colour comes from smooth gradients (dark and deep at
+ *    the foot of things, light and yellow at their tips); leaves and grass let the sun through; warm light
+ *    against blue shade; strong, saturated colour; a dense field of grass; more air towards the back
  *
  * Both candidates also get more difference between sunlit and shaded sides, and lighter trees.
  */
-export type Style = 'now' | 'faceted' | 'soft';
+import type { Material } from 'three';
+
+export type Style = 'now' | 'faceted' | 'soft' | 'luminous';
 const asked = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('style') : null;
-export const STYLE: Style = asked === 'faceted' || asked === 'soft' ? asked : 'now';
+export const STYLE: Style = asked === 'faceted' || asked === 'soft' || asked === 'luminous' ? asked : 'now';
+
+/**
+ * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,
+ * and the light wraps round them instead of stopping where they turn away from it.
+ */
+export function translucent(m: Material): void {
+  if (STYLE !== 'luminous') return;
+  const prev = m.onBeforeCompile;
+  m.onBeforeCompile = (shader, renderer) => {
+    prev.call(m, shader, renderer);
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <lights_fragment_end>',
+      `#include <lights_fragment_end>
+#if NUM_DIR_LIGHTS > 0
+	{
+		vec3 sunL = directionalLights[ 0 ].direction;
+		float through = saturate( dot( - geometryNormal, sunL ) );
+		float wrap = saturate( dot( geometryNormal, sunL ) * 0.5 + 0.5 );
+		reflectedLight.directDiffuse += directionalLights[ 0 ].color * material.diffuseColor * RECIPROCAL_PI * ( 0.6 * through + 0.22 * wrap ) * vec3( 1.08, 1.0, 0.5 );
+	}
+#endif`,
+    );
+  };
+  const key = m.customProgramCacheKey.bind(m);
+  m.customProgramCacheKey = () => key() + '|translucent';
+}

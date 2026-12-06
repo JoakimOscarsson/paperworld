@@ -77,7 +77,7 @@ function finish(wood: THREE.BufferGeometry[], leaves: THREE.BufferGeometry[]): T
   w.computeVertexNormals();
   l.computeVertexNormals();
   shadeCrown(l);
-  if (STYLE === 'soft') roundCrown(l);
+  if (STYLE === 'soft' || STYLE === 'luminous') roundCrown(l);
   return { wood: w, leaves: l };
 }
 
@@ -100,7 +100,9 @@ function shadeCrown(l: THREE.BufferGeometry): void {
     const up = (p.getY(i) - y0) / span;
     // (mock-ups, style.ts: lighter crowns, nearer the ground's brightness)
     const k = (STYLE === 'now' ? 0.5 + 0.5 * out * out : (0.72 + 0.28 * out * out) * 1.5) * (0.8 + 0.25 * up);
-    c.setXYZ(i, c.getX(i) * k, c.getY(i) * k, c.getZ(i) * k);
+    // (luminous: a gradient up the crown, deep and blue-green below, light and yellow above)
+    const g = STYLE === 'luminous' ? [0.8 + 0.5 * up, 0.9 + 0.3 * up, 1.15 - 0.55 * up] : [1, 1, 1];
+    c.setXYZ(i, c.getX(i) * k * g[0], c.getY(i) * k * g[1], c.getZ(i) * k * g[2]);
   }
 }
 
