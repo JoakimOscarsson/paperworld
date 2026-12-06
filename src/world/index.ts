@@ -33,7 +33,7 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
-import { smooth } from './terrain';
+import { groundTime, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
 
@@ -337,6 +337,8 @@ export function createWorld(): World {
       for (const b of bushAt) obstacles.push({ x: b.x, z: b.z, r: 0.024 });
     }
     bushes.layout(bushAt);
+    // the ground is shaded under and round what stands on it
+    bridge.land.shade(obstacles);
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -870,6 +872,7 @@ export function createWorld(): World {
       sky.snowGlow = Math.min(1, snow.mean / 0.006) * 0.8 + 0.2 * snow.props.value;
       sky.year = seasons.t;
       sky.update(dt);
+      groundTime.value = (groundTime.value + dt) % 3600;
       updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);

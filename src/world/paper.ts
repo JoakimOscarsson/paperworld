@@ -64,7 +64,8 @@ export class PaperTint {
         'uniform vec3 uPaper;\nuniform float uPaperMix;\nuniform vec3 uGrade;\nuniform vec4 uHaze;\nvarying float vHaze;\n' +
         shader.fragmentShader.replace(
           '#include <dithering_fragment>',
-          '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
+          // (a little more colour than the lights alone give: a small world reads better vivid)
+          '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, 1.14 );\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
         );
     };
     const key = m.customProgramCacheKey.bind(m);

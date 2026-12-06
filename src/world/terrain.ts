@@ -442,16 +442,20 @@ class Walls {
  * them per pixel, along a noise, so a path's edge is ragged and far finer than the grid, and gives each its
  * own texture and relief (textures.ts `ground`) at two scales, so it neither blurs up close nor tiles from afar.
  */
+/** Seconds, for what moves on the ground (the stream's ripples); the world advances it. */
+export const groundTime = { value: 0 };
+
 function groundMaterial(): THREE.MeshStandardMaterial {
   const T = textures().ground;
   const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: T.pack, normalMap: T.normal });
   m.normalScale.set(0.9, 0.9);
   Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
   m.onBeforeCompile = (shader) => {
+    shader.uniforms.uGroundTime = groundTime;
     shader.vertexShader = shader.vertexShader
-      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;')
+      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nvarying float vShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;\n\tvShade = aShade;')
     shader.fragmentShader = shader.fragmentShader
-      .replace('void main() {', 'varying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nvoid main() {')
+      .replace('void main() {', 'uniform float uGroundTime;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nvoid main() {')
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
@@ -466,7 +470,9 @@ function groundMaterial(): THREE.MeshStandardMaterial {
 		vec3 bareC = vBare.rgb * ( 0.36 + 0.95 * gFine.g ) * ( 0.85 + 0.3 * gWide.g );
 		// worn edges: the grass thins out and yellows towards bare ground
 		grassC = mix( grassC, bareC * vec3( 1.0, 1.08, 0.8 ), 0.45 * smoothstep( 0.0, 0.5, vBare.a * 1.2 - 0.1 + rag ) );
-		vec3 waterC = mix( vec3( ${rgb(C.water)} ), vec3( ${rgb(C.waterLight)} ), smoothstep( 0.45, 0.6, gWide.b ) );
+		// the stream runs: two layers of ripples slide down it (towards the viewer) at their own speeds
+		float ripple = texture2D( map, vMapUv * vec2( 3.1, 1.4 ) - vec2( 0.0, uGroundTime * 0.11 ) ).b * 0.6 + texture2D( map, vMapUv * vec2( 6.3, 2.2 ) + vec2( 0.31, -uGroundTime * 0.19 ) ).b * 0.4;
+		vec3 waterC = mix( vec3( ${rgb(C.water)} ), vec3( ${rgb(C.waterLight)} ) * 1.25, smoothstep( 0.42, 0.62, ripple ) );
 		diffuseColor.rgb *= mix( mix( grassC, bareC, groundBare ), waterC, groundWater );
 	}`,
       )
@@ -479,7 +485,9 @@ function groundMaterial(): THREE.MeshStandardMaterial {
 		normal = normalize( tbn * vec3( nxy, sqrt( max( 0.0, 1.0 - dot( nxy, nxy ) ) ) ) );
 	}`,
       )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );');
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );')
+      // shade under things (Land.shade): mostly the sky's light, some of the sun's (a soft contact shadow)
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\treflectedLight.indirectDiffuse *= vShade;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * vShade;');
   };
   m.customProgramCacheKey = () => 'ground';
   return m;
@@ -534,6 +542,7 @@ export class Land {
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
   private topMat = groundMaterial();
+  private top: THREE.Mesh | null = null;
   private sideMat = sideMaterial();
 
   /** Terrain height at slab (x, z), before the rise animation. */
@@ -607,10 +616,12 @@ export class Land {
     topGeo.setAttribute('aGrass', new THREE.BufferAttribute(col, 3));
     topGeo.setAttribute('aBare', new THREE.BufferAttribute(bareAt, 4));
     topGeo.setAttribute('aWater', new THREE.BufferAttribute(water, 1));
+    topGeo.setAttribute('aShade', new THREE.BufferAttribute(new Float32Array(hs.length).fill(1), 1));
     topGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     topGeo.setIndex(idx);
     topGeo.computeVertexNormals();
     const top = new THREE.Mesh(topGeo, this.topMat);
+    this.top = top;
     top.castShadow = top.receiveShadow = true;
     this.group.add(top);
 
@@ -644,7 +655,48 @@ export class Land {
     this.base.add(baseMesh, bottom);
   }
 
+  /**
+   * Shade where things stand on the ground (slab space: circles and turned boxes): the sky's light is kept
+   * off the ground right under and around them, fading out over about their own size, so houses, trunks and
+   * rocks sit on the ground instead of floating over it. Per vertex of the terrain; no cost per frame.
+   */
+  shade(things: ({ x: number; z: number } & ({ r: number } | { hx: number; hz: number; rot?: number }))[]): void {
+    if (!this.top) return;
+    const a = this.top.geometry.attributes.aShade as THREE.BufferAttribute;
+    const out = a.array as Float32Array;
+    out.fill(1);
+    const { nx, nz, w, d } = this.grid;
+    const dx = w / nx, dz = d / nz;
+    for (const t of things) {
+      const round = 'r' in t;
+      const size = round ? t.r : Math.min(t.hx, t.hz);
+      const reach = Math.min(0.06, 0.012 + size * 0.9), ext = (round ? t.r : Math.hypot(t.hx, t.hz)) + reach;
+      const rot = round ? 0 : t.rot ?? 0;
+      const c = Math.cos(rot), sn = Math.sin(rot);
+      // small things shade less: a trunk a little, a house deeply
+      const depth = Math.min(0.6, 0.3 + size * 4);
+      const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
+      const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const px = -w / 2 + i * dx - t.x, pz = j * dz - t.z;
+          let dist: number;
+          if (round) dist = Math.hypot(px, pz) - t.r;
+          else {
+            const qx = Math.abs(px * c - pz * sn) - t.hx, qz = Math.abs(px * sn + pz * c) - t.hz;
+            dist = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
+          }
+          if (dist >= reach) continue;
+          const k = 1 - Math.max(0, dist) / reach;
+          out[j * (nx + 1) + i] *= 1 - depth * k * k;
+        }
+      }
+    }
+    a.needsUpdate = true;
+  }
+
   private clear(): void {
+    this.top = null;
     for (const g of [this.group, this.base]) {
       for (const o of [...g.children]) {
         (o as THREE.Mesh).geometry?.dispose();
