@@ -1046,7 +1046,7 @@ export function rocks(): Scatter {
   const greys = GREYS;
   const items: ScatterItem[] = [];
   const add = (lx: number, lz: number, size: number, appearAt: number, R0 = R) =>
-    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: 0.3, color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
+    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: GROUND ? 0.28 + 0.3 * hash2(lz, lx) : 0.3, color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
   // the outcrop
   for (let i = 0; i < 10; i++) add(SITES.outcrop.x + (R() - 0.5) * 0.22, SITES.outcrop.z + (R() - 0.5) * 0.2, 0.03 + R() * 0.04, 0.5 + R() * 0.08);
   // boulders in the meadow
@@ -1140,6 +1140,45 @@ export function cliff(): Scatter {
  * so a tuft is lit like the ground it grows from (and fades into it at its base: season.ts `patchTufts`
  * darkens the foot of the blades) instead of flashing with every blade's own facing.
  */
+/**
+ * (Mock-up `&ground`.) The meadow's own short grass: very many small blades over the ground people keep to,
+ * so the ground has some body and the foot of things stands in it. None on the path or trodden earth. They do
+ * not sway (too many for a spring each, and too short to show it).
+ */
+export function turf(): Scatter {
+  const pos: number[] = [], nor: number[] = [];
+  const B = rng(31);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * 6.283 + B(), lean = 0.2 + 0.4 * B(), w = 0.09;
+    const ox = Math.cos(a), oz = Math.sin(a), sx = -oz * w, sz = ox * w;
+    const base = [ox * 0.08, 0, oz * 0.08], tip = [ox * (0.08 + lean), 1, oz * (0.08 + lean)];
+    const l = [base[0] - sx, 0, base[2] - sz], r = [base[0] + sx, 0, base[2] + sz];
+    pos.push(...l, ...r, ...tip, ...l, ...tip, ...r);
+    for (let k = 0; k < 6; k++) nor.push(ox * 0.3, 1, oz * 0.3);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.normalizeNormals();
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+  const greens = ['#7d8f4c', '#8e9a56', '#6f8344', '#96a05a'].map((c) => new THREE.Color(c));
+  const R = rng(47);
+  const items: ScatterItem[] = [];
+  for (let t = 0; t < 26000; t++) {
+    const lx = (R() - 0.5) * 2.7, lz = -0.36 + R() * 1.05;
+    const h = 0.006 + R() * 0.008, rot = R() * 6.28, c = greens[Math.floor(R() * 4)];
+    if (pathDist(lx, lz) < 0.024 || near(lx, lz, SITES.fire, 0.07) || near(lx, lz, SITES.door, 0.045)) continue;
+    if (Math.abs(lx) < 0.172 && Math.abs(lz) < 0.126) continue; // under the cabin
+    if (near(lx, lz, SITES.well, 0.02) || near(lx, lz, { x: SITES.well.x, z: SITES.well.z + 0.035 }, 0.026)) continue;
+    if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
+    // thin under the woods at the back
+    if (lz < -0.17 && hash2(lx * 3.1, lz * 2.7) < 0.55) continue;
+    items.push({ lx, lz, rot, s: [h * 1.5, h, h * 1.5], r: 0.004, appearAt: 0.6 + hash2(lx, lz) * 0.2, sink: 0.05, color: c, minZoom: 0.55 + 0.6 * hash2(lz, lx) });
+  }
+  const m = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
+  return new Scatter([{ geo, mat: m, shadow: false }], items, 0.15);
+}
+
 /** Something grass grows up against (landscape coordinates): a round thing, or a box. */
 export type Fringe = { lx: number; lz: number; r: number } | { x0: number; x1: number; z0: number; z1: number };
 
@@ -1195,31 +1234,30 @@ export function tufts(fringe: Fringe[] = []): Scatter {
     const tall = R();
     add(lx, lz, 0.009 + tall * tall * 0.026, R);
   }
-  // tall grass up against things, where no one treads: close-set round their foot
+  // taller grass near things, where no one treads: thick at their foot and thinning out over a few
+  // centimetres, scattered (not a row along their outline)
   {
-    const F = rng(23);
-    const grow = (lx: number, lz: number) => {
+    const F = rng(23), REACH = 0.05;
+    const grow = (lx: number, lz: number, d: number) => {
+      const k = 1 - d / REACH;
+      if (F() > k * k) return;
       if (pathDist(lx, lz) < 0.022 || near(lx, lz, SITES.door, 0.05) || near(lx, lz, SITES.fire, 0.055)) return;
-      add(lx, lz, 0.02 + F() * 0.018, F);
+      add(lx, lz, 0.012 + (0.012 + F() * 0.014) * k, F);
       items[items.length - 1].minZoom = 0.6;
     };
-    const STEP = 0.0095;
     for (const f of fringe) {
       if ('r' in f) {
-        const n = Math.max(4, Math.round((6.283 * f.r) / STEP));
+        const n = Math.round(((6.283 * (f.r + REACH / 2)) / 0.0042) * (REACH / 0.05));
         for (let k = 0; k < n; k++) {
-          const a = (k / n) * 6.283 + F() * 0.5, d = f.r + 0.002 + F() * 0.007;
-          grow(f.lx + Math.cos(a) * d, f.lz + Math.sin(a) * d);
+          const a = F() * 6.283, d = F() * REACH;
+          grow(f.lx + Math.cos(a) * (f.r + d), f.lz + Math.sin(a) * (f.r + d), d);
         }
       } else {
-        const out = () => 0.002 + F() * 0.008;
-        for (let x = f.x0; x <= f.x1; x += STEP) {
-          grow(x + (F() - 0.5) * STEP, f.z0 - out());
-          grow(x + (F() - 0.5) * STEP, f.z1 + out());
-        }
-        for (let z = f.z0; z <= f.z1; z += STEP) {
-          grow(f.x0 - out(), z + (F() - 0.5) * STEP);
-          grow(f.x1 + out(), z + (F() - 0.5) * STEP);
+        const n = Math.round((2 * (f.x1 - f.x0 + f.z1 - f.z0)) / 0.0042);
+        for (let k = 0; k < n; k++) {
+          const d = F() * REACH, t = F(), side = Math.floor(F() * 4);
+          if (side < 2) grow(f.x0 + t * (f.x1 - f.x0), side ? f.z1 + d : f.z0 - d, d);
+          else grow(side === 2 ? f.x0 - d : f.x1 + d, f.z0 + t * (f.z1 - f.z0), d);
         }
       }
     }

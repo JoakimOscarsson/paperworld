@@ -8,7 +8,7 @@ import type { World, WorldState } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { SITES, DEPTH, INSET, BASE, EDGE_REACH, HOME_RANGE, maxZoom, minZoom, pathAt, toLand, toSlab, type Dress, type LandBox } from './terrain';
-import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Fringe, type Prop, type Scatter, type Solid, type Surface } from './scenery';
+import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, turf, well, windmill, woodpile, type Block, type Footprint, type Fringe, type Prop, type Scatter, type Solid, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
@@ -33,8 +33,9 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
+import { GroundBlend } from './groundBlend';
 import { GROUND, LIGHT, STYLE, UNIFIED } from './style';
-import { groundShade, groundTime, groundWet, smooth } from './terrain';
+import { groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
 
@@ -165,7 +166,8 @@ export function createWorld(): World {
     for (const it of stones.all) if (Math.abs(it.lx) < 1.4 && it.s[0] > 0.012) fringe.push({ lx: it.lx, lz: it.lz, r: Math.max(it.s[0], it.s[2]) * 0.8 });
   }
   const grass = tufts(fringe);
-  const scatters: Scatter[] = [...trees, stones, cliff(), grass];
+  const lawn = GROUND ? turf() : null;
+  const scatters: Scatter[] = [...trees, stones, cliff(), grass, ...(lawn ? [lawn] : [])];
 
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
   const treeSway = new Sway(TREE_SWAY);
@@ -226,7 +228,10 @@ export function createWorld(): World {
   const wetness = new Wetness();
   // the fire's and the lanterns' light, added by the materials themselves (glow.ts)
   const glow = new GlowLights();
+  // (mock-up `&ground`) things blend into the ground they stand in
+  const groundBlend = new GroundBlend(groundHeight, groundRect);
   shadowSync.onBeforeRender = (_r, _s, camera) => {
+    groundBlend.toSlab.copy(bridge.ground.matrixWorld).invert();
     paper.setHaze(camera, cloudShadows.worldToCard.copy(root.matrixWorld).invert(), DEPTH * 0.85);
     cloudShadows.worldToCard.copy(root.matrixWorld).invert();
     wetness.up.value.copy(sky.up).transformDirection(root.matrixWorld);
@@ -329,7 +334,7 @@ export function createWorld(): World {
     const treeRadius: number[][] = [];
     scatters.forEach((sc, si) => {
       treeRadius[si] = [];
-      if (sc === grass) return;
+      if (sc === grass || sc === lawn) return;
       const kind = (sc as Scatter & { kind?: string }).kind;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
@@ -367,7 +372,7 @@ export function createWorld(): World {
     if (GROUND) {
       const dress: Dress[] = [];
       scatters.forEach((sc) => {
-        if (sc === grass) return;
+        if (sc === grass || sc === lawn) return;
         const kind = (sc as Scatter & { kind?: string }).kind;
         if (!kind && sc !== stones) return;
         sc.items.forEach((item, i) => {
@@ -402,7 +407,7 @@ export function createWorld(): World {
       }
     }
     scatters.forEach((sc, si) => {
-      if (sc === grass) return;
+      if (sc === grass || sc === lawn) return;
       const kind = (sc as Scatter & { kind?: string }).kind;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
@@ -754,6 +759,7 @@ export function createWorld(): World {
     // (the grade is white at midday and furthest from it when the sun is on the horizon)
     paper.vivid.value = 1 + (UNIFIED ? 0 : STYLE === 'luminous' ? 0.4 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
     groundShade.value = smooth(0.6, 0.95, p);
+    groundBlend.k.value = GROUND ? smooth(0.85, 1, p) : 0;
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
     hazeC.copy(sky.hemi.color).lerp(WHITE, STYLE === 'luminous' ? 0.25 : 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
@@ -786,6 +792,7 @@ export function createWorld(): World {
     const n = mesh.geometry.attributes.position?.count ?? 0;
     mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
   });
+  if (GROUND) groundBlend.apply(bridge.ground);
   glow.apply(root);
   paper.apply(root);
   cloudShadows.apply(root);

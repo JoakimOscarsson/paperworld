@@ -448,6 +448,9 @@ export type Dress = { x: number; z: number; kind: 'litter' | 'leaf' | 'moss' | '
  */
 /** Seconds, for what moves on the ground (the stream's ripples); the world advances it. */
 export const groundTime = { value: 0 };
+/** The built terrain's heights (a float texture over the slab) and the slab's (width, depth), land units. */
+export const groundHeight: { value: THREE.DataTexture | null } = { value: null };
+export const groundRect = { value: new THREE.Vector2(1, 1) };
 /** How much of the shade under things shows (0..1): it comes with the things, as the world unfolds. */
 export const groundShade = { value: 1 };
 /** How wet the ground is (0..1, wet.ts): soaked, puddles stand on it. The world sets it. */
@@ -596,6 +599,13 @@ export class Land {
     const Z = (j: number) => (D * j) / nz;
     const hs = new Float32Array((nx + 1) * (nz + 1));
     this.grid = { hs, nx, nz, w: W, d: D };
+    // (mock-up `&ground`: the heights as a texture, for what blends into the ground, groundBlend.ts)
+    groundHeight.value?.dispose();
+    const ht = new THREE.DataTexture(hs, nx + 1, nz + 1, THREE.RedFormat, THREE.FloatType);
+    ht.magFilter = ht.minFilter = THREE.LinearFilter;
+    ht.needsUpdate = true;
+    groundHeight.value = ht;
+    groundRect.value.set(W, D);
     const pos = new Float32Array(hs.length * 3), col = new Float32Array(hs.length * 3), uv = new Float32Array(hs.length * 2);
     const bareAt = new Float32Array(hs.length * 4), water = new Float32Array(hs.length);
     const grounds: Ground[] = new Array(hs.length);
@@ -768,8 +778,9 @@ export class Land {
             if (dist < 0) lay(k, EARTH, 0.85 * smooth(0, 0.6, under));
           } else if (t.kind === 'chips') {
             if (dist < 0) lay(k, CHIPS, 0.7 * smooth(0, 0.5, under));
-          } else if (dist < reach && dist > -0.02) {
-            lay(k, STRIP, 0.8 * (1 - Math.max(0, dist) / reach));
+          } else if (dist < reach) {
+            // (all the way under: a house on stilts shows its ground)
+            lay(k, STRIP, dist < 0 ? 0.9 : 0.8 * (1 - dist / reach));
             tintGrass(k, MOSS, 0.4 * (1 - Math.max(0, dist) / reach));
           }
         }
