@@ -118,6 +118,14 @@ const UP = new THREE.Vector3(0, 1, 0);
 /** What an outing they take together (skiing, climbing) scores: more than anything else does. */
 const OUTING = 8;
 const DOWN = new THREE.Vector3(0, -1, 0);
+/** Work that needs both hands: after dark the lantern is set down beside him first (and picked up after). */
+const HANDS_BUSY: ReadonlySet<ActivityKind> = new Set<ActivityKind>(['chop', 'tend', 'pet', 'forage', 'water', 'farm']);
+/** The carried lantern's middle below his hand; its middle above the ground it stands on; bending to it and up (s). */
+const LANTERN_HANG = 0.11 * HEIGHT;
+const LANTERN_MID = 0.046 * HEIGHT;
+const LANTERN_BEND_S = 1.3;
+/** Where to set it down, tried in turn: (right, forward) of where he stands, in body heights (his left hand, so left first). */
+const LANTERN_SPOTS = [[-0.24, 0.08], [-0.26, -0.08], [-0.16, -0.2], [0.24, 0.06], [0, -0.26], [-0.34, 0.2], [0.3, -0.12]];
 const MARK_GEO = new THREE.SphereGeometry(0.0022, 8, 6);
 const MARK_MATS = ['#3cff6e', '#ff3c3c'].map((c) => {
   const m = new THREE.MeshBasicMaterial({ color: c, depthTest: false, transparent: true });
@@ -194,6 +202,8 @@ export class Character implements Agent {
     const old = this._activity;
     if (old && old !== a) {
       this.lastDone[old.kind] = this.clock;
+      // interrupted while setting the lantern down: it stays where it got to (in his hand, or on the ground)
+      if (this.lanternMove && !this.lanternFetch) this.lanternMove = null;
       if (old.kind === 'ski') (this.onSkis = false), (this.carrySkis = 0);
       if (old.kind === 'tend') this.carrying = false;
       if (old.kind === 'water') this.pailFull = 0;
@@ -324,6 +334,7 @@ export class Character implements Agent {
     this.route = null;
     this.exit = null;
     this.tumble = null;
+    this.resetLantern();
   }
 
   /** What to keep of him across a reload or a new layout (see world `saveState`). */
@@ -353,6 +364,7 @@ export class Character implements Agent {
     this.route = null;
     this.exit = null;
     this.tumble = null;
+    this.resetLantern();
     this.climbing = false;
     this.carryingRope = false;
     this.carrySkis = 0;
@@ -380,6 +392,7 @@ export class Character implements Agent {
     this.route = null;
     this.exit = null;
     this.tumble = null;
+    this.resetLantern();
     this.climbing = false;
     this.carryingRope = false;
     this.indoors = true;
@@ -467,6 +480,7 @@ export class Character implements Agent {
     }
     const a = this.activity;
     if (this.exit) this.comeOut(this.exit, dt, env);
+    else if (this.lanternFetch) this.fetchLantern(dt, env);
     else if (a) this.run(a, dt, env);
     else this.brake(dt);
     if (!this.indoors) this.balance(dt);
@@ -519,6 +533,7 @@ export class Character implements Agent {
    */
   private fall(push: THREE.Vector3): void {
     const b = this.body;
+    this.dropLantern();
     this.tumble = new Tumble(this.solids, this.width, this.depth, b.pelvis, b.neck, b.forward, b.footPositions, b.vel, push);
     // whatever he holds flies out of his hands
     if (this.tool.state === 'held' && this.tool.holder === this) {
@@ -714,6 +729,8 @@ export class Character implements Agent {
       return;
     }
     if (this.brace > 0.5 && !this.indoors) return;
+    // the lantern left on the ground: back for it before anything else
+    if (this.goForLantern()) return;
     // going in: see it through
     if ((cur?.kind === 'home' || cur?.kind === 'fetch') && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
     // playing with the dog: see the game through (it ends itself)
@@ -1097,6 +1114,8 @@ export class Character implements Agent {
         }
         break;
       case 'act':
+        // the lantern down first, out of the way
+        if (this.setLanternDown(a, dt)) break;
         a.w = Math.min(1, a.w + dt / (a.kind === 'fire' ? SIT_S : 0.8));
         if ((a.kind !== 'ski' && a.kind !== 'farm') || a.stage !== 'tour') this.brake(dt);
         this.perform(a, dt);
@@ -1113,7 +1132,8 @@ export class Character implements Agent {
           this.activity = null;
           const next = a.next;
           this.think = 0;
-          if (next) this.start(next, env);
+          // (the lantern left on the ground first)
+          if (next && !this.lanternDown) this.start(next, env);
         }
         break;
     }
@@ -1816,14 +1836,149 @@ export class Character implements Agent {
     this.object.add(g);
   }
 
-  /** Whether his left hand is free for the lantern now. */
+  /** Whether his left hand is free to carry the lantern now. */
   private handFree(): boolean {
     const a = this.activity;
-    if (this.tumble || this.indoors || this.exit) return false;
+    if (this.lanternDown || this.tumble || this.indoors || this.exit) return false;
     if (!a) return true;
-    if (a.kind === 'chop' || a.kind === 'ski' || a.kind === 'tend' || a.kind === 'pet') return false;
-    if (a.kind === 'fire' && a.phase === 'act') return true;
+    if (a.kind === 'ski' || this.carrying) return false;
+    // work for both hands: carried there, then set down beside him (or, if it can not be, put away)
+    if (HANDS_BUSY.has(a.kind)) return a.phase === 'travel' || a.phase === 'turn';
     return true;
+  }
+
+  /**
+   * The lantern on the ground: set down beside him before work that needs both hands (still lit, lighting
+   * the spot), dropped when he falls; he goes back for it and picks it up before he does anything else.
+   */
+  private lanternDown = false;
+  /** Where it stands (slab space, the lantern's middle); and, dropped, how high it still is and how fast it falls. */
+  private lanternSpot = new THREE.Vector3();
+  private lanternDrop = { y: 0, v: 0 };
+  /** Bending to set it down or to pick it up (s into it). */
+  private lanternMove: { take: boolean; t: number } | null = null;
+  /** Going back for it. */
+  private lanternFetch: { stage: 'walk' | 'turn' | 'take'; t: number } | null = null;
+
+  /** Puts it back in his hand (a new start: home, a reload, a new slab). */
+  private resetLantern(): void {
+    this.lanternDown = false;
+    this.lanternMove = null;
+    this.lanternFetch = null;
+  }
+
+  /** The ground under the lantern at (x, z), its middle that high above it (it sits on the snow). */
+  private lanternGround(x: number, z: number): number {
+    return this.solids.ground(x, z) + 0.8 * (this.village.snow?.depthAt(x, z) ?? 0) + LANTERN_MID;
+  }
+
+  /** A clear spot on the ground beside him for the lantern, out of the way of the work in front. */
+  private lanternPlace(): boolean {
+    const b = this.body;
+    for (const [r, f] of LANTERN_SPOTS) {
+      const x = b.pos.x + (b.right.x * r + b.forward.x * f) * HEIGHT, z = b.pos.z + (b.right.z * r + b.forward.z * f) * HEIGHT;
+      // on walkable ground, with room round it (not in the woodpile, the block, a bush or the well)
+      if (![[0, 0], [0.006, 0], [-0.006, 0], [0, 0.006], [0, -0.006]].every(([dx, dz]) => this.nav.free(x + dx, z + dz))) continue;
+      this.lanternSpot.set(x, this.lanternGround(x, z), z);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Before work for both hands, after dark: bends and sets the lantern down beside him first (true while
+   * at it; the work waits).
+   */
+  private setLanternDown(a: Activity, dt: number): boolean {
+    if (!this.lanternMove) {
+      if (this.lanternDown || this.lanternOn < 0.05 || a.w > 0 || !HANDS_BUSY.has(a.kind) || !this.lanternPlace()) return false;
+      this.lanternMove = { take: false, t: 0 };
+    }
+    a.t = 0;
+    this.brake(dt);
+    this.bendForLantern(dt);
+    return true;
+  }
+
+  /** Bending down to the lantern and up again, its handle in his left hand at the bottom (true while at it). */
+  private bendForLantern(dt: number): boolean {
+    const M = this.lanternMove!, b = this.body, pose = b.pose, at = this.lanternSpot;
+    M.t += dt;
+    const u = M.t / LANTERN_BEND_S, k = Math.sin(Math.PI * Math.min(1, u));
+    pose.crouch = 1.3 * k;
+    pose.lean = 0.8 * k;
+    pose.look = at;
+    const h = this.handGoal[0].copy(at);
+    h.y += LANTERN_HANG;
+    pose.hands[0] = h.lerp(b.shoulder[0], 1 - k);
+    // let go at the bottom (or took hold)
+    if (u > 0.5) this.lanternDown = !M.take;
+    if (!this.lanternDown) this.lanternDrop.v = 0;
+    this.lanternDrop.y = at.y;
+    if (u < 1) return true;
+    this.lanternMove = null;
+    return false;
+  }
+
+  /** Back to the lantern, if it is on the ground and his hands are free of work: before anything else. */
+  private goForLantern(): boolean {
+    if (!this.lanternDown || this.lanternFetch) return !!this.lanternFetch;
+    const cur = this.activity;
+    if (cur && HANDS_BUSY.has(cur.kind) && cur.phase !== 'leave') return false;
+    const b = this.body, L = this.lanternSpot;
+    // to beside it, on his side of it
+    const away = this.tmp2.subVectors(b.pos, L).setY(0);
+    if (away.lengthSq() < 1e-10) away.set(1, 0, 0);
+    const at = this.tmp.copy(L).addScaledVector(away.normalize(), 0.2 * HEIGHT);
+    const f = this.nav.nearestFree(at.x, at.z, 0.05);
+    const route = f && this.nav.findPath(b.pos.x, b.pos.z, f[0], f[1]);
+    this.activity = null;
+    if (!route) {
+      // nowhere he can get to it from (it should not happen: it was set down where he stood): taken up anyway
+      this.lanternDown = false;
+      return false;
+    }
+    this.setRoute(route);
+    this.lanternFetch = { stage: 'walk', t: 0 };
+    return true;
+  }
+
+  /** Walking to the lantern, facing it, bending to pick it up. */
+  private fetchLantern(dt: number, env: CharacterEnv): void {
+    const F = this.lanternFetch!;
+    F.t += dt;
+    if (F.stage === 'walk') {
+      const arrived = this.brace > 0.6 ? (this.brake(dt), false) : this.steer(dt, WALK * (1 - 0.65 * this.widen));
+      if (env.rain > 0.15) this.body.pose.lean = 0.1;
+      if (arrived) (F.stage = 'turn'), (F.t = 0);
+    } else if (F.stage === 'turn') {
+      this.brake(dt);
+      if (this.turnTo(this.lanternSpot, dt) || F.t > 2) {
+        F.stage = 'take';
+        F.t = 0;
+        this.lanternMove = { take: true, t: 0 };
+      }
+    } else {
+      this.brake(dt);
+      if (!this.lanternMove || !this.bendForLantern(dt)) {
+        this.lanternFetch = null;
+        this.lanternDown = false;
+        this.think = 0;
+      }
+    }
+  }
+
+  /** Falling: the lantern in his hand drops to the ground under it, and stays lit there. */
+  private dropLantern(): void {
+    this.lanternMove = null;
+    this.lanternFetch = null;
+    if (this.lanternDown || !this.lantern?.visible) return;
+    const p = this.lantern.position;
+    const f = this.nav.nearestFree(p.x, p.z, 0.04) ?? [this.body.pos.x, this.body.pos.z];
+    this.lanternSpot.set(f[0], this.lanternGround(f[0], f[1]), f[1]);
+    this.lanternDrop.y = Math.max(p.y, this.lanternSpot.y);
+    this.lanternDrop.v = 0;
+    this.lanternDown = true;
   }
 
   private poseLantern(dt: number): void {
@@ -1832,18 +1987,43 @@ export class Character implements Agent {
     // lit at dusk when out and about; put down (out) at home
     const want = this.night > 0.45 && !this.indoors ? 1 : 0;
     this.lanternOn += (want - this.lanternOn) * Math.min(1, dt * 2);
-    const show = this.lanternOn > 0.05 && this.handFree() && this.object.visible;
+    // on the ground (or on its way there or back up) it shows lit or not; carried, only while lit
+    const grounded = this.lanternDown || !!this.lanternMove;
+    const inHand = !grounded && this.lanternOn > 0.05 && this.handFree();
+    const show = this.object.visible && (grounded || inHand);
+    const lit = show && this.lanternOn > 0.05;
     L.visible = show;
     // (`gain`: the world's, for the zoom its land is shown at; see index.ts)
-    this.lanternLight!.intensity = show ? 0.08 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) * (this.lanternLight!.userData.gain ?? 1) : 0;
+    this.lanternLight!.intensity = lit ? 0.08 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) * (this.lanternLight!.userData.gain ?? 1) : 0;
     const glass = (L.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial;
-    glass.emissiveIntensity = show ? 1.4 * this.lanternOn : 0;
+    glass.emissiveIntensity = lit ? 1.4 * this.lanternOn : 0;
+    const hand = b.hand[0], down = this.tmp.copy(b.gravityUp).negate(), len = LANTERN_HANG;
+    if (grounded) {
+      // standing on the ground (snow comes and goes under it); a dropped one falls there first
+      const S = this.lanternSpot;
+      S.y = this.lanternGround(S.x, S.z);
+      const D = this.lanternDrop;
+      D.v -= 0.5 * dt;
+      D.y = Math.max(S.y, D.y + D.v * dt);
+      if (D.y <= S.y) D.v = 0;
+      L.position.set(S.x, D.y, S.z);
+      L.quaternion.identity();
+      // set down or picked up: from hanging straight under his hand to standing there, as his hand lowers
+      // it to the ground or lifts it off
+      if (this.lanternMove) {
+        const M = this.lanternMove, u = M.t / LANTERN_BEND_S;
+        const held = M.take ? smooth(0.5, 0.75, u) : 1 - smooth(0.25, 0.5, u);
+        L.position.lerp(this.tmp2.copy(hand).addScaledVector(down, len), held);
+      }
+      this.lanternBob.set(0, 0, 0);
+      this.lanternLight!.position.copy(L.position);
+      return;
+    }
     if (!show) {
       this.lanternBob.set(0, 0, 0);
       return;
     }
     // hanging from the hand: a pendulum under real gravity, swinging as he walks
-    const hand = b.hand[0], down = this.tmp.copy(b.gravityUp).negate(), len = 0.11 * HEIGHT;
     if (!this.lanternBob.lengthSq()) this.lanternBob.copy(hand).addScaledVector(down, len), this.lanternVel.set(0, 0, 0);
     this.lanternVel.addScaledVector(down, 0.5 * dt).multiplyScalar(Math.exp(-2.5 * dt));
     this.lanternBob.addScaledVector(this.lanternVel, dt);
