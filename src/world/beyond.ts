@@ -67,6 +67,51 @@ function plain(x: number, z: number): number {
 /** How much of the plain (rather than the landscape) there is at distance z behind the paper. */
 const toPlain = (z: number) => smooth(-0.02, -0.5, z);
 
+/** The noise texture's lattice: cells across it at its coarsest octave (it tiles). */
+const NOISE_CELLS = 16;
+
+/**
+ * Tiling value noise in three octaves (as the veils' tops billow), two independent ones in R and G: one texture
+ * read where the shader would otherwise hash and blend a dozen lattice values.
+ */
+function noiseTexture(size = 256): THREE.DataTexture {
+  const data = new Uint8Array(size * size * 4);
+  const octave = (cells: number, seed: number) => {
+    const R = rng(seed), v = new Float32Array(cells * cells).map(() => R());
+    const at = (i: number, j: number) => v[((j + cells) % cells) * cells + ((i + cells) % cells)];
+    return (x: number, y: number) => {
+      const fx = (x / size) * cells, fy = (y / size) * cells;
+      const i = Math.floor(fx), j = Math.floor(fy);
+      let u = fx - i, w = fy - j;
+      u = u * u * (3 - 2 * u);
+      w = w * w * (3 - 2 * w);
+      return (at(i, j) * (1 - u) + at(i + 1, j) * u) * (1 - w) + (at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u) * w;
+    };
+  };
+  const fbm = (seed: number) => {
+    const o = [octave(NOISE_CELLS, seed), octave(NOISE_CELLS * 2, seed + 1), octave(NOISE_CELLS * 4, seed + 2)];
+    return (x: number, y: number) => 0.5 * o[0](x, y) + 0.3 * o[1](x, y) + 0.2 * o[2](x, y);
+  };
+  const a = fbm(11), b = fbm(23);
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4;
+      data[i] = Math.round(a(x, y) * 255);
+      data[i + 1] = Math.round(b(x, y) * 255);
+      data[i + 3] = 255;
+    }
+  const t = new THREE.DataTexture(data, size, size);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** How the air out there is drawn (dev, to compare): `soft` veils worked out per pixel, or `sheets`. */
+export type HazeStyle = 'soft' | 'sheets';
+
 const GLSL_COMMON = /* glsl */ `
 uniform vec3 uBEye;
 uniform vec4 uBLayer[${LAYERS.length}];
@@ -78,13 +123,17 @@ uniform vec3 uBSunCol;
 uniform vec2 uBDrift;
 uniform float uBAir;
 varying vec3 vBeyond;
-float bHash( vec2 p ) { return fract( sin( dot( p, vec2( 127.1, 311.7 ) ) ) * 43758.5453 ); }
-float bNoise( vec2 p ) {
-	vec2 i = floor( p ), f = fract( p );
-	f = f * f * ( 3.0 - 2.0 * f );
-	return mix( mix( bHash( i ), bHash( i + vec2( 1.0, 0.0 ) ), f.x ), mix( bHash( i + vec2( 0.0, 1.0 ) ), bHash( i + vec2( 1.0, 1.0 ) ), f.x ), f.y );
+uniform sampler2D uBNoise;
+uniform float uBSoft;
+// one veil's thickness at a point X on it (land units, the land beyond's frame): thickest at the ground,
+// thinning upwards, its top edge billowing (noise from a small tiling texture, drifting with the wind)
+float beyondVeil( vec4 L, float fk, vec3 X ) {
+	vec2 q = X.xy / ( 0.35 + 0.12 * L.x ) + uBDrift * ( 1.0 + 0.35 * fk ) + fk * 17.0;
+	float n = texture2D( uBNoise, q * ${1 / NOISE_CELLS} ).r;
+	float m = texture2D( uBNoise, q * ${0.37 / NOISE_CELLS} + 0.31 ).g;
+	float top = max( X.y - ( n - 0.45 ) * L.z * 0.9, 0.0 );
+	return L.y * exp( - top / L.z ) * mix( 0.8, 1.2, m );
 }
-float bFbm( vec2 p ) { return 0.5 * bNoise( p ) + 0.3 * bNoise( p * 2.03 + 7.1 ) + 0.2 * bNoise( p * 4.1 - 3.3 ); }
 // the sky in a direction (as on screen, sRGB): haze at the horizon, the sky's colour overhead, a glow round the sun
 vec3 beyondSky( vec3 dir ) {
 	float e = dot( dir, uBUp );
@@ -96,17 +145,15 @@ vec3 beyondSky( vec3 dir ) {
 float beyondClear() {
 	vec3 ray = vBeyond - uBEye;
 	float clear = 1.0;
+	// (the soft veils; with the sheets, those are drawn as sheets of their own instead)
+	if ( uBSoft < 0.5 ) return 1.0;
 	for ( int k = 0; k < ${LAYERS.length}; k ++ ) {
 		vec4 L = uBLayer[ k ];
 		float past = - L.x - vBeyond.z;
 		if ( past <= 0.0 || ray.z >= 0.0 ) continue;
 		// where the ray crosses this veil
 		vec3 X = uBEye + ray * ( ( - L.x - uBEye.z ) / ray.z );
-		vec2 q = X.xy / ( 0.35 + 0.12 * L.x ) + uBDrift * ( 1.0 + 0.35 * float( k ) ) + float( k ) * 17.0;
-		float n = bFbm( q ), m = bFbm( q * 0.37 + 5.0 );
-		// a billowing top edge, a little thicker and thinner along it
-		float top = max( X.y - ( n - 0.45 ) * L.z * 0.9, 0.0 );
-		float dens = L.y * exp( - top / L.z ) * mix( 0.8, 1.2, m );
+		float dens = beyondVeil( L, float( k ), X );
 		// soft where it meets what stands just behind it (no line where it cuts the ground)
 		dens *= smoothstep( 0.0, 0.1 * L.x, past );
 		clear *= 1.0 - clamp( dens * uBAir, 0.0, 1.0 );
@@ -140,7 +187,22 @@ export class Beyond {
     uBDrift: { value: new THREE.Vector2() },
     /** How thick the air is over all (dev: 0 clear .. 1 as designed .. more). */
     uBAir: { value: 1 },
+    uBNoise: { value: noiseTexture() },
+    /** 1: the soft veils, per pixel; 0: the sheets. */
+    uBSoft: { value: 1 },
   };
+  /** The sheets of haze (`sheets` style): one a veil. */
+  private sheets: THREE.Mesh[] = [];
+  private styleNow: HazeStyle = 'soft';
+  /** How the air is drawn (dev): soft veils per pixel, or sheets standing across the plain. */
+  get style(): HazeStyle {
+    return this.styleNow;
+  }
+  set style(s: HazeStyle) {
+    this.styleNow = s;
+    this.uniforms.uBSoft.value = s === 'soft' ? 1 : 0;
+    for (const m of this.sheets) m.visible = s === 'sheets';
+  }
   /** How thick the haze is (1 = as designed). */
   get air(): number {
     return this.uniforms.uBAir.value;
@@ -201,10 +263,29 @@ export class Beyond {
     this.far.add(this.backdrop);
 
     for (const m of [groundMat, sky, ...this.trees.flatMap((t) => [t.wood.material as THREE.Material, t.leaves.material as THREE.Material])]) {
-      this.patch(m, m === sky);
+      this.patch(m, m === sky ? 'sky' : 'solid');
     }
+    // (drawn after the slab and everything else in front of the paper: what they hide is never shaded)
     this.far.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) o.renderOrder = -500;
+      if ((o as THREE.Mesh).isMesh) o.renderOrder = 500;
+    });
+
+    // ── the sheets: each veil as a sheet of its own standing across the plain, the haze's colour, as thick
+    // as the veil is where it stands (thickest at the ground, a billowing top), the furthest drawn first
+    LAYERS.forEach((l, k) => {
+      const w = 2 * (2 + 2.4 * l.d), top = 6 * l.h + 1;
+      const geo = new THREE.PlaneGeometry(w, top + 1);
+      geo.translate(0, (top + 1) / 2 - 1, 0);
+      const m = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, depthWrite: false });
+      m.userData.veil = k;
+      this.patch(m, 'sheet');
+      const sheet = new THREE.Mesh(geo, m);
+      sheet.position.z = -l.d;
+      sheet.frustumCulled = false;
+      sheet.renderOrder = 600 + LAYERS.length - k;
+      sheet.visible = false;
+      this.sheets.push(sheet);
+      this.far.add(sheet);
     });
   }
 
@@ -251,6 +332,17 @@ export class Beyond {
         plant(cx + Math.cos(a) * d * 1.6, g.z + Math.sin(a) * d * 0.6, 0.9 + 0.35 * (1 - d / g.r));
       }
     }
+    // a broken line of trees just in front of each veil (but the last), wandering a little: where a veil
+    // meets the ground (a step in the haze, drawn as sheets) it is mostly behind trees
+    LAYERS.slice(0, -1).forEach((l, k) => {
+      const reach = 0.9 + 1.6 * l.d, n = Math.round(reach * (14 - 2 * k));
+      for (let i = 0; i < n; i++) {
+        const x = (R() - 0.5) * 2 * reach;
+        // (in clumps, with gaps between)
+        if (fbm(x * (1.6 / (1 + 0.4 * l.d)) + 9 * k, k * 3.1) < -0.12) continue;
+        plant(x, -l.d + 0.05 + 0.04 * R() + 0.03 * l.d * (0.5 + 0.5 * Math.sin(x * 1.3 + k)), 0.95 + 0.3 * R());
+      }
+    });
     // lone trees scattered over the plain, thinning out with distance
     for (let i = 0; i < 160; i++) {
       const z = -0.4 - (FAR - 0.3) * Math.pow(R(), 1.4);
@@ -367,8 +459,12 @@ export class Beyond {
     u.uBDrift.value.copy(this.drift);
   }
 
-  /** Haze (and for the backdrop, the sky) into a material, before the world's own last step (paper.ts). */
-  private patch(m: THREE.Material, sky: boolean): void {
+  /**
+   * Haze into a material, before the world's own last step (paper.ts): `solid` things out here are hazed by
+   * the veils in front of them (soft style); the `sky` is the backdrop's colour, hazed the same way; a
+   * `sheet` is one veil drawn as a sheet (its colour the haze, its opacity the veil's thickness there).
+   */
+  private patch(m: THREE.Material, kind: 'solid' | 'sky' | 'sheet'): void {
     // only through the window
     m.stencilWrite = true;
     m.stencilRef = 1;
@@ -376,19 +472,22 @@ export class Beyond {
     m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp;
     // (the slab's haze towards the paper is for the slab; out here the veils are the haze)
     m.userData.noHaze = true;
+    const k = m.userData.veil as number | undefined;
+    const own = kind === 'sheet' ? { uBK: { value: k ?? 0 } } : {};
     m.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.uniforms);
+      Object.assign(shader.uniforms, this.uniforms, own);
       shader.vertexShader = shader.vertexShader
         .replace('void main() {', 'uniform mat4 uViewToBeyond;\nvarying vec3 vBeyond;\nvoid main() {')
         .replace('#include <fog_vertex>', '#include <fog_vertex>\n\tvBeyond = ( uViewToBeyond * vec4( mvPosition.xyz, 1.0 ) ).xyz;');
+      const body =
+        kind === 'sheet'
+          ? '\tgl_FragColor = vec4( uBHorizon, clamp( beyondVeil( uBLayer[ int( uBK ) ], uBK, vBeyond ) * uBAir, 0.0, 1.0 ) );\n'
+          : (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') +
+            '\tgl_FragColor.rgb = mix( uBHorizon, gl_FragColor.rgb, beyondClear() );\n';
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', GLSL_COMMON + '\nvoid main() {')
-        .replace(
-          '#include <dithering_fragment>',
-          (sky ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') +
-            '\tgl_FragColor.rgb = mix( uBHorizon, gl_FragColor.rgb, beyondClear() );\n#include <dithering_fragment>',
-        );
+        .replace('void main() {', GLSL_COMMON + (kind === 'sheet' ? 'uniform float uBK;\n' : '') + '\nvoid main() {')
+        .replace('#include <dithering_fragment>', body + '#include <dithering_fragment>');
     };
-    m.customProgramCacheKey = () => 'beyond' + (sky ? '-sky' : '');
+    m.customProgramCacheKey = () => 'beyond-' + kind;
   }
 }

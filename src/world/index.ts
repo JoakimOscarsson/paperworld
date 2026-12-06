@@ -656,6 +656,8 @@ export function createWorld(): World {
     zoom = z;
     pan = p;
     view = bridge.view;
+    yield;
+    // (the plain beyond the paper is a step of its own: ~18 ms)
     beyond.layout(a, view);
     yield;
     // the slab on the card (card units), and the land on it (land units)
