@@ -312,7 +312,8 @@ const dev = {
   },
   /**
    * Renders `n` frames as fast as possible, each finished on the GPU before the next (a pixel is read back),
-   * and returns the mean milliseconds of the world's update and of the draw, and what was drawn.
+   * and returns the milliseconds of the world's update (mean) and of the draw (`draw`: the median frame, steady
+   * against a busy machine; `mean`), and what was drawn.
    */
   bench: (n = 60) => {
     const gl = renderer.getContext();
@@ -321,7 +322,7 @@ const dev = {
     renderer.render(scene, camera);
     sync();
     let up = 0, draw = 0;
-    const frames: number[] = [];
+    const frames: number[] = [], draws: number[] = [];
     for (let i = 0; i < n; i++) {
       const t0 = performance.now();
       world.update(1 / 30);
@@ -332,12 +333,14 @@ const dev = {
       up += t1 - t0;
       draw += t2 - t1;
       frames.push(t2 - t0);
+      draws.push(t2 - t1);
     }
     frames.sort((a, b) => a - b);
+    draws.sort((a, b) => a - b);
     const r = renderer.info.render;
     const round = (x: number) => Math.round(x * 100) / 100;
     return {
-      update: round(up / n), draw: round(draw / n), frame: round((up + draw) / n), p95: round(frames[Math.floor(n * 0.95)]),
+      update: round(up / n), draw: round(draws[n >> 1]), mean: round(draw / n), frame: round((up + draw) / n), p95: round(frames[Math.floor(n * 0.95)]),
       calls: r.calls, tris: r.triangles, programs: renderer.info.programs!.length,
       px: [renderer.domElement.width, renderer.domElement.height],
     };
@@ -364,6 +367,17 @@ const dev = {
     files.push(await dev.save(prefix + '-close'));
     dev.view([0.35, 0.3, 2.1], [0, -0.3, 0.35]);
     return { cost, files };
+  },
+  /** A close look at the first villager who is out (stepping the world until one is), saved as <name>. */
+  person: async (name: string, from: [number, number, number] = [0.05, 0.02, 0.14]) => {
+    const people = (world.root.userData.debug.village as Village).people;
+    for (let i = 0; i < 120 && people.every((p) => p.indoors); i++) manual.step(1);
+    const who = people.find((p) => !p.indoors) ?? people[0];
+    const p = who.body.pelvis;
+    manual.shot([p.x + from[0], p.y + from[1], p.z + from[2]], [p.x, p.y + 0.004, p.z]);
+    const blob = await new Promise<Blob | null>((res) => renderer.domElement.toBlob(res, 'image/png'));
+    const r = await fetch(`/__debug/save?dir=visuals&name=${name}.png`, { method: 'POST', body: blob });
+    return r.ok ? name : 'failed';
   },
   /** Camera at `from` looking at `at`, in card space (the orbit controls carry on from there). */
   view: (from: [number, number, number], at: [number, number, number]) => {

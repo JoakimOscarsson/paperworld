@@ -146,7 +146,7 @@ function groundTextures(size: number): { pack: THREE.DataTexture; normal: THREE.
       // blades: fine streaks, each clump's leaning its own way
       const a = id * 6.28;
       const bu = u * Math.cos(a) + v * Math.sin(a);
-      const blade = 0.5 * tileFbm(u, v, 64, 64, 61, 2) + 0.5 * (0.5 + 0.5 * Math.sin(bu * 900 + tileNoise(u, v, 32, 32, 77) * 9));
+      const blade = 0.72 * tileFbm(u, v, 64, 64, 61, 3) + 0.28 * (0.5 + 0.5 * Math.sin(bu * 700 + tileNoise(u, v, 48, 48, 77) * 14));
       const patch = tileFbm(u, v, 6, 6, 67, 3);
       hG[k] = 0.45 * clump + 0.55 * blade;
       const lum = 0.46 + 0.2 * clump + 0.3 * (blade - 0.5) + 0.2 * (patch - 0.5) + 0.12 * (id - 0.5);
