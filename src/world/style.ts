@@ -49,8 +49,16 @@ export const GROUND = !!params?.has('ground');
 export type Grass = 'spikes' | 'blades' | 'cards' | 'lawn';
 const g = params?.get('grass');
 export const GRASS: Grass = g === 'blades' || g === 'cards' || g === 'lawn' ? g : 'spikes';
+/**
+ * `&bounce`: colour carried by the light.
+ *  - the light thrown back up by the ground has the colour of the ground under each thing (green by the
+ *    meadow, tan by the path), strongest low down
+ *  - what the sun lights directly is a little warmer and more vivid; what it does not is cooler and a little
+ *    duller, lit by the sky
+ */
+export const BOUNCE = !!params?.has('bounce');
 /** Nothing of the mock-ups: as it is. */
-export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND;
+export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT && !GROUND && !BOUNCE;
 
 /**
  * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,

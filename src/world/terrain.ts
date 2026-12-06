@@ -489,6 +489,8 @@ export const groundTime = { value: 0 };
 /** The built terrain's heights (a float texture over the slab) and the slab's (width, depth), land units. */
 export const groundHeight: { value: THREE.DataTexture | null } = { value: null };
 export const groundRect = { value: new THREE.Vector2(1, 1) };
+/** The ground's colour over the slab, as drawn (linear, a texel a vertex): for the light it throws back up. */
+export const groundColour: { value: THREE.DataTexture | null } = { value: null };
 /** How much of the shade under things shows (0..1): it comes with the things, as the world unfolds. */
 export const groundShade = { value: 1 };
 /** How wet the ground is (0..1, wet.ts): soaked, puddles stand on it. The world sets it. */
@@ -834,6 +836,26 @@ export class Land {
       }
     }
     gA.needsUpdate = bA.needsUpdate = true;
+  }
+
+  /** Bakes `groundColour` from the terrain's vertices (call after `dress`, or after a build without it). */
+  bakeColour(): void {
+    if (!this.top) return;
+    const g = this.top.geometry.attributes.aGrass.array as Float32Array, b = this.top.geometry.attributes.aBare.array as Float32Array;
+    const { nx, nz } = this.grid, n = (nx + 1) * (nz + 1);
+    const data = new Uint8Array(n * 4);
+    // (as the shader draws it, about: the texture's mean and, in the unified palette, its dulling)
+    const k = UNIFIED ? 0.7 : 0.92;
+    for (let i = 0; i < n; i++) {
+      const a = Math.min(1, b[i * 4 + 3] * 1.2);
+      for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.min(255, 255 * k * (g[i * 3 + c] * (1 - a) + b[i * 4 + c] * a));
+      data[i * 4 + 3] = 255;
+    }
+    groundColour.value?.dispose();
+    const t = new THREE.DataTexture(data, nx + 1, nz + 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    t.magFilter = t.minFilter = THREE.LinearFilter;
+    t.needsUpdate = true;
+    groundColour.value = t;
   }
 
   private clear(): void {

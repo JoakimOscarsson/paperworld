@@ -33,9 +33,9 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
-import { GroundBlend } from './groundBlend';
-import { GRASS, GROUND, LIGHT, STYLE, UNIFIED } from './style';
-import { groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
+import { GroundBlend, sunAndShade } from './groundBlend';
+import { BOUNCE, GRASS, GROUND, LIGHT, STYLE, UNIFIED } from './style';
+import { groundColour, groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
 
@@ -229,7 +229,7 @@ export function createWorld(): World {
   // the fire's and the lanterns' light, added by the materials themselves (glow.ts)
   const glow = new GlowLights();
   // (mock-up `&ground`) things blend into the ground they stand in
-  const groundBlend = new GroundBlend(groundHeight, groundRect);
+  const groundBlend = new GroundBlend(groundHeight, groundRect, groundColour);
   shadowSync.onBeforeRender = (_r, _s, camera) => {
     groundBlend.toSlab.copy(bridge.ground.matrixWorld).invert();
     paper.setHaze(camera, cloudShadows.worldToCard.copy(root.matrixWorld).invert(), DEPTH * 0.85);
@@ -395,6 +395,7 @@ export function createWorld(): World {
       spot(placed[1], 0, 0.1, 0.032, 'wear'); // at the foot of the storehouse's ladder
       bridge.land.dress(dress);
     }
+    if (BOUNCE) bridge.land.bakeColour();
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -760,6 +761,7 @@ export function createWorld(): World {
     paper.vivid.value = 1 + (UNIFIED ? 0 : STYLE === 'luminous' ? 0.4 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
     groundShade.value = smooth(0.6, 0.95, p);
     groundBlend.k.value = GROUND ? smooth(0.85, 1, p) : 0;
+    groundBlend.sun.set(sky.light.color.r, sky.light.color.g, sky.light.color.b).multiplyScalar(sky.light.intensity * sky.sunOnGround * smooth(0.85, 1, p));
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
     hazeC.copy(sky.hemi.color).lerp(WHITE, STYLE === 'luminous' ? 0.25 : 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
@@ -792,7 +794,8 @@ export function createWorld(): World {
     const n = mesh.geometry.attributes.position?.count ?? 0;
     mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
   });
-  if (GROUND) groundBlend.apply(bridge.ground);
+  if (GROUND || BOUNCE) groundBlend.apply(bridge.ground);
+  if (BOUNCE) sunAndShade(root);
   glow.apply(root);
   paper.apply(root);
   cloudShadows.apply(root);

@@ -7,7 +7,7 @@
  */
 import * as THREE from 'three';
 import { smooth } from './terrain';
-import { LIGHT, STYLE, UNIFIED, PLAIN } from './style';
+import { BOUNCE, LIGHT, STYLE, UNIFIED, PLAIN } from './style';
 
 /** (Mock-ups, style.ts.) More sun against less of the light that reaches everywhere: sides in shade are darker. */
 const CONTRAST =
@@ -102,6 +102,8 @@ export class Sky {
    */
   readonly bounce = new THREE.DirectionalLight('#ffffff', 0);
   readonly fill = new THREE.AmbientLight('#ffffff', 0);
+  /** How much sun level ground gets, 0..1 (for the light it throws back). */
+  sunOnGround = 0;
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
   night = 0;
   hours = 14;
@@ -265,7 +267,8 @@ export class Sky {
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
     this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.4);
-    this.bounce.intensity = 1.15 * CONTRAST.bounce * sunOnGround * (1 - 0.6 * this.overcast);
+    this.bounce.intensity = 1.15 * CONTRAST.bounce * (BOUNCE ? 0.35 : 1) * sunOnGround * (1 - 0.6 * this.overcast);
+    this.sunOnGround = sunOnGround * (1 - 0.6 * this.overcast);
     // the fill carries the afterglow a little past sunset
     sample(FILL, e, this.fill.color).lerp(SKY.overcast, this.overcast * 0.4);
     this.fill.intensity = 0.65 * CONTRAST.fill * smooth(-0.12, 0.14, e);
