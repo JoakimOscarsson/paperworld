@@ -799,7 +799,7 @@ export function createWorld(): World {
     // (by night, deep navy overhead, for the stars)
     beyondZenith.lerp(NIGHT_ZENITH, smooth(0.3, 0.9, sky.night));
     beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w, hours: sky.hours,
-      season: seasons.state, snow: Math.min(1, Math.max(snow.mean / 0.0025, snow.props.value)), snowTrees: snow.props.value, wet: wetness.ground.value,
+      season: seasons.state, snow: Math.min(1, Math.max(snow.mean / 0.006, 0.5 * snow.props.value)), snowTrees: snow.props.value, wet: wetness.ground.value,
       cover: clouds.shown, overcast: clouds.overcast, rain: rainFelt, snowing: rain.snow,
     });
     for (const it of placed) {

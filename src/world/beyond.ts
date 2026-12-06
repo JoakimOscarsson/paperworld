@@ -225,12 +225,17 @@ uniform float uBShade;
 uniform vec2 uBCloudDrift;
 varying vec4 vSeason;
 varying vec2 vSnowBirch;
-void beyondSeasonV( vec3 at, float up ) {
+void beyondSeasonV( vec3 at, float up, float apex ) {
 	float n = texture2D( uBNoise, at.xz * 0.8 ).r;
+	// patches at two sizes: where the snow lies first and where last
+	float m = 0.6 * texture2D( uBNoise, at.xz * 0.23 + 3.1 ).g + 0.4 * n;
 	// snow as on the slab (snow.ts): on the open ground by how deep it lies there; on trees (and the woods'
 	// canopy seen from afar) by the quicker cover things get, on what faces up
-	float ground = uBSnow * smoothstep( 0.55, 0.85, up + ( n - 0.5 ) * 0.5 );
-	float trees = smoothstep( 0.0, 0.35, uBSnowTrees - ( 1.0 - up ) * 0.9 - n * 0.25 + 0.15 );
+	// open ground fills in patch by patch as it deepens (the hollows and lee first), on what is level
+	float ground = smoothstep( m * 1.1 - 0.12, m * 1.1 + 0.08, uBSnow ) * smoothstep( 0.45, 0.8, up + ( n - 0.5 ) * 0.4 );
+	// trees: a far tree tip (a flat shape facing the paper) takes it on its top, crowns and the woods' canopy
+	// on what faces up; patchy, as the cover builds
+	float trees = smoothstep( 0.0, 0.3, uBSnowTrees * ( 1.0 + 0.8 * apex ) - ( 1.0 - up ) * 0.7 - m * 0.35 + 0.15 );
 	float snow = mix( ground, trees, vKind.x );
 	float shade = smoothstep( 0.5, 0.66, texture2D( uBNoise, at.xz * 0.045 + uBCloudDrift * 1.7 ).r );
 	vSeason = vec4( mix( uBMeadow, uBWoods, vKind.x ), ( 1.0 - 0.2 * uBWet * ( 1.0 - snow ) ) * ( 1.0 - uBShade * shade ) );
@@ -840,7 +845,11 @@ export class Beyond {
           '#include <fog_vertex>',
           '#include <fog_vertex>\n\tvBeyond = ( uViewToBeyond * vec4( mvPosition.xyz, 1.0 ) ).xyz;' +
             // (which way the surface faces, in the land's frame: up is y; a tree tip faces the paper)
-            (kind === 'sky' ? '' : '\n\tbeyondSeasonV( vBeyond, ' + (kind === 'tips' ? '0.75' : 'abs( normalize( mat3( uViewToBeyond ) * transformedNormal ).y )') + ' );'),
+            (kind === 'sky'
+              ? ''
+              : '\n\tbeyondSeasonV( vBeyond, ' +
+                (kind === 'tips' ? '0.8, float( gl_VertexID % 3 == 2 )' : 'abs( normalize( mat3( uViewToBeyond ) * transformedNormal ).y ), 0.0') +
+                ' );'),
         );
       const body = (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') + '\tgl_FragColor.rgb = beyondAir( gl_FragColor.rgb, ' + (kind === 'sky' ? '1.0' : '0.0') + ' );\n';
       shader.fragmentShader = shader.fragmentShader
