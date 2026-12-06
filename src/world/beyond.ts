@@ -26,6 +26,7 @@ import { rng } from './build';
 import { fbm, ground, INSET, PALETTE, smooth, type View } from './terrain';
 import { birchTreeLite, pineTreeLite, spruceTreeLite, type TreeGeo } from './trees';
 import type { SeasonState } from './season';
+import { CloudLayer } from './clouds';
 
 /** Where the soil's top meets the paper (card units): the slab's hinge. */
 const HINGE_Y = -0.5 + INSET;
@@ -130,6 +131,12 @@ const BIRCH_BARE = new THREE.Color('#8a7f74');
  * south and the pole is behind the viewer, 60° up (a northern land).
  */
 const POLE = new THREE.Vector3(0, Math.sin(Math.PI / 3), Math.cos(Math.PI / 3));
+/**
+ * The far clouds' layer (its own units, CLOUD_S land units each): CLOUD_W wide and CLOUD_D deep before its
+ * overhang, its middle at CLOUD_Y (the clouds' bases CLOUD_S × (CLOUD_Y + 0.82) over the hinge, ~1.5), the
+ * layer moved CLOUD_Z behind the paper so it covers from just behind the paper to the backdrop.
+ */
+const CLOUD_S = 2.6, CLOUD_W = 3, CLOUD_D = 2.4, CLOUD_Y = -0.3, CLOUD_Z = -6.4 - (CLOUD_D / 2) * CLOUD_S;
 
 /**
  * Where the woods are (0 meadow .. 1 woods): big patches of forest and open meadow from low-frequency noise,
@@ -289,16 +296,11 @@ vec3 beyondSky( vec3 dir ) {
 		float m = dot( dir, uBMoon.xyz );
 		c += vec3( 0.93, 0.92, 0.86 ) * ( smoothstep( 0.99935, 0.9996, m ) + 0.12 * pow( max( m, 0.0 ), 300.0 ) + 0.05 * pow( max( m, 0.0 ), 20.0 ) ) * uBMoon.w;
 	}
-	// clouds painted on the sky: the noise seen on a layer overhead (thinning to the horizon), as many as the
-	// cover asks for, lit grey by the sky's own light, whiter towards the sun, darker for rain; overcast closes
-	// them into one grey deck
-	vec2 q = dir.xz / max( e, 0.06 ) * 0.22 + uBCloudDrift;
-	float n = 0.65 * texture2D( uBNoise, q ).r + 0.35 * texture2D( uBNoise, q * 2.7 + 0.4 ).g;
-	float k = smoothstep( 0.78 - 0.6 * uBClouds.x, 0.9 - 0.6 * uBClouds.x, n ) * smoothstep( 0.0, 0.2, e );
-	k = max( k, uBClouds.y * smoothstep( - 0.1, 0.08, e ) );
+	// (the clouds are the world's own, a layer of them over the land out here: CloudLayer. Overcast, the sky
+	// behind them is their grey)
 	float lum = dot( uBHorizon, vec3( 0.3333 ) );
-	vec3 cloud = vec3( lum * 1.06 ) * mix( 1.0, 0.55, uBClouds.z ) * mix( 0.92, 1.0, n ) + uBSunCol * 0.45 * pow( s, 4.0 );
-	return mix( c, cloud, k * 0.92 );
+	vec3 grey = vec3( lum * 1.02 ) * mix( 1.0, 0.6, uBClouds.z );
+	return mix( c, grey, clamp( 1.6 * uBClouds.y + 0.35 * uBClouds.x * uBClouds.z, 0.0, 1.0 ) * smoothstep( - 0.1, 0.25, e ) );
 }
 // the time of year, snow and wet on its colour (worked out per vertex: SEASON_VERTEX)
 varying vec4 vSeason;
@@ -348,6 +350,9 @@ export class Beyond {
   readonly far = new THREE.Group();
   /** What rises out of the plain as the world unfolds (y scaled by the rise). */
   private land = new THREE.Group();
+  /** The clouds over the land out here (the world drives them like its own: index.ts). */
+  readonly clouds = new CloudLayer(77);
+  private cloudGroup = new THREE.Group();
   /** The ground and the far woods' tree tips, band by band (see `BANDS` and `cull`). */
   private bands: Band[] = [];
   /** The frame's rectangle (aspect) and the zoom, for the culling. */
@@ -468,6 +473,21 @@ export class Beyond {
     this.backdrop.position.set(0, 28, -FAR - 0.25);
     this.backdrop.frustumCulled = false;
     this.far.add(this.backdrop);
+
+    // ── the clouds: the world's own kind (clouds.ts), a second layer of them over the land out here, CLOUD_S
+    // times as big as the one over the slab (and as far off, so they look alike), drawn only through the
+    // window, in the air like everything out here
+    this.cloudGroup.scale.setScalar(CLOUD_S);
+    this.cloudGroup.position.z = CLOUD_Z;
+    this.cloudGroup.add(this.clouds.object);
+    this.clouds.layout(CLOUD_W, CLOUD_D, CLOUD_Y);
+    const cm = this.clouds.material;
+    cm.stencilWrite = true;
+    cm.stencilRef = 1;
+    cm.stencilFunc = THREE.EqualStencilFunc;
+    cm.stencilFail = cm.stencilZFail = cm.stencilZPass = THREE.KeepStencilOp;
+    this.clouds.object.traverse((o) => (o.renderOrder = 2));
+    this.far.add(this.cloudGroup);
 
     this.patch(groundMat, 'ground');
     this.patch(lineMat, 'tips');
@@ -723,9 +743,7 @@ export class Beyond {
 
   private drift = new THREE.Vector2();
   private cloudDrift = new THREE.Vector2();
-  private qInv = new THREE.Quaternion();
   private m4 = new THREE.Matrix4();
-  private spin = new THREE.Matrix4();
   /** The dev slider's thickness of the air (the weather's comes on top). */
   private airDev = 1;
   private tmpC = new THREE.Color();
@@ -736,12 +754,13 @@ export class Beyond {
    * direct light (linear); `wind` the wind in card space; `night` 0..1; `start` how thick the slab's haze is
    * at its back edge (paper.ts), where the air out here takes over.
    */
-  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; orientation: THREE.Quaternion; hours: number; season: SeasonState; snow: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
+  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; hours: number; season: SeasonState; snow: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
     this.land.scale.y = Math.max(1e-3, o.rise);
     const u = this.uniforms;
     u.uBHorizon.value.set(o.horizon.r, o.horizon.g, o.horizon.b);
     u.uBZenith.value.set(o.zenith.r, o.zenith.g, o.zenith.b);
-    u.uBUp.value.copy(o.up);
+    // (the sky out here is the card's, like the land and the clouds: its up is the card's up)
+    u.uBUp.value.set(0, 1, 0);
     u.uBSun.value.copy(o.sun);
     // (the sun's glow, as on screen: its light's colour, dimmed at night and when it is below the horizon)
     this.tmpC.copy(o.sunColor).convertLinearToSRGB();
@@ -752,6 +771,9 @@ export class Beyond {
     this.drift.y -= o.wind.z * 0.02 * dt;
     u.uBDrift.value.copy(this.drift);
     u.uBStart.value = o.start;
+    // the clouds out here: their puffs as big as their layer, and the air over them as over the land
+    this.clouds.setScale(CLOUD_S * this.zoom);
+    this.clouds.setAir(u.uBHorizon.value, 0.035 * this.airDev * (1 + 1.6 * o.rain) / this.zoom, 2.6);
     // the time of year: the grass's own tint on the meadows; the conifers a little duller in the cold; the
     // birches' crowns from green through their autumn colour to bare twigs
     const st = o.season;
@@ -764,13 +786,11 @@ export class Beyond {
     u.uBWet.value = o.wet;
     // the sky's clouds as the world's own (cover, overcast, how rainy); clear nights show their stars
     u.uBClouds.value.set(o.cover, o.overcast, o.rain, 0);
-    // the night sky: stars where it is clear (the painted clouds and an overcast hide them), fixed in the
-    // real sky (not the card) and turning about the pole through the night; the moon opposite the sun
+    // the night sky: stars where it is clear (the clouds and an overcast hide them), turning about the pole
+    // through the night; the moon opposite the sun
     u.uBNight.value = smooth(0.45, 0.9, o.night) * (1 - o.overcast);
     u.uBTime.value += dt;
-    this.qInv.copy(o.orientation).invert();
-    this.m4.makeRotationFromQuaternion(this.qInv);
-    this.m4.premultiply(this.spin.makeRotationAxis(POLE, -(o.hours / 24) * Math.PI * 2));
+    this.m4.makeRotationAxis(POLE, -(o.hours / 24) * Math.PI * 2);
     u.uBStarRot.value.setFromMatrix4(this.m4);
     const moonUp = o.sun.dot(o.up);
     u.uBMoon.value.set(o.sun.x, o.sun.y, o.sun.z, smooth(0.5, 0.9, o.night) * smooth(-0.02, 0.06, moonUp) * (1 - o.overcast));

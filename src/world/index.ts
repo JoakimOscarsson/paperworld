@@ -798,7 +798,7 @@ export function createWorld(): World {
     beyondZenith.setRGB(THREE.MathUtils.clamp(beyondZenith.r, 0, 1), THREE.MathUtils.clamp(beyondZenith.g, 0, 1), THREE.MathUtils.clamp(beyondZenith.b, 0, 1));
     // (by night, deep navy overhead, for the stars)
     beyondZenith.lerp(NIGHT_ZENITH, smooth(0.3, 0.9, sky.night));
-    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w, orientation: sky.orientation, hours: sky.hours,
+    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w, hours: sky.hours,
       season: seasons.state, snow: Math.min(1, snow.mean / 0.005), wet: wetness.ground.value,
       cover: clouds.shown, overcast: clouds.overcast, rain: rainFelt, snowing: rain.snow,
     });
@@ -1016,6 +1016,10 @@ export function createWorld(): World {
         clouds.cover = open ? cloudCover : 0;
         clouds.rain = rainAmount;
         clouds.update(dt, windInCard, sky.lightDir, sky.directLight, sky.ambientLight, sky.night, sky.grade, time);
+        // the clouds over the land beyond the paper: the same sky
+        beyond.clouds.cover = clouds.cover;
+        beyond.clouds.rain = clouds.rain;
+        beyond.clouds.update(dt, windInCard, sky.lightDir, sky.directLight, sky.ambientLight, sky.night, sky.grade, time);
         rain.update(dt, sky.up, windInCard, open, solids.collide);
         cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
         cloudShadows.light.copy(sky.lightDir);
