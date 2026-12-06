@@ -319,6 +319,9 @@ export class GrassField {
           prev.call(m, shader, renderer);
           Object.assign(shader.uniforms, this.uniforms);
           shader.vertexShader = grassHeader + shader.vertexShader.replace('#include <project_vertex>', grassProject);
+          // a blade is drawn from both sides with the one normal it was given (mostly up: lit like the ground),
+          // not turned round for its back
+          shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n\tnormal = normalize( vNormal );');
         };
         const key = m.customProgramCacheKey.bind(m);
         m.customProgramCacheKey = () => key() + '|grassField';

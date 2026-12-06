@@ -1138,10 +1138,10 @@ export function turf(): Scatter {
   const pos: number[] = [], nor: number[] = [], uvs: number[] = [];
   const B = rng(31);
   const tri = (p: number[], q: number[], r: number[], n: number[], uv: number[][] = [[0, 0], [0, 0], [0, 0]]) => {
-    // both ways round: seen from either side, lit the same
-    pos.push(...p, ...q, ...r, ...p, ...r, ...q);
-    uvs.push(...uv[0], ...uv[1], ...uv[2], ...uv[0], ...uv[2], ...uv[1]);
-    for (let k = 0; k < 6; k++) nor.push(...n);
+    // (drawn from both sides and lit the same from both: the material is two-sided, sway.ts keeps its normal)
+    pos.push(...p, ...q, ...r);
+    uvs.push(...uv[0], ...uv[1], ...uv[2]);
+    for (let k = 0; k < 3; k++) nor.push(...n);
   };
   {
     // a clump of thin blades, each bending over its own way
@@ -1180,6 +1180,7 @@ export function turf(): Scatter {
   }
   const m = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
   m.flatShading = false;
+  m.side = THREE.DoubleSide;
   return new Scatter([{ geo, mat: m, shadow: false }], items, 0.15);
 }
 
@@ -1201,9 +1202,9 @@ export function tufts(fringe: Fringe[] = []): Scatter {
     });
     const n = [ox * 0.35, 1, oz * 0.35];
     const tri = (p: number[], q: number[], r: number[]) => {
-      // both ways round: seen from either side, lit the same
-      pos.push(...p, ...q, ...r, ...p, ...r, ...q);
-      for (let k = 0; k < 6; k++) nor.push(...n);
+      // (drawn from both sides and lit the same from both: the material is two-sided, sway.ts keeps its normal)
+      pos.push(...p, ...q, ...r);
+      for (let k = 0; k < 3; k++) nor.push(...n);
     };
     for (let k = 0; k < 3; k++) {
       const [l0, r0] = ring[k], [l1, r1] = ring[k + 1];
@@ -1279,5 +1280,6 @@ export function tufts(fringe: Fringe[] = []): Scatter {
   const tuftMat = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
   // (lit by the normals given them, like the ground they grow from: not by each blade's own facing)
   tuftMat.flatShading = false;
+  tuftMat.side = THREE.DoubleSide;
   return new Scatter([{ geo, mat: tuftMat, shadow: false }], items, 0.15);
 }
