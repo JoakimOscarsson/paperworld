@@ -142,6 +142,13 @@ function bindControls(): void {
     });
   }
   $('reset').addEventListener('click', resetTracker);
+  // dev: jump to a half-season (the menu follows the year as it moves on)
+  const seasonPick = $<HTMLSelectElement>('seasonPick');
+  seasonPick.addEventListener('change', () => content.world?.setSeason(Number(seasonPick.value)));
+  setInterval(() => {
+    const w = content.world;
+    if (w && document.activeElement !== seasonPick) seasonPick.selectedIndex = Math.floor(w.season * 8) % 8;
+  }, 1000);
   // dev: start an event in the 3D world (the world loads lazily: fill the menu when it is opened)
   const eventPick = $<HTMLSelectElement>('eventPick');
   const fillEvents = () => {
