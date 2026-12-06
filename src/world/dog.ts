@@ -387,6 +387,14 @@ interface Task {
   step?: 'to' | 'in' | 'out';
 }
 
+export interface DogState {
+  indoors: boolean;
+  x: number;
+  z: number;
+  heading: number;
+  needs: Record<string, number>;
+}
+
 export class Dog implements Agent {
   readonly name = 'dog';
   readonly body: DogBody;
@@ -482,16 +490,38 @@ export class Dog implements Agent {
     this.sliding = false;
   }
 
+  /** What to keep of it across a reload or a new layout. */
+  saveState(): DogState {
+    return { indoors: this.indoors, x: this.body.pos.x, z: this.body.pos.z, heading: this.body.heading, needs: { ...this.needs } };
+  }
+
+  /** Puts it back as saved (after `layout`): in the kennel, or where it was, about to choose what next. */
+  loadState(s: DogState): void {
+    Object.assign(this.needs, s.needs);
+    this.route = null;
+    this.sliding = false;
+    // off the slab now (a smaller card), or nowhere free near: back in the kennel
+    const W = this.village.width;
+    const inside = Math.abs(s.x) < W / 2 - 0.02 && s.z > 0.02 && s.z < DEPTH - 0.02;
+    const at = s.indoors || !inside ? null : this.village.nav.nearestFree(s.x, s.z, 0.03);
+    if (!at) {
+      this.indoors = true;
+      this.task = { kind: 'kennel', goal: null, t: 0, going: false, step: 'in' };
+      return;
+    }
+    this.indoors = false;
+    this.task = null;
+    this.body.place(at[0], at[1], s.heading);
+    this.think = 0;
+  }
+
   update(dt: number, env: CharacterEnv, active: boolean): void {
     const K = this.village.kennel;
     if (!this.ready || !K) return;
     this.clock += dt;
     if (!active) {
+      // folded away: it waits as it was until the world opens again
       this.object.visible = false;
-      this.indoors = true;
-      this.task = { kind: 'kennel', goal: null, t: 0, going: false, step: 'in' };
-      this.route = null;
-      this.sliding = false;
       return;
     }
     const b = this.body, p = b.pose;

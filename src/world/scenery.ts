@@ -296,6 +296,7 @@ export function campfire(): Prop {
   const light = new THREE.PointLight('#ff9440', 0, 0.6, 1);
   light.position.y = 0.05;
   g.add(flame, glow, light);
+  g.userData.hasLight = true;
   g.userData.smokeFrom = new THREE.Vector3(0, 0.07, 0);
   g.userData.footprint = [
     { x: 0, z: 0, r: 0.046 },

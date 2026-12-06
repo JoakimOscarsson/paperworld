@@ -304,6 +304,19 @@ export class Fauna {
     for (const d of [...this.deer, this.fox]) this.object.add(d.body.object);
   }
 
+  /** Everyone away (after the world is laid out anew: their spots may be gone); events bring them back. */
+  reset(): void {
+    for (const b of [...this.birds, this.owl]) {
+      b.state = 'away';
+      b.leaving = false;
+      b.object.visible = false;
+    }
+    for (const d of [...this.deer, this.fox]) {
+      d.state = 'away';
+      d.body.object.visible = false;
+    }
+  }
+
   /** Wild animals out now (for the dog to chase). */
   get wild(): { pos: THREE.Vector3; fleeing: boolean }[] {
     return [...this.deer, this.fox].filter((d) => d.state !== 'away').map((d) => ({ pos: d.pos, fleeing: d.state === 'flee' }));

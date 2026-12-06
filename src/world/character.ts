@@ -141,6 +141,15 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = (t: number) => t * t * (3 - 2 * t);
 const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
 
+export interface CharacterState {
+  indoors: boolean;
+  x: number;
+  z: number;
+  heading: number;
+  needs: Record<string, number>;
+  wet: number;
+}
+
 export class Character implements Agent {
   /** The body (add to the bridge surface). */
   readonly object = new THREE.Group();
@@ -289,6 +298,36 @@ export class Character implements Agent {
     this.tumble = null;
   }
 
+  /** What to keep of him across a reload or a new layout (see world `saveState`). */
+  saveState(): CharacterState {
+    const b = this.body;
+    // on the rope over the edge there is no putting him back: he starts at home
+    return { indoors: this.indoors || !!this.exit || this.climbing, x: b.pos.x, z: b.pos.z, heading: b.heading, needs: { ...this.needs }, wet: b.wet.value };
+  }
+
+  /**
+   * Puts him back as saved (after `layout`): at home, or standing where he was (the nearest free spot), about
+   * to choose what to do next. Places keep their place when the card changes (a smaller card shows less of the
+   * world): if where he stood is now off the slab, or nowhere free is near, he starts at home.
+   */
+  loadState(s: CharacterState): void {
+    Object.assign(this.needs, s.needs);
+    this.body.wet.value = s.wet ?? 0;
+    this.activity = null;
+    this.route = null;
+    this.exit = null;
+    this.tumble = null;
+    this.climbing = false;
+    this.carryingRope = false;
+    this.indoors = true;
+    const inside = Math.abs(s.x) < this.width / 2 - 0.02 && s.z > 0.02 && s.z < DEPTH - 0.02;
+    const at = s.indoors || !inside || !this.nav ? null : this.nav.nearestFree(s.x, s.z, 0.03);
+    if (!at) return;
+    this.indoors = false;
+    this.body.resume(at[0], at[1], s.heading);
+    this.think = 0;
+  }
+
   /** Debug: walk to (x, z) and stand there a while. */
   goTo(x: number, z: number): void {
     this.gotoTarget = new THREE.Vector3(x, 0, z);
@@ -296,19 +335,17 @@ export class Character implements Agent {
   }
 
   /**
-   * `active` false hides him (the world is folding); he reappears coming out of the door. `rise` is how far
+   * `active` false hides him (the world is folding) and pauses him; he carries on where he was when it opens. `rise` is how far
    * the hills have risen (1 when open), for his height.
    */
   update(dt: number, env: CharacterEnv, active: boolean, rise: number): void {
     if (!this.ready || !this.sites) return;
     this.clock += dt;
     if (!active) {
+      // the world is folded away: he waits where he is, doing what he was doing, until it opens again
+      // (like looking away and back), with his lantern out while it is folded
       this.object.visible = false;
-      this.indoors = true;
-      this.activity = null;
-      this.route = null;
-      this.exit = null;
-      this.tumble = null;
+      if (this.lanternLight) this.lanternLight.intensity = 0;
       return;
     }
     this.object.position.y = 0;
@@ -852,6 +889,13 @@ export class Character implements Agent {
       for (const k of claims) V.release(k, this);
       if (partner?.activity?.partner === this) partner.activity = null;
     };
+    // taken by someone else since he chose it (he chose it before putting the axe down, or coming out of the
+    // house): a one-person thing stays one person's; he thinks again
+    if (claims.some((k) => !V.free(k, this))) {
+      if (partner?.activity?.partner === this) partner.activity = null;
+      this.think = 0.3;
+      return;
+    }
     if (!goal) {
       release();
       this.lastFail[kind] = this.clock;

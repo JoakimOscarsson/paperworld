@@ -62,6 +62,15 @@ float snowNoise( vec2 p ) {
 }
 `;
 
+export interface SnowState {
+  width: number;
+  depth: number;
+  nx: number;
+  nz: number;
+  d: string;
+  props: number;
+}
+
 export class Snow {
   readonly object: THREE.Mesh;
   /** Snow on roofs and other things, 0..1. */
@@ -185,24 +194,27 @@ export class Snow {
       for (let i = 0; i < gx; i++) {
         const x = -width / 2 + (i / (gx - 1)) * width, z = (j / (gz - 1)) * depth;
         const k = j * gx + i;
-        pos.set([x, land(x, z) + 0.0003, z], k * 3);
+        pos[k * 3] = x;
+        pos[k * 3 + 1] = land(x, z) + 0.0003;
+        pos[k * 3 + 2] = z;
         // the textures' texel centres span the slab
-        uv.set([(x + width / 2) / width, z / depth], k * 2);
+        uv[k * 2] = (x + width / 2) / width;
+        uv[k * 2 + 1] = z / depth;
       }
-    const idx: number[] = [];
+    const idx = new Uint32Array((gx - 1) * (gz - 1) * 6);
+    let q = 0;
     for (let j = 0; j < gz - 1; j++)
       for (let i = 0; i < gx - 1; i++) {
         const a = j * gx + i, b = a + 1, c = a + gx, e = c + 1;
-        idx.push(a, c, b, b, c, e);
+        idx[q++] = a, idx[q++] = c, idx[q++] = b, idx[q++] = b, idx[q++] = c, idx[q++] = e;
       }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    g.setIndex(idx);
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
     g.computeVertexNormals();
     this.object.geometry.dispose();
     this.object.geometry = g;
-    this.mat.needsUpdate = true;
   }
 
   private cellAt(i: number, j: number): [number, number] {
@@ -253,6 +265,53 @@ export class Snow {
         if (val > this.prints[k]) this.prints[k] = val;
       }
     this.printsDirty = true;
+  }
+
+  /** The lying snow, to keep across a reload or a new layout (depth quantized to 16 bits, base64). */
+  saveState(): SnowState {
+    const q = new Uint16Array(this.d.length), k = 65535 / SNOW_MAX;
+    for (let i = 0; i < q.length; i++) q[i] = Math.min(65535, this.d[i] * k + 0.5);
+    let bin = '';
+    const bytes = new Uint8Array(q.buffer);
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { width: this.width, depth: this.depth, nx: this.nx, nz: this.nz, d: btoa(bin), props: this.props.value };
+  }
+
+  /** Lays saved snow back (after `layout`), resampled onto this grid if the slab's size changed. */
+  loadState(s: SnowState): void {
+    let q: Uint16Array;
+    try {
+      const bin = atob(s.d);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      q = new Uint16Array(bytes.buffer);
+    } catch {
+      return;
+    }
+    if (q.length !== s.nx * s.nz) return;
+    const k = SNOW_MAX / 65535;
+    // what fell on open ground (the cells that had any: built-on ground had none), for ground the saved world
+    // did not cover: a bigger card shows more of the world, and the snow fell there too
+    let sum = 0, cnt = 0;
+    for (let i = 0; i < q.length; i++) if (q[i] > 0) (sum += q[i]), cnt++;
+    const fresh = cnt ? (sum / cnt) * k : 0;
+    for (let j = 0; j < this.nz; j++)
+      for (let i = 0; i < this.nx; i++) {
+        const c = j * this.nx + i;
+        if (this.blocked[c]) continue;
+        // the same place in the world, in the saved grid (a smaller card shows less of it)
+        const [x, z] = this.cellAt(i, j);
+        const fx = THREE.MathUtils.clamp(((x + s.width / 2) / s.width) * (s.nx - 1), 0, s.nx - 1.001);
+        const fz = THREE.MathUtils.clamp((z / s.depth) * (s.nz - 1), 0, s.nz - 1.001);
+        const a = Math.floor(fx), b = Math.floor(fz), u = fx - a, v = fz - b, o = b * s.nx + a;
+        const kept = ((q[o] * (1 - u) + q[o + 1] * u) * (1 - v) + (q[o + s.nx] * (1 - u) + q[o + s.nx + 1] * u) * v) * k;
+        // beyond the saved edges: the snowfall's depth (less under eaves and crowns), blended in from the edge
+        const out = Math.max(0, Math.abs(x) - s.width / 2, z - s.depth);
+        this.d[c] = out > 0 ? THREE.MathUtils.lerp(kept, fresh * this.open[c], THREE.MathUtils.smoothstep(out, 0, 0.05)) : kept;
+      }
+    this.props.value = s.props ?? 0;
+    this.writeDepth();
+    this.measure();
   }
 
   clear(): void {

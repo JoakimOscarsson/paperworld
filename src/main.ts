@@ -915,5 +915,26 @@ let lastBench: BenchResult | null = null;
 Object.assign(window, { __rt: { prof, tracker, content, settings, scene, runBenchmark, analyzeFile, showFrame, get fileLog() { return fileLog; }, get out() { return lastOut; }, get gtError() { return gtError; } } });
 
 bindControls();
+// the 3D world is built and made ready behind a loading screen (content.ts preload), not on the first rectangle
+{
+  const box = $('loading'), fill = box.querySelector<HTMLElement>('.fill')!, step = box.querySelector<HTMLElement>('.step')!;
+  const say = (f: number) => {
+    fill.style.transform = `scaleX(${f})`;
+    box.setAttribute('aria-valuenow', String(Math.round(f * 100)));
+    step.textContent = f < 0.1 ? 'Loading code' : f < 0.36 ? 'Building the world' : f < 0.68 ? 'Catching up on what happened while you were away' : f < 0.96 ? 'Preparing shaders' : 'Ready';
+  };
+  content.preload(say).then(
+    () => {
+      performance.mark('world-ready');
+      say(1);
+      setTimeout(() => box.classList.add('done'), 150);
+      setTimeout(() => box.remove(), 800);
+    },
+    (e) => {
+      console.error(e);
+      step.textContent = 'The world could not be loaded: ' + (e as Error).message;
+    },
+  );
+}
 applySettings();
 startSource();

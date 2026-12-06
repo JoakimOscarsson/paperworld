@@ -4,7 +4,7 @@
  * work on it in the sandbox (`npm run world`).
  */
 import * as THREE from 'three';
-import type { World } from './types';
+import type { World, WorldState } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
@@ -34,7 +34,7 @@ import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { smooth } from './terrain';
 
-export type { World } from './types';
+export type { World, WorldState } from './types';
 
 /** How far from its axis a (unit) geometry reaches below height y. */
 function reachBelow(geo: THREE.BufferGeometry, y: number): number {
@@ -205,7 +205,12 @@ export function createWorld(): World {
   // ── the people who live here and their dog (village.ts): they walk around the things on the slab and go
   // about their day
   const village = new Village();
-  bridge.surface.add(...village.objects);
+  // the people, the dog and their things are drawn only while the world is open, but they live on while it is
+  // folded (the lanterns' lights stay outside the group: hiding a light would change the light count and
+  // recompile every shader; they are dimmed instead)
+  const villageShown = new THREE.Group();
+  for (const o of village.objects) (o === village.lights ? bridge.surface : villageShown).add(o);
+  bridge.surface.add(villageShown);
   root.userData.debug.village = village;
   // the meadow's seasonal plants and the leaves coming down (flora.ts, leaves.ts)
   const flowers = new Flowers();
@@ -233,7 +238,7 @@ export function createWorld(): World {
     const c = Math.cos(it.rot), s = Math.sin(it.rot), k = view.zoom;
     return new THREE.Vector3(it.x + (v.x * c + v.z * s) * k, it.y + (v.y ?? 0) * k, it.z + (-v.x * s + v.z * c) * k);
   };
-  function layoutVillager(W: number): void {
+  function* layoutVillager(W: number): Generator<void, void> {
     const obstacles: Obstacle[] = [];
     for (const it of placed) {
       if (!it.inside) continue;
@@ -384,6 +389,7 @@ export function createWorld(): World {
         out: new THREE.Vector2(kOut.x, kOut.z).normalize(),
       },
     );
+    yield;
     // flowers in patches over the open meadow, where he can walk (not on the path)
     {
       const R = rng(9), nav = village.nav;
@@ -444,6 +450,7 @@ export function createWorld(): World {
       const x = (Math.random() - 0.5) * (W - 0.1), z = 0.03 + Math.random() * 0.15;
       if (village.nav.free(x, z) && village.nav.findPath(x, z, 0, DEPTH * 0.7)) edges.push(new THREE.Vector3(x, 0, z));
     }
+    yield;
     // where snow lies: not on solid things; less under roofs' eaves and tree crowns
     const inside = (o: Obstacle, x: number, z: number, grow: number) => {
       if ('r' in o) return Math.hypot(x - o.x, z - o.z) < o.r + grow;
@@ -462,14 +469,27 @@ export function createWorld(): World {
   }
 
   let fireAt: THREE.Vector3 | null = null;
+  /** How hard it rains where they are (see update). */
+  let rainFelt = 0;
   let aspect = 0;
   let open = false;
   let progress = 0;
   let pinned: number | null = null;
   let time = 0;
 
+  /** Lays the world out for a card of aspect `a`, all at once. */
   function setAspect(a: number): void {
+    for (const _ of layoutSteps(a));
+  }
+
+  /**
+   * The same in steps of ~10-25 ms (the ground and props; the village; flowers, perches and paths; the snow),
+   * to run one a frame: a new card's layout then costs no single frame much.
+   */
+  function* layoutSteps(a: number): Generator<void, void> {
     if (!(a > 0.2 && a < 5) || Math.abs(a - aspect) < 1e-3) return;
+    // a new layout keeps what was going on (the people, the snow): only the ground is laid out anew
+    const keep = aspect > 0 ? { village: village.saveState(), snow: snow.saveState() } : null;
     aspect = a;
     if (!bridge.layout(a, view)) return;
     const W = bridge.width;
@@ -491,7 +511,46 @@ export function createWorld(): World {
     rain.slabBottom = -0.5 + INSET - BASE - DECK;
     rain.layout(W, DEPTH);
     clouds.layout(W, DEPTH, (rain.slabTop + rain.slabBottom) / 2);
-    layoutVillager(W);
+    yield;
+    yield* layoutVillager(W);
+    if (keep) {
+      village.loadState(keep.village);
+      snow.loadState(keep.snow);
+      fauna.reset();
+    }
+  }
+
+  /** Everything worth keeping, as plain data (JSON): see World.saveState. */
+  function saveState(): WorldState {
+    return {
+      v: 1,
+      saved: Date.now(),
+      aspect,
+      season: seasons.t,
+      wet: { ground: wetness.ground.value, things: wetness.things.value },
+      field: { rows: [...field.rows], progress: [...field.progress], fromEnd: [...field.fromEnd] },
+      village: village.saveState(),
+      snow: snow.saveState(),
+    };
+  }
+
+  function loadState(s: WorldState): void {
+    if (!s || s.v !== 1) return;
+    setAspect(s.aspect);
+    seasons.set(s.season);
+    sky.year = seasons.t;
+    // time has passed while nobody looked: the fire has burned down and things have dried a little
+    const away = Math.max(0, (Date.now() - (s.saved ?? Date.now())) / 1000);
+    wetness.ground.value = (s.wet?.ground ?? 0) * Math.exp(-away / 900);
+    wetness.things.value = (s.wet?.things ?? 0) * Math.exp(-away / 400);
+    if (s.field) {
+      s.field.rows.forEach((r, i) => (field.rows[i] = r as Field['rows'][number]));
+      s.field.progress.forEach((r, i) => (field.progress[i] = r));
+      s.field.fromEnd.forEach((r, i) => (field.fromEnd[i] = r));
+    }
+    village.loadState(s.village);
+    village.fuel = Math.max(0, village.fuel - away / 240);
+    if (s.snow) snow.loadState(s.snow);
   }
 
   function apply(p: number): void {
@@ -502,7 +561,9 @@ export function createWorld(): World {
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
-      o.visible = it.inside && s > 0.001;
+      // a prop with a light in it (the campfire) is never hidden, only shrunk to nothing: a light leaving the
+      // scene changes the light count, and every material would compile anew
+      o.visible = it.inside && (s > 0.001 || !!o.userData.hasLight);
       o.position.set(it.x, it.y * bridge.rise, it.z);
       o.scale.setScalar(Math.max(1e-4, s) * view.zoom);
       it.prop.tick?.(time, Math.min(1, s), env);
@@ -593,11 +654,17 @@ export function createWorld(): World {
     get seasonName() {
       return seasons.name;
     },
+    get aspect() {
+      return aspect;
+    },
+    saveState,
+    loadState,
     setSeason(t) {
       seasons.set(t);
       sky.year = seasons.t;
     },
     setAspect,
+    layoutSteps,
     setOpen(o) {
       open = o;
     },
@@ -633,23 +700,30 @@ export function createWorld(): World {
         cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
         cloudShadows.light.copy(sky.lightDir);
       }
-      // how hard it rains (on average over the world), for the villager
-      const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
+      // how hard it rains (on average over the world), for the villager. Folded, the clouds are not drawn and
+      // cannot tell: the weather goes on as set (the rain the clouds would bring, roughly)
+      if (p >= 0.97) rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
+      else rainFelt += (Math.pow(rainAmount, 1.2) * smooth(0.15, 0.5, cloudCover) - rainFelt) * Math.min(1, dt / 15);
       // snow does not send them running for cover the way rain does
       const snowing = smooth(0.42, 0.55, seasons.state.cold + 0.12 * sky.night - 0.1 * (1 - sky.night) * (1 - clouds.overcast));
       env.fire = village.fireLevel;
       village.seasonT = seasons.t;
-      village.windVec.copy(env.wind);
+      // the life on the slab goes on as if it were open (folded, the slab is turned into the card, and they
+      // would feel it as a 90° slope): up and the wind on the open slab, which sits unrotated in card space
+      village.windVec.copy(windCard);
       Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast });
-      village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt * (1 - 0.75 * snowing) : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
+      // they go on with their day while the world is folded (opened again, things have moved on)
+      village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
+      villageShown.visible = p >= 0.97;
+      if (p < 0.97) for (const l of village.lights.children) (l as THREE.PointLight).intensity = 0;
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
       const sun = (1 - sky.night) * (1 - clouds.overcast);
       const cold = seasons.state.cold + 0.12 * sky.night - 0.1 * sun;
       const snowy = smooth(0.42, 0.55, cold);
       rain.snow = snowy;
       const melt = THREE.MathUtils.clamp((0.5 - cold) * 3, 0, 1);
-      const fallen = p >= 0.97 ? rainFelt : 0;
-      snow.update(dt, { fall: fallen * snowy, melt, sun, wind: env.wind, windStrength: wind.strength, fires: fireAt && village.fireLevel > 0.1 ? [fireAt] : [] });
+      const fallen = rainFelt;
+      snow.update(dt, { fall: fallen * snowy, melt, sun, wind: windCard, windStrength: wind.strength, fires: fireAt && village.fireLevel > 0.1 ? [fireAt] : [] });
       // melting snow wets the ground
       const wetFrom = fallen * (1 - snowy) + (melt > 0 && snow.mean > 0.001 ? 0.4 : 0) + (melt > 0 && snow.props.value > 0.05 ? 0.3 : 0);
       wetness.update(dt, wetFrom, sun, wind.strength);
@@ -671,13 +745,12 @@ export function createWorld(): World {
       );
       flowers.object.visible = bushes.object.visible = leaves.object.visible = p > 0.5;
       fauna.object.visible = p >= 0.97;
-      if (p >= 0.97)
-        fauna.update(dt, {
+      fauna.update(dt, {
           nav: village.nav,
           width: bridge.width,
           depth: DEPTH,
           ground: (x, z) => bridge.land.sample(x, z),
-          up: env.up,
+          up: sky.up,
           perches,
           edges,
           threats: village.agents,

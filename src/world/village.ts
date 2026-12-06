@@ -17,8 +17,8 @@ import { NavGrid, type Obstacle } from './nav';
 import { BodySolids, type SolidShape } from './bodySolids';
 import { Axe } from './axe';
 import { BODY_RADIUS, HEIGHT, LOOKS } from './body';
-import { Character, type CharacterEnv, type CharacterSites } from './character';
-import { Dog, type KennelSite } from './dog';
+import { Character, type CharacterEnv, type CharacterSites, type CharacterState } from './character';
+import { Dog, type DogState, type KennelSite } from './dog';
 import { WARDROBES } from './outfit';
 import { ClimbScene } from './climb';
 import type { Bushes } from './flora';
@@ -53,6 +53,16 @@ interface EventDef {
   span: number;
   rest: number;
   when: (v: Village) => boolean;
+}
+
+export interface VillageState {
+  width: number;
+  fuel: number;
+  peeks: number;
+  /** Events with the seconds left of them and until they may come again. */
+  events: { name: string; left: number; rest: number }[];
+  people: CharacterState[];
+  dog: DogState;
 }
 
 export class Village {
@@ -171,6 +181,35 @@ export class Village {
     this.dog.body.onStep = (at, yaw) => this.snow?.stamp(at.x, at.z, yaw, 0.0032, 0.0028, 0.75);
   }
 
+  /** What to keep across a reload or a new layout: the people, the dog, the fire, the well, the events. */
+  saveState(): VillageState {
+    const events: VillageState['events'] = [];
+    for (const [name, e] of this.events) events.push({ name, left: e.until - this.clock, rest: e.next - this.clock });
+    return {
+      width: this.width,
+      fuel: this.fuel,
+      peeks: this.peeks,
+      events,
+      people: this.people.map((p) => p.saveState()),
+      dog: this.dog.saveState(),
+    };
+  }
+
+  /**
+   * Puts things back as saved (after `layout`). Everything keeps its place in the world when the card changes;
+   * whoever is now off the slab (or was on the rope) starts at home.
+   */
+  loadState(s: VillageState): void {
+    this.fuel = s.fuel ?? this.fuel;
+    this.peeks = s.peeks ?? 0;
+    this.events.clear();
+    for (const e of s.events ?? []) this.events.set(e.name, { until: this.clock + e.left, next: this.clock + e.rest });
+    this.claims.clear();
+    this.climb.clear();
+    s.people?.forEach((p, i) => this.people[i]?.loadState(p));
+    if (s.dog) this.dog.loadState(s.dog);
+  }
+
   /** How much deep snow slows walking here (1: not at all). */
   wade(x: number, z: number): number {
     const d = this.snow ? this.snow.depthAt(x, z) : 0;
@@ -255,10 +294,6 @@ export class Village {
 
   update(dt: number, env: CharacterEnv, active: boolean, rise: number): void {
     if (!this.sites) return;
-    if (!active) {
-      this.claims.clear();
-      this.door = 0;
-    }
     // everyone is solid for the others' limbs
     for (const a of this.agents) {
       const moving: SolidShape[] = [];

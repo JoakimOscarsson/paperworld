@@ -33,7 +33,10 @@ paper towards the viewer. 1 unit = the rectangle's height; it spans x ∈ [−as
 | --- | --- |
 | `root` | Group the host places at the card pose |
 | `setAspect(a)` | Rectangle width / height; the world lays itself out to fit |
-| `setOpen(bool)` | Unfold / fold back; the world animates itself |
+| `layoutSteps(a)` | The same as `setAspect`, a step at a time (one per frame): no single frame pays for a new layout. A new layout keeps what is going on; places keep their place in the world (a smaller card shows less of it: whoever is now off the slab, or on the climbing rope, starts at home; a bigger card's new ground gets the snow that fell) |
+| `saveState()` / `loadState(s)` / `aspect` | Everything worth keeping (the people, the dog, the snow, the fire, the field, the events, the time of year) as plain JSON, to carry on after a reload; time away burns the fire down and dries things |
+| `eventNames` / `activeEvents` / `triggerEvent(n)` / `stopEvent(n)` | The now-and-then events, for a dev menu; `triggerEvent` returns what still keeps one from showing |
+| `setOpen(bool)` | Unfold / fold back; the world animates itself. Life goes on while it is folded (only drawing stops), as if the world were open: opened again, things have moved on |
 | `update(dt)` | Advance animations (seconds) |
 | `progress` | 0 = folded flat into the card, 1 = fully open |
 | `scrub(p \| null)` | Pin the fold progress (sandbox) |

@@ -1,4 +1,6 @@
 import type * as THREE from 'three';
+import type { VillageState } from './village';
+import type { SnowState } from './snow';
 
 /**
  * The contract between the 3D world and whatever hosts it (the AR view, or the standalone sandbox).
@@ -76,7 +78,34 @@ export interface World {
   /** Which half-season it is ('early spring' … 'late winter'). */
   readonly seasonName: string;
   setSeason(t: number): void;
+  /**
+   * Lays the world out for a new aspect in a few steps, to run one a frame (`next()` until done), so no single
+   * frame takes the whole cost. What is going on in it is kept, as with `setAspect`.
+   */
+  layoutSteps(aspect: number): Iterator<void>;
+  /** The card's aspect the world is laid out for (0 before the first layout). */
+  readonly aspect: number;
+  /**
+   * What is going on (the people, the snow, the fire, the field, the events, the time of year), as plain data
+   * a host can keep (JSON) and give back after a reload with `loadState`, so the world carries on rather than
+   * starting over. Changing the aspect keeps it too.
+   */
+  saveState(): WorldState;
+  loadState(state: WorldState): void;
   /** Advance animations. `dt` in seconds (hosts clamp it). */
   update(dt: number): void;
   dispose(): void;
+}
+
+/** A saved world (World.saveState): plain data, JSON-safe. */
+export interface WorldState {
+  v: 1;
+  /** When it was saved (ms since 1970): time away burns the fire down and dries things. */
+  saved: number;
+  aspect: number;
+  season: number;
+  wet: { ground: number; things: number };
+  field: { rows: string[]; progress: number[]; fromEnd: boolean[] };
+  village: VillageState;
+  snow: SnowState;
 }

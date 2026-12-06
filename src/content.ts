@@ -1,6 +1,7 @@
 import type { Pt } from './geometry';
 import type { TrackState } from './tracker';
 import type { ArLayer } from './ar/arLayer';
+import type { WorldState } from './world';
 
 export { homographyToCssMatrix3d } from './geometry';
 
@@ -25,6 +26,10 @@ export interface ContentTarget {
   /** ms, same clock as performance.now(). */
   time: number;
 }
+
+/** Where the world is kept between visits, and how often it is saved. */
+const STATE_KEY = 'rt-world-state';
+const SAVE_EVERY_MS = 15000;
 
 /** A full day-night cycle takes this many seconds when the cycle runs. */
 const DAY_S = 90;
@@ -116,12 +121,66 @@ export class ContentHost {
     return this.layer?.world ?? null;
   }
 
+  private loaded: Promise<void> | null = null;
+
+  /**
+   * Loads the AR layer and the world and gets them ready (a saved world put back and caught up, shaders
+   * compiled, buffers uploaded) before the first rectangle. `report` gets 0..1 as it goes.
+   */
+  preload(report: (f: number) => void = () => {}): Promise<void> {
+    if (this.loaded) return this.loaded;
+    this.loading = true;
+    this.loaded = (async () => {
+      report(0.02);
+      const { ArLayer } = await import('./ar/arLayer');
+      report(0.1);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      const layer = new ArLayer(this.stage);
+      report(0.2);
+      await layer.prepare(this.readState(), (f) => report(0.2 + 0.8 * f));
+      layer.world.setTimeOfDay(this.hours);
+      layer.setVisible(this.visible);
+      this.layer = layer;
+      // kept between visits: now and then, and when the page goes away
+      setInterval(() => this.saveState(), SAVE_EVERY_MS);
+      addEventListener('pagehide', () => this.saveState());
+      document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && this.saveState());
+    })();
+    return this.loaded;
+  }
+
+  private readState(): WorldState | null {
+    try {
+      return JSON.parse(localStorage.getItem(STATE_KEY) ?? 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  /** Keeps the world as it is now (localStorage), to carry on from on the next visit. */
+  saveState(): void {
+    if (!this.layer) return;
+    try {
+      localStorage.setItem(STATE_KEY, JSON.stringify(this.layer.world.saveState()));
+    } catch {
+      /* full or blocked: the next visit starts afresh */
+    }
+  }
+
+  /** Dev: forget the saved world and start a fresh one (reloads the page). */
+  resetWorld(): void {
+    // (saving is off from here: the page-hide save sees no layer)
+    this.layer = null;
+    try {
+      localStorage.removeItem(STATE_KEY);
+    } catch {
+      /* ignore */
+    }
+    location.reload();
+  }
+
   private load(): void {
     if (this.loading) return;
-    this.loading = true;
-    import('./ar/arLayer').then(({ ArLayer }) => {
-      this.layer = new ArLayer(this.stage);
-      this.layer.setVisible(this.visible);
-    });
+    void this.preload();
   }
 }
