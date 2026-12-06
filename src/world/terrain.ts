@@ -444,6 +444,8 @@ class Walls {
  */
 /** Seconds, for what moves on the ground (the stream's ripples); the world advances it. */
 export const groundTime = { value: 0 };
+/** How much of the shade under things shows (0..1): it comes with the things, as the world unfolds. */
+export const groundShade = { value: 1 };
 
 function groundMaterial(): THREE.MeshStandardMaterial {
   const T = textures().ground;
@@ -452,10 +454,11 @@ function groundMaterial(): THREE.MeshStandardMaterial {
   Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uGroundTime = groundTime;
+    shader.uniforms.uGroundShade = groundShade;
     shader.vertexShader = shader.vertexShader
       .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nvarying float vShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;\n\tvShade = aShade;')
     shader.fragmentShader = shader.fragmentShader
-      .replace('void main() {', 'uniform float uGroundTime;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nvoid main() {')
+      .replace('void main() {', 'uniform float uGroundTime;\nuniform float uGroundShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nvoid main() {')
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
@@ -487,7 +490,7 @@ function groundMaterial(): THREE.MeshStandardMaterial {
       )
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );')
       // shade under things (Land.shade): mostly the sky's light, some of the sun's (a soft contact shadow)
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\treflectedLight.indirectDiffuse *= vShade;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * vShade;');
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\tfloat shadeK = mix( 1.0, vShade, uGroundShade );\n\treflectedLight.indirectDiffuse *= shadeK;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * shadeK;');
   };
   m.customProgramCacheKey = () => 'ground';
   return m;

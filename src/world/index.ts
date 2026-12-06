@@ -33,7 +33,7 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
-import { groundTime, smooth } from './terrain';
+import { groundShade, groundTime, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
 
@@ -700,6 +700,7 @@ export function createWorld(): World {
     // paper-coloured while folded; the real colours come in as it swings out
     paper.mix.value = 1 - smooth(0, 0.22, p);
     paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
+    groundShade.value = smooth(0.6, 0.95, p);
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
     hazeC.copy(sky.hemi.color).lerp(WHITE, 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
