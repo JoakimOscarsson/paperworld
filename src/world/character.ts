@@ -24,6 +24,7 @@ import { BodySolids, type SolidShape } from './bodySolids';
 import { Tumble } from './tumble';
 import type { Axe } from './axe';
 import { mat } from './build';
+import { PartBatch } from './batch';
 import type { Agent, Village } from './village';
 
 export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend' | 'water' | 'farm' | 'peek' | 'climb';
@@ -258,6 +259,7 @@ export class Character implements Agent {
 
   /** Seasonal clothes (outfit.ts). */
   readonly outfit: Outfit;
+  private batch: PartBatch;
 
   constructor(readonly village: Village, readonly name: string, look: Look, wardrobe: Wardrobe) {
     this.body = new Body((x, z) => this.standAt(x, z), look);
@@ -271,6 +273,11 @@ export class Character implements Agent {
     }
     // one clip plane, always there (adding one later would recompile the shaders); far away unless needed
     for (const m of this.body.materials) m.clippingPlanes = [this.clip];
+    // body and clothes are drawn as one (batch.ts); cut off at the doorway and wetted like them
+    const whole = mat('#ffffff');
+    Object.assign(whole.userData, { porosity: 0.85, wetGloss: 0.2, wetSelf: this.body.wet });
+    whole.clippingPlanes = [this.clip];
+    this.batch = new PartBatch(this.object, [this.body.object, this.outfit.object], whole);
     this.object.visible = false;
     // the skis and poles exist from the start (hidden), so every material is patched with the rest
     this.poseGear();
@@ -463,6 +470,7 @@ export class Character implements Agent {
     this.poseLantern(dt);
     this.posePail();
     this.poseTool();
+    if (this.object.visible) this.batch.update();
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */

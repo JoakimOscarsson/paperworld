@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { mat } from './build';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { PartBatch } from './batch';
 import { HEIGHT, ik, Segment, turned } from './body';
 import { BodySolids, type SolidShape } from './bodySolids';
 import type { Route } from './nav';
@@ -121,6 +122,7 @@ export class DogBody {
   readonly headFwd = new THREE.Vector3(0, 0, 1);
   readonly materials: THREE.Material[];
   private antler: THREE.MeshStandardMaterial | null = null;
+  private batch: PartBatch;
   /** How wet its coat is, 0..1 (wet.ts). */
   readonly wet = { value: 0 };
   private up = new THREE.Vector3(0, 1, 0);
@@ -211,6 +213,11 @@ export class DogBody {
       tail: [0, 1].map((i) => seg(0.1 * h * P.tail, (i ? 0.02 : 0.03) * h * (P.bushy ? 1.9 : 1), i ? light : coat, 1, (i ? 0.009 : 0.02) * h * (P.bushy ? 1.9 : 1))),
     };
     this.parts.chest.scale.set(0.9, 1, 1);
+    // all of it drawn as one (batch.ts)
+    const whole = mat('#ffffff');
+    Object.assign(whole.userData, { porosity: 0.85, wetGloss: 0.35, wetSelf: this.wet });
+    this.batch = new PartBatch(this.object, [this.object], whole);
+    this.materials.push(whole);
     // small parts cast no shadow (fewer draws in the shadow pass)
     for (const m of this.parts.paw) m.castShadow = false;
     head.traverse((o) => ((o as THREE.Mesh).castShadow = false));
@@ -433,6 +440,7 @@ export class DogBody {
     const t2 = new THREE.Vector3().copy(t1).addScaledVector(dir2, 0.09 * this.h * this.profile.tail);
     this.parts.tail[0].set(tailRoot.clone(), t1);
     this.parts.tail[1].set(t1, t2);
+    this.batch.update();
   }
 }
 

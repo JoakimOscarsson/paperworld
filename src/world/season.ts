@@ -305,7 +305,8 @@ export class Seasons {
 		float green = clamp( ( c.g - max( c.r, c.b ) ) * 9.0, 0.0, 1.0 );
 		c = mix( c, c * uGrassTint, green );
 		#ifdef USE_MAP
-		float speck = seasonHash( vec3( floor( vMapUv * 90.0 ), 1.0 ) );
+		// (patches of it, ragged, at two sizes: from the ground's own noise, not a grid of squares)
+		float speck = clamp( texture2D( map, vMapUv * 1.9 ).b * 0.65 + texture2D( map, vMapUv * 9.1 + 0.31 ).b * 0.5 - 0.08, 0.0, 1.0 );
 		#else
 		float speck = 0.5;
 		#endif
