@@ -53,6 +53,10 @@ export interface CharacterSites {
   barrel: THREE.Vector3 | null;
   /** A tree near the front edge to tie a climbing rope to (its trunk's foot), if any. */
   climbTree: THREE.Vector3 | null;
+  /** The ground they keep to (slab space): all of the slab, unless it shows more land than they would walk. */
+  range: { x0: number; x1: number; z0: number; z1: number };
+  /** Whether the slab's front edge is near enough to that ground to walk to (to look over it). */
+  edgeNear: boolean;
   /** The field (field.ts), and turning its own coordinates into slab space. */
   field: { field: Field; toSlab: (v: THREE.Vector3) => THREE.Vector3 } | null;
   /** Dry spots, and a point each faces (outwards); under a tree, the trunk (to put a hand on). */
@@ -613,7 +617,7 @@ export class Character implements Agent {
       ski: cur === 'ski' ? OUTING : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 && this.skiRole() ? OUTING * smooth(0.1, 0.4, day) * (1 - smooth(0.1, 0.4, env.rain)) : 0,
       // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
       // bothers; in the evening, at night and in the cold they do
-      peek: cur === 'peek' ? 1.5 : V.event('peek') && V.free('peek', this) && !V.people.some((o) => o !== this && o.activity?.kind === 'peek') ? 1.6 * day * dry : 0,
+      peek: cur === 'peek' ? 1.5 : V.event('peek') && !!this.sites?.edgeNear && V.free('peek', this) && !V.people.some((o) => o !== this && o.activity?.kind === 'peek') ? 1.6 * day * dry : 0,
       climb: cur === 'climb' ? OUTING : V.event('climb') && this.climbRole() ? OUTING * smooth(0.1, 0.4, day) * smooth(0.1, 0.4, dry) : 0,
       farm: cur === 'farm' ? 1.1 : this.farmRow() ? (0.3 + 0.75 * n.chores) * up * dry : 0,
       water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * up * dry : 0,
@@ -849,7 +853,7 @@ export class Character implements Agent {
         // somewhere along the front edge: to the last safe ground before it
         claims.push('peek');
         for (let k = 0; k < 20 && !goal; k++) {
-          const x = (Math.random() - 0.5) * (this.width - 0.2);
+          const x = S.range.x0 + 0.1 + Math.random() * (S.range.x1 - S.range.x0 - 0.2);
           const f = this.nav.nearestFree(x, this.depth - 0.07, 0.05);
           if (f && f[1] > this.depth - 0.12) {
             goal = new THREE.Vector3(f[0], 0, f[1]);
@@ -963,7 +967,9 @@ export class Character implements Agent {
   private meadowSpot(): THREE.Vector3 | null {
     const b = this.body.pos;
     for (let t = 0; t < 60; t++) {
-      const x = (Math.random() - 0.5) * (this.width - 0.12), z = this.depth * (0.45 + Math.random() * 0.5);
+      // (anywhere in the front half of the slab; of the ground they keep to, if the slab shows more than that)
+      const G = this.sites!.range;
+      const x = G.x0 + 0.06 + Math.random() * (G.x1 - G.x0 - 0.12), z = G.z0 + (G.z1 - G.z0) * (0.45 + Math.random() * 0.5);
       if (Math.hypot(x - b.x, z - b.z) < 0.15) continue;
       const c = this.nav.costAt(x, z);
       if (c > 1.4) continue;

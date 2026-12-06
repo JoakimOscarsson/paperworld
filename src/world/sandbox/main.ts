@@ -171,13 +171,13 @@ function setOpen(o: boolean): void {
 const zoom = $<HTMLInputElement>('zoom');
 /** The zoom the world took (it keeps within what the card allows). */
 function showZoom(): void {
-  $('zoomOut').textContent = world.zoom.toFixed(2) + '×' + (world.zoom >= world.maxZoom() - 1e-3 && world.zoom > 1 ? ' max' : '');
+  $('zoomOut').textContent = world.zoom.toFixed(2) + '×' + (world.zoom >= world.maxZoom() - 1e-3 ? ' max' : world.zoom <= world.minZoom() + 1e-3 ? ' min' : '');
 }
 function setAspect(): void {
   const a = parseFloat(aspect.value);
   $('aspectOut').textContent = a.toFixed(2);
   // (with the zoom the slider asks for: a narrower card may have allowed less of it)
-  const steps = world.layoutSteps(a, parseFloat(zoom.value));
+  const steps = world.layoutSteps(a, parseFloat(zoom.value), parseFloat(pan.value));
   while (!steps.next().done);
   drawPaper(a);
   showZoom();
@@ -186,6 +186,8 @@ zoom.oninput = () => {
   world.setZoom(parseFloat(zoom.value));
   showZoom();
 };
+const pan = $<HTMLSelectElement>('pan');
+pan.onchange = () => world.setPan(parseFloat(pan.value));
 function arView(): void {
   camera.position.set(0.35, 0.55, 2.6);
   controls.target.set(0, -0.35, 0.35);

@@ -222,6 +222,67 @@ export function birchTree(seed: number): TreeGeo {
   return finish(wood, leaves);
 }
 
+// ── light trees for wide views (the same silhouettes from a few big pads): a tree a few dozen pixels tall
+// needs no fronds. Same attributes as the full ones, so they swap in and out of the same instanced meshes
+// and bend and shed leaves alike.
+
+/** Norway spruce, light: a trunk and a stack of drooping skirts up to a spire. */
+export function spruceTreeLite(seed: number): TreeGeo {
+  const R = rng(seed);
+  const wood: THREE.BufferGeometry[] = [], leaves: THREE.BufferGeometry[] = [];
+  const width = 0.85 + R() * 0.3;
+  const base = 0.08 + R() * 0.12;
+  wood.push(tag(limb(new THREE.Vector3(0, -0.05, 0), new THREE.Vector3(0, 0.6, 0), 0.04, 0.02, 4), new THREE.Vector3(), 0, 0));
+  const tiers = 5;
+  const axis = new THREE.Vector3(1, 0, 0);
+  for (let t = 0; t < tiers; t++) {
+    const f = t / (tiers - 1);
+    const y = base + 0.1 + f * (0.8 - base);
+    const reach = (0.45 * (1 - f) ** 0.95 + 0.07) * width;
+    const root = new THREE.Vector3(0, y - 0.1, 0);
+    leaves.push(tag(pad(new THREE.Vector3((R() - 0.5) * 0.02, y, (R() - 0.5) * 0.02), reach, 0.26 - 0.06 * f, 0.72 + R() * 0.3, axis, (R() - 0.5) * 0.12, R, 6), root, reach, R() * 6.28, 0.25));
+  }
+  return finish(wood, leaves);
+}
+
+/** Scots pine, light: the bare trunk and a few big pads up top. */
+export function pineTreeLite(seed: number): TreeGeo {
+  const R = rng(seed);
+  const wood: THREE.BufferGeometry[] = [], leaves: THREE.BufferGeometry[] = [];
+  const top = new THREE.Vector3((R() - 0.5) * 0.05, 0.95, (R() - 0.5) * 0.05);
+  wood.push(tag(limb(new THREE.Vector3(0, -0.05, 0), top, 0.045, 0.012, 5), new THREE.Vector3(), 0, 0));
+  const up = new THREE.Vector3(0, 1, 0);
+  for (let i = 0; i < 5; i++) {
+    const f = i / 4, a = i * 2.39 + R() * 0.5, len = (0.3 - 0.2 * f) * (0.8 + 0.4 * R());
+    const root = new THREE.Vector3(0, 0.6 + f * 0.3, 0);
+    const at = root.clone().add(new THREE.Vector3(Math.cos(a) * len, 0.06 + 0.05 * f, Math.sin(a) * len));
+    leaves.push(tag(pad(at, 0.17 - 0.05 * f, 0.085, 0.75 + R() * 0.35, up, 0, R, 6), root, len + 0.1, R() * 6.28, 0.3));
+  }
+  leaves.push(tag(pad(top.clone().add(new THREE.Vector3(0, 0.02, 0)), 0.1, 0.08, 0.95, up, 0, R), top, 0.2, R() * 6, 0.3));
+  return finish(wood, leaves);
+}
+
+/** Birch, light: the white trunk, a few limbs and leaf pads hung round them. */
+export function birchTreeLite(seed: number): TreeGeo {
+  const R = rng(seed);
+  const wood: THREE.BufferGeometry[] = [], leaves: THREE.BufferGeometry[] = [];
+  const top = new THREE.Vector3((R() - 0.5) * 0.06, 0.95, (R() - 0.5) * 0.06);
+  wood.push(tag(limb(new THREE.Vector3(0, -0.05, 0), top, 0.03, 0.006, 5), new THREE.Vector3(), 0, 0));
+  const n = 7;
+  for (let i = 0; i < n; i++) {
+    const f = i / (n - 1), y = 0.38 + f * 0.5, a = i * 2.4 + R() * 0.6, len = (0.26 - 0.14 * f) * (0.8 + 0.4 * R());
+    const root = new THREE.Vector3(top.x * y, y, top.z * y);
+    const tip = root.clone().add(new THREE.Vector3(Math.cos(a) * len, len * 0.5, Math.sin(a) * len));
+    const ph = R() * 6.28;
+    wood.push(tag(limb(root, tip, 0.006, 0.002, 3), root, len, ph));
+    for (let j = 0; j < 2; j++) {
+      const at = tip.clone().add(new THREE.Vector3((R() - 0.5) * 0.08, -0.03 - R() * 0.05, (R() - 0.5) * 0.08)).lerp(root, j * 0.35);
+      leaves.push(tag(pad(at, 0.075 + R() * 0.03, 0.05, 0.8 + R() * 0.3, new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)), 0.4 + R() * 0.4, R, 5), root, len, ph, 0.3));
+    }
+  }
+  return finish(wood, leaves);
+}
+
 /**
  * A berry bush (slab units, at `at`): a dozen springy stems from the ground fanning out and arching over,
  * small leaf pads along their outer halves, and where the berries hang (clusters under the pads).

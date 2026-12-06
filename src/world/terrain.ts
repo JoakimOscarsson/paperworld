@@ -34,8 +34,10 @@ export interface View {
   /** the window's size in land units: the slab's width and depth / zoom */
   width: number;
   depth: number;
-  /** card units per land unit: 1 shows the most land, more magnifies a smaller piece of it */
+  /** card units per land unit: under 1 shows more land than the slab is wide, over 1 magnifies a smaller piece of it */
   zoom: number;
+  /** which way the window is slid off the cabin: -1 to the left (the cabin by its right edge), 0 centred, 1 to the right */
+  pan: number;
 }
 /** The landscape point the unzoomed view centres on, and where on the slab (z, as a share of its depth) it lands: a bit behind the middle, leaving a foreground. */
 const CENTRE = { x: 0.02, z: 0.04 };
@@ -49,22 +51,63 @@ export interface LandBox {
   z1: number;
 }
 
+/**
+ * The whole landscape: five times as wide as the window a 1.4 card shows at zoom 1 (`W1`, the world as it
+ * first was), centred on the cabin: two more such windows to the left of that one and two to the right. The
+ * widest look at it shows at most `WIDEST` of its width; it is as deep as that widest window is on the 1.4
+ * card (three times the zoom-1 depth), so no card ever shows ground that is not there.
+ */
+const W1 = 1.32;
+export const LAND_WIDTH = 5 * W1;
+export const WIDEST = 3 / 5;
+const LAND_DEPTH = (DEPTH * WIDEST * LAND_WIDTH) / W1;
+export const LAND: LandBox = {
+  x0: CENTRE.x - LAND_WIDTH / 2,
+  x1: CENTRE.x + LAND_WIDTH / 2,
+  z0: CENTRE.z - ZC * LAND_DEPTH,
+  z1: CENTRE.z + (1 - ZC) * LAND_DEPTH,
+};
+
 /** The most the land can be magnified on a slab `cardWidth` wide with `keep` still whole on it (never under 1). */
 export function maxZoom(cardWidth: number, keep: LandBox): number {
   return Math.max(1, Math.min(cardWidth / (keep.x1 - keep.x0), DEPTH / (keep.z1 - keep.z0)));
 }
 
+/** The least: the window `WIDEST` of the landscape's width, or all of its depth, whichever comes first. */
+export function minZoom(cardWidth: number): number {
+  return Math.max(cardWidth / (WIDEST * LAND_WIDTH), DEPTH / LAND_DEPTH);
+}
+
+/** Room between the cabin's kept ground and the slab's side edge when the view is panned (card units). */
+const PAN_EDGE = 0.05;
+
 /**
  * The view at a zoom: around the same centre as the unzoomed one, slid just far enough that `keep` (the
  * cabin and a margin) stays on the slab. At `maxZoom` that leaves `keep` filling the slab's depth or width.
+ * Panned (`pan` -1 or 1), the window is slid sideways until the cabin sits by its edge instead (the right
+ * edge for a look to the left), as far as the landscape goes.
  */
-export function viewFor(cardWidth: number, zoom: number, keep: LandBox): View {
+export function viewFor(cardWidth: number, zoom: number, keep: LandBox, pan = 0): View {
   const width = cardWidth / zoom, depth = DEPTH / zoom;
   let x0 = CENTRE.x, z0 = CENTRE.z - ZC * depth;
+  const m = PAN_EDGE / zoom;
+  if (pan < 0) x0 = Math.min(x0, keep.x1 + m - width / 2);
+  else if (pan > 0) x0 = Math.max(x0, keep.x0 - m + width / 2);
+  // never off the landscape
+  if (width <= LAND.x1 - LAND.x0) x0 = Math.min(LAND.x1 - width / 2, Math.max(LAND.x0 + width / 2, x0));
+  if (depth <= LAND.z1 - LAND.z0) z0 = Math.min(LAND.z1 - depth, Math.max(LAND.z0, z0));
   if (keep.x1 - keep.x0 <= width) x0 = Math.min(keep.x0 + width / 2, Math.max(keep.x1 - width / 2, x0));
   if (keep.z1 - keep.z0 <= depth) z0 = Math.min(keep.z0, Math.max(keep.z1 - depth, z0));
-  return { x0, z0, width, depth, zoom };
+  return { x0, z0, width, depth, zoom, pan: Math.sign(pan) };
 }
+
+/**
+ * Where the people of the cabin keep to, whatever the slab shows: the ground of the zoom-1 window (with room
+ * for it to be panned either way). A wide view shows far more land than they would walk in a day.
+ */
+export const HOME_RANGE: LandBox = { x0: CENTRE.x - 1, x1: CENTRE.x + 1, z0: CENTRE.z - ZC * DEPTH, z1: CENTRE.z + (1 - ZC) * DEPTH };
+/** The slab's front edge may be this far beyond that ground and they still walk to it (to look over it, to climb). */
+export const EDGE_REACH = 0.25;
 
 /** The unzoomed view's origin: where positions in saves from before there was a zoom are measured from. */
 export const OLD_ORIGIN = { x0: CENTRE.x, z0: CENTRE.z - ZC * DEPTH };
@@ -142,6 +185,77 @@ export function pathDist(lx: number, lz: number): number {
   return best;
 }
 
+/**
+ * Home: the land around the cabin as it always was (the first world's whole extent). Out from it the
+ * wilderness begins: `wildness` goes 0 → 1 over the first 0.4 beyond this box.
+ */
+const HOME: LandBox = { x0: -1.25, x1: 1.25, z0: -0.5, z1: 0.72 };
+export function wildness(x: number, z: number): number {
+  const dx = Math.max(HOME.x0 - x, x - HOME.x1, 0), dz = Math.max(HOME.z0 - z, z - HOME.z1, 0);
+  return smooth(0, 0.4, Math.hypot(dx, dz));
+}
+
+/** The stream, east of home: from the hills at the back down to the front edge. Its centre line's x at z. */
+export const streamX = (z: number) => 1.62 + 0.16 * Math.sin(z * 2.1 + 0.5) + 0.07 * Math.sin(z * 5.3);
+/** Distance from the stream's centre line (across it; good enough as it runs mostly along z). */
+export const streamDist = (x: number, z: number) => Math.abs(x - streamX(z));
+/** Half the water's width. */
+export const STREAM = 0.026;
+
+/**
+ * The bluff, far to the left (beyond the widest centred view): a grassy plateau `top` high that ends towards
+ * the viewer in a cliff along `cliffZ(x)`, and at `x1` in a flank that is cliff near the front and eases
+ * into a long wooded slope further back. The height field only carries its bulk; the rock face itself is
+ * a wall of rock columns standing against it (scenery.ts `cliff`), since a height field smears a cliff.
+ */
+export const BLUFF = { x0: LAND.x0, x1: -2.16, top: 0.4, back: -0.75 };
+export const cliffZ = (x: number) => 0.2 + 0.06 * Math.sin(x * 4.1) + 0.035 * Math.sin(x * 9.3 + 1);
+/** How much of the plateau (x, z) is on, 0..1, and how near the cliff's foot (0..1: the talus). */
+export function bluffAt(x: number, z: number): { on: number; talus: number } {
+  if (x > BLUFF.x1 + 1) return NO_BLUFF;
+  const zc = cliffZ(x);
+  const front = smooth(zc + 0.045, zc - 0.015, z);
+  const ramp = 0.07 + 0.85 * smooth(-0.12, -0.6, z);
+  const flank = smooth(BLUFF.x1 + ramp, BLUFF.x1, x);
+  const on = front * flank;
+  // fallen rock banked against the foot of the face, in front of it and round the corner (the flank is
+  // cliff only near the front)
+  let talus = 0;
+  if (on < 1) {
+    const dz = Math.max(z - zc, 0), dx = Math.max(x - BLUFF.x1, 0);
+    talus = Math.exp(-Math.hypot(dx, dz) / 0.11) * (1 - on) * (dx > 0 ? smooth(-0.45, -0.15, z) : 1);
+  }
+  return { on, talus };
+}
+const NO_BLUFF = { on: 0, talus: 0 };
+
+/**
+ * How wooded the land is at (x, z), 0 (open) .. 1 (deep forest): patches of forest and meadow, the back
+ * wooded throughout, the slope behind and beside the bluff under spruce, the far right an open plain, none
+ * in the stream. Trees are planted by it and the ground under them is darker (scenery.ts, `groundColor`).
+ */
+export function woods(x: number, z: number): number {
+  let f = smooth(-0.22, 0.2, fbm(x * 1.7 + 20, z * 1.7 - 9) + 0.12 * fbm(x * 6, z * 6));
+  f = Math.max(f, 0.9 * smooth(-0.35, -0.8, z));
+  // the meadow in front of home stays mostly open
+  f *= 1 - 0.8 * gauss(x, z, 0.05, 1.0, 0.5, 0.2);
+  if (x < BLUFF.x1 + 1) {
+    const zc = cliffZ(x);
+    // spruce on the slope beside the bluff and over its back; the top open towards the cliff's edge, bare
+    // rock and scree at its foot
+    f = Math.max(f, 0.95 * smooth(-0.05, -0.35, z) * smooth(BLUFF.x1 + 0.95, BLUFF.x1 + 0.35, x));
+    if (x < BLUFF.x1) f *= 0.12 + 0.88 * smooth(zc - 0.25, zc - 0.6, z);
+    f *= 1 - smooth(0.25, 0.6, bluffAt(x, z).talus);
+  }
+  // the far right: a plain, to be designed later
+  f *= 1 - 0.93 * smooth(1.95, 2.3, x);
+  f *= smooth(0.05, 0.14, streamDist(x, z));
+  return f * wildness(x, z);
+}
+
+/** How much (lx, lz) is on the footpath, 0..1 (without working out the ground there). */
+export const pathAt = (lx: number, lz: number): number => 1 - smooth(0.016, 0.03, pathDist(lx, lz));
+
 function raw(x: number, z: number): number {
   let h = 0.012;
   // a ridge rising towards the back, where the woods are
@@ -155,6 +269,31 @@ function raw(x: number, z: number): number {
   h += 0.08 * gauss(x, z, 0.78, -0.2, 0.08, 0.06);
   // meadow undulation
   h += 0.013 * fbm(x * 4, z * 4);
+  const w = wildness(x, z);
+  if (w <= 0) return h;
+  // ── the wilderness around home
+  // the far right is a plain: the hills die away towards it
+  const plain = smooth(1.95, 2.35, x);
+  const hilly = w * (1 - 0.85 * plain);
+  // rolling hills, and higher ground closing the view at the back
+  // (lower in front of home, so nothing stands between the cabin and whoever looks at it)
+  const open = 1 - 0.7 * gauss(x, z, 0.05, 1.1, 0.6, 0.3);
+  h += hilly * open * (0.13 * (fbm(x * 1.0 + 3, z * 1.0 - 7) + 0.3) + 0.04 * fbm(x * 2.6 + 1, z * 2.6 + 4));
+  h += hilly * 0.22 * smooth(-0.55, -1.3, z) * (0.75 + 0.35 * fbm(x * 1.3 + 11, 2.5));
+  // a knoll in the meadows left of home, another front right
+  h += w * 0.1 * gauss(x, z, -1.45, 0.95, 0.09, 0.06);
+  h += hilly * 0.07 * gauss(x, z, 0.9, 1.25, 0.12, 0.05);
+  // the stream in its shallow valley, falling from the hills to the front edge
+  const sd = streamDist(x, z);
+  if (sd < 0.34) {
+    const bed = 0.012 + 0.1 * smooth(0.2, -1.3, z);
+    h += (bed - h) * w * smooth(0.34, 0.05, sd);
+    h -= 0.012 * w * smooth(STREAM * 1.6, STREAM * 0.5, sd);
+  }
+  // the bluff
+  const b = bluffAt(x, z);
+  if (b.on > 0) h += (BLUFF.top + 0.02 * fbm(x * 3.1, z * 3.1) + 0.05 * smooth(0, -1.2, z) - h) * b.on;
+  if (b.talus > 0) h += 0.085 * b.talus * (1 + 0.3 * fbm(x * 17, z * 17));
   return h;
 }
 
@@ -177,7 +316,7 @@ export function ground(lx: number, lz: number): Ground {
     const m = 1 - smooth(f.r0, f.r1, Math.hypot(lx - f.x, lz - f.z));
     h += (f.h - h) * m;
   }
-  const path = 1 - smooth(0.016, 0.03, pathDist(lx, lz));
+  const path = pathAt(lx, lz);
   h -= 0.004 * path;
   return { h: Math.max(h, 0.004), path };
 }
@@ -195,6 +334,9 @@ export const PALETTE = {
   humus: new THREE.Color('#3f3226'),
   soil: new THREE.Color('#7a6249'),
   soilDeep: new THREE.Color('#6a5440'),
+  gravel: new THREE.Color('#9b9484'),
+  water: new THREE.Color('#4f6f78'),
+  waterLight: new THREE.Color('#6d8d92'),
 };
 const C = PALETTE;
 
@@ -204,9 +346,22 @@ function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THRE
   // dry patches in the open meadow, lusher and darker towards the woods at the back
   out.lerp(C.grassDry, smooth(0.25, 0.6, fbm(lx * 3 + 7, lz * 3 - 2)) * smooth(-0.1, 0.2, lz) * 0.5);
   out.lerp(C.grassDark, smooth(0.0, -0.35, lz) * 0.65);
+  const w = wildness(lx, lz);
+  let scree = 0;
+  if (w > 0) {
+    // out in the wilderness: the forest floor darker, the open plain to the far right drier
+    out.lerp(C.grassDark, 0.6 * w * smooth(0.25, 0.8, woods(lx, lz)));
+    out.lerp(C.grassDry, 0.35 * smooth(1.95, 2.4, lx) * (0.6 + 0.4 * fbm(lx * 2, lz * 2)));
+    // the stream: gravel banks, water in the middle
+    const sd = streamDist(lx, lz) + fbm(lx * 25, lz * 25) * 0.006;
+    out.lerp(C.gravel, w * smooth(STREAM * 2.4, STREAM * 1.3, sd) * 0.85);
+    out.lerp(fbm(lx * 9, lz * 40) > 0.1 ? C.waterLight : C.water, w * smooth(STREAM * 1.15, STREAM * 0.85, sd));
+    // scree under the bluff
+    scree = smooth(0.3, 0.75, bluffAt(lx, lz).talus + fbm(lx * 16, lz * 16) * 0.2);
+  }
   // bare rock on steep ground and on the outcrop
   const outcrop = gauss(lx, lz, SITES.outcrop.x, SITES.outcrop.z, 0.02, 0.03);
-  const rock = clamp01(smooth(0.35, 0.7, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3));
+  const rock = clamp01(smooth(0.35, 0.7, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3) + scree);
   if (rock > 0) out.lerp(fbm(lx * 20, lz * 20) > 0 ? C.rock : C.rockDark, rock);
   // trampled earth round the fire and in front of the door, ragged at the edges
   const rag = fbm(lx * 30, lz * 30) * 0.015;
@@ -269,7 +424,7 @@ class Walls {
 export class Land {
   readonly group = new THREE.Group();
   readonly base = new THREE.Group();
-  private view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1 };
+  private view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1, pan: 0 };
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
   private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85, season: 'ground' } });

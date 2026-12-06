@@ -7,10 +7,10 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
-import { SITES, ground, pathDist, toSlab, type View } from './terrain';
+import { BLUFF, LAND, LAND_WIDTH, SITES, STREAM, bluffAt, cliffZ, ground, pathDist, streamDist, streamX, wildness, woods, type View } from './terrain';
 import { textures } from './textures';
 import type { SeasonState } from './season';
-import { birchTree, pineTree, spruceTree, type TreeGeo } from './trees';
+import { birchTree, birchTreeLite, pineTree, pineTreeLite, spruceTree, spruceTreeLite, type TreeGeo } from './trees';
 
 /**
  * The solid outline of a building, in its own coordinates (base at y = 0, front +z), for things that must
@@ -625,15 +625,38 @@ export interface ScatterItem {
   /** how far to sink it into the ground, as a fraction of its height */
   sink: number;
   color: THREE.Color;
+  /** the least zoom it shows at: small things are left out of wide views, where they would be specks (default: always) */
+  minZoom?: number;
+  /** its base's height in the landscape, when it does not simply stand on the ground (the cliff's columns) */
+  base?: number;
 }
 
-/** Many copies of one shape, each placed on the terrain, growing in at its own time. */
+/** Below this zoom the scattered things are drawn with their light geometry (trees a few dozen pixels tall). */
+export const LITE_ZOOM = 0.85;
+
+/** Bins of a shape's outline by height (`Scatter.reachBelow`). */
+const REACH_BINS = 96, REACH_TOP = 1.2;
+
+/**
+ * Many copies of one shape over the whole landscape (`all`), of which the slab shows those in its window:
+ * `items` and `slab` are the ones on the slab now (set by `layout`), and only they are instances, so a
+ * layout costs what its window holds, not what the landscape does. Each is placed on the terrain and grows
+ * in at its own time.
+ */
 export class Scatter {
   readonly object = new THREE.Group();
   /** The instanced meshes (one per part), e.g. to make them sway. */
   readonly meshes: THREE.InstancedMesh[];
-  /** Where each item stands on the slab (from `layout`), and whether it fits on it. */
-  readonly slab: { x: number; y: number; z: number; inside: boolean }[];
+  /** Each part's geometry: the full one, and the light one for wide views (the same if it has none). */
+  geos: { full: THREE.BufferGeometry; lite: THREE.BufferGeometry }[];
+  /** The items on the slab now, and where each stands on it (from `layout`). */
+  items: ScatterItem[] = [];
+  readonly slab: { x: number; y: number; z: number; inside: boolean }[] = [];
+  /** Bumped by every layout (whoever keeps something per item rebuilds it then). */
+  version = 0;
+  private lite = false;
+  private colors: (THREE.Color | undefined)[];
+  private profile: Float32Array | null = null;
   private lastP = -1;
   private lastRise = -1;
   private m = new THREE.Matrix4();
@@ -642,37 +665,82 @@ export class Scatter {
   private e = new THREE.Euler();
   private v = new THREE.Vector3();
   private sc = new THREE.Vector3();
-  private zero = new THREE.Matrix4().makeScale(0, 0, 0);
   private yAxis = new THREE.Vector3(0, 1, 0);
 
   constructor(
-    parts: { geo: THREE.BufferGeometry; mat: THREE.Material; shadow: boolean; color?: THREE.Color }[],
-    readonly items: ScatterItem[],
+    parts: { geo: THREE.BufferGeometry; lite?: THREE.BufferGeometry; mat: THREE.Material; shadow: boolean; color?: THREE.Color }[],
+    readonly all: ScatterItem[],
     private grow = 0.2,
   ) {
-    this.meshes = parts.map(({ geo, mat: material, shadow, color }) => {
-      const im = new THREE.InstancedMesh(geo, material, Math.max(1, items.length));
-      im.count = items.length;
+    this.geos = parts.map((p) => ({ full: p.geo, lite: p.lite ?? p.geo }));
+    this.colors = parts.map((p) => p.color);
+    this.meshes = parts.map(({ geo, mat: material, shadow }) => {
+      const im = new THREE.InstancedMesh(geo, material, Math.max(1, all.length));
+      im.count = 0;
       im.castShadow = shadow;
       im.receiveShadow = true;
       im.frustumCulled = false;
-      items.forEach((it, i) => im.setColorAt(i, color ?? it.color));
+      // (allocates the colour buffer now: adding it later would change the material's program)
+      im.setColorAt(0, WHITE);
       this.object.add(im);
       return im;
     });
-    this.slab = items.map(() => ({ x: 0, y: 0, z: 0, inside: false }));
+  }
+
+  /** Replaces every geometry (full and light) by `fn` of it: for per-instance attributes. */
+  mapGeometries(fn: (g: THREE.BufferGeometry, mesh: number) => THREE.BufferGeometry): void {
+    this.geos = this.geos.map((g, k) => {
+      const full = fn(g.full, k);
+      return { full, lite: g.lite === g.full ? full : fn(g.lite, k) };
+    });
+    this.meshes.forEach((im, k) => (im.geometry = this.lite ? this.geos[k].lite : this.geos[k].full));
+  }
+
+  /**
+   * How far from its axis the (unit, full) shape reaches below height y (a share of its height): from an
+   * outline binned by height, so a little on the safe side.
+   */
+  reachBelow(y: number): number {
+    if (!this.profile) {
+      const prof = (this.profile = new Float32Array(REACH_BINS));
+      for (const g of this.geos) {
+        const p = g.full.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          const b = Math.min(REACH_BINS - 1, Math.max(0, Math.floor((p.getY(i) / REACH_TOP) * REACH_BINS)));
+          prof[b] = Math.max(prof[b], Math.hypot(p.getX(i), p.getZ(i)));
+        }
+      }
+      for (let b = 1; b < REACH_BINS; b++) prof[b] = Math.max(prof[b], prof[b - 1]);
+    }
+    return y <= 0 ? 0 : this.profile[Math.min(REACH_BINS - 1, Math.floor((y / REACH_TOP) * REACH_BINS))];
   }
 
   layout(view: View, heightAt: (x: number, z: number) => number): void {
-    this.items.forEach((it, i) => {
-      const [x, z] = toSlab(view, it.lx, it.lz);
-      const r = it.r;
-      const s = this.slab[i];
-      s.inside = Math.abs(x) + r <= view.width / 2 && z - r >= 0 && z + r <= view.depth;
+    const lite = view.zoom < LITE_ZOOM;
+    if (lite !== this.lite) {
+      this.lite = lite;
+      this.meshes.forEach((im, k) => (im.geometry = lite ? this.geos[k].lite : this.geos[k].full));
+    }
+    const items = this.items, slab = this.slab;
+    let n = 0;
+    for (const it of this.all) {
+      if (it.minZoom !== undefined && it.minZoom > view.zoom) continue;
+      const x = it.lx - view.x0, z = it.lz - view.z0, r = it.r;
+      if (!(Math.abs(x) + r <= view.width / 2 && z - r >= 0 && z + r <= view.depth)) continue;
+      const s = slab[n] ?? (slab[n] = { x: 0, y: 0, z: 0, inside: true });
       s.x = x;
       s.z = z;
-      s.y = heightAt(x, z) - it.sink * it.s[1];
-    });
+      s.y = it.base !== undefined ? it.base : heightAt(x, z) - it.sink * it.s[1];
+      items[n] = it;
+      for (let k = 0; k < this.meshes.length; k++) this.meshes[k].setColorAt(n, this.colors[k] ?? it.color);
+      n++;
+    }
+    items.length = slab.length = n;
+    for (const im of this.meshes) {
+      im.count = n;
+      im.instanceColor!.needsUpdate = true;
+    }
+    this.version++;
     this.lastP = -1;
   }
 
@@ -680,32 +748,28 @@ export class Scatter {
     if (p === this.lastP && rise === this.lastRise) return;
     this.lastP = p;
     this.lastRise = rise;
-    this.items.forEach((it, i) => {
-      const s = this.slab[i];
-      const g = easeOutBack(segment(p, it.appearAt, this.grow), 1.2);
-      if (!s.inside || g <= 1e-3) {
-        for (const im of this.meshes) im.setMatrixAt(i, this.zero);
-        return;
-      }
-      const k = g;
+    const items = this.items, slab = this.slab, meshes = this.meshes;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i], s = slab[i];
+      const k = Math.max(1e-4, easeOutBack(segment(p, it.appearAt, this.grow), 1.2));
       this.m.compose(
         this.v.set(s.x, s.y * rise, s.z),
         this.q.setFromAxisAngle(this.yAxis, it.rot).premultiply(it.lean ? this.q2.setFromEuler(this.e.set(it.lean[0], 0, it.lean[1])) : this.q2.identity()),
         this.sc.set(it.s[0] * k, it.s[1] * k, it.s[2] * k),
       );
-      for (const im of this.meshes) im.setMatrixAt(i, this.m);
-    });
-    for (const im of this.meshes) im.instanceMatrix.needsUpdate = true;
+      for (let j = 0; j < meshes.length; j++) meshes[j].setMatrixAt(i, this.m);
+    }
+    for (const im of meshes) im.instanceMatrix.needsUpdate = true;
   }
 }
+const WHITE = new THREE.Color('#ffffff');
 
 const near = (x: number, z: number, p: { x: number; z: number }, d: number) => Math.hypot(x - p.x, z - p.z) < d;
-
-
-
-
-
-
+/** A number in [0, 1) from a place: for choices that must not disturb a generator's own sequence. */
+const hash2 = (x: number, z: number) => {
+  const v = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+  return v - Math.floor(v);
+};
 
 /** Which species a scattered tree is (so they can sway differently). */
 export type TreeKind = 'conifer' | 'birch';
@@ -713,6 +777,9 @@ export type TreeKind = 'conifer' | 'birch';
 /**
  * The woods: mostly spruces in six shape variants, a few Scots pines, and birches towards the meadow's
  * edge. Every tree also gets its own slight lean and shade of green. One instanced set per shape variant.
+ * Round home they stand where they always did; out in the wilderness they are planted by how wooded the
+ * land is (terrain.ts `woods`): spruce forest, pines on high and rocky ground, birches at the forest's edge
+ * and along the stream, loners in the meadows.
  */
 export function forest(): (Scatter & { kind: TreeKind })[] {
   const R = rng(7);
@@ -730,6 +797,21 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   type Species = keyof typeof shades;
   const SPRUCES = 6, PINES = 2, BIRCHES = 2;
   const items: (ScatterItem & { species: Species; variant: number })[] = [];
+  const plant = (lx: number, lz: number, species: Species, R: () => number, size = 1) => {
+    const [h0, wr, foot, lean] =
+      species === 'pine' ? [0.24 + R() * 0.1, 0.7, 0.25, 0.1] : species === 'birch' ? [0.17 + R() * 0.09, 0.75, 0.25, 0.12] : [0.16 + R() * 0.15, 0.48 + R() * 0.14, 0.4, 0.06];
+    const h = h0 * size;
+    const w = h * wr;
+    const d = Math.hypot(lx, lz);
+    const color = new THREE.Color(shades[species][Math.floor(R() * shades[species].length)]);
+    color.offsetHSL((R() - 0.5) * 0.03, (R() - 0.5) * 0.12, (R() - 0.5) * 0.07);
+    items.push({
+      lx, lz, rot: R() * 6.28, lean: [(R() - 0.5) * lean, (R() - 0.5) * lean], s: [w, h, w], r: w * foot,
+      appearAt: 0.5 + 0.3 * Math.min(1, d / 1.1) + R() * 0.04,
+      sink: 0.03, color, species,
+      variant: Math.floor(R() * (species === 'spruce' ? SPRUCES : species === 'pine' ? PINES : BIRCHES)),
+    });
+  };
   for (const g of regions) {
     for (let t = 0; t < g.n; t++) {
       const lx = g.x0 + R() * (g.x1 - g.x0), lz = g.z0 + R() * (g.z1 - g.z0);
@@ -738,18 +820,28 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
       // birches like the open edge of the woods, pines are scattered among the spruces
       const roll = R();
       const species: Species = roll < (lz > -0.2 ? 0.25 : 0.04) ? 'birch' : roll > 0.88 ? 'pine' : 'spruce';
-      const [h, wr, foot, lean] =
-        species === 'pine' ? [0.24 + R() * 0.1, 0.7, 0.25, 0.1] : species === 'birch' ? [0.17 + R() * 0.09, 0.75, 0.25, 0.12] : [0.16 + R() * 0.15, 0.48 + R() * 0.14, 0.4, 0.06];
-      const w = h * wr;
-      const d = Math.hypot(lx, lz);
-      const color = new THREE.Color(shades[species][Math.floor(R() * shades[species].length)]);
-      color.offsetHSL((R() - 0.5) * 0.03, (R() - 0.5) * 0.12, (R() - 0.5) * 0.07);
-      items.push({
-        lx, lz, rot: R() * 6.28, lean: [(R() - 0.5) * lean, (R() - 0.5) * lean], s: [w, h, w], r: w * foot,
-        appearAt: 0.5 + 0.3 * Math.min(1, d / 1.1) + R() * 0.04,
-        sink: 0.03, color, species,
-        variant: Math.floor(R() * (species === 'spruce' ? SPRUCES : species === 'pine' ? PINES : BIRCHES)),
-      });
+      plant(lx, lz, species, R);
+    }
+  }
+  // the wilderness: a jittered grid over the whole landscape, thinned by how wooded the land is
+  {
+    const W = rng(71), STEP = 0.085;
+    for (let gz = LAND.z0 + 0.05; gz < LAND.z1 - 0.05; gz += STEP) {
+      for (let gx = LAND.x0 + 0.05; gx < LAND.x1 - 0.05; gx += STEP) {
+        const lx = gx + (W() - 0.5) * STEP * 0.5, lz = gz + (W() - 0.5) * STEP * 0.5;
+        const roll = W(), kind = W(), size = W();
+        if (wildness(lx, lz) < 0.5) continue;
+        const f = woods(lx, lz);
+        if (roll > Math.max(Math.pow(f, 1.6) * 1.1, 0.012)) continue;
+        // not on the cliff's face or in its scree
+        const b = bluffAt(lx, lz);
+        if ((b.on > 0.03 && b.on < 0.97) || b.talus > 0.3) continue;
+        const h = ground(lx, lz).h;
+        const wet = streamDist(lx, lz) < 0.3;
+        const species: Species = kind < (wet ? 0.5 : f < 0.45 ? 0.3 : 0.05) ? 'birch' : kind > (h > 0.3 || b.on > 0.5 ? 0.6 : 0.9) ? 'pine' : 'spruce';
+        // taller deep in the forest, smaller out on their own
+        plant(lx, lz, species, W, 0.85 + 0.3 * f + 0.15 * size);
+      }
     }
   }
   const crownMat = mat('#ffffff', { vertexColors: true, map: T.grass, roughness: 0.95 });
@@ -763,6 +855,7 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   birchLeaves.flatShading = true;
   const bark = { spruce: mat('#5a4636', { map: T.bark, tile: 14 }), pine: mat('#7d4f36', { map: T.bark, tile: 14 }), birch: mat('#d8d3c6', { map: T.bark, tile: 18 }) };
   const grow: Record<Species, (seed: number) => TreeGeo> = { spruce: spruceTree, pine: pineTree, birch: birchTree };
+  const growLite: Record<Species, (seed: number) => TreeGeo> = { spruce: spruceTreeLite, pine: pineTreeLite, birch: birchTreeLite };
   const counts: Record<Species, number> = { spruce: SPRUCES, pine: PINES, birch: BIRCHES };
   const white = new THREE.Color('#ffffff');
   const out: (Scatter & { kind: TreeKind })[] = [];
@@ -770,11 +863,12 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
     for (let v = 0; v < counts[sp]; v++) {
       const mine = items.filter((it) => it.species === sp && it.variant === v);
       if (!mine.length) continue;
-      const tree = grow[sp](101 + si * 37 + v * 13);
+      const seed = 101 + si * 37 + v * 13;
+      const tree = grow[sp](seed), lite = growLite[sp](seed);
       const sc = new Scatter(
         [
-          { geo: tree.wood, mat: bark[sp], shadow: true, color: white },
-          { geo: tree.leaves, mat: sp === 'birch' ? birchLeaves : crownMat, shadow: true },
+          { geo: tree.wood, lite: lite.wood, mat: bark[sp], shadow: true, color: white },
+          { geo: tree.leaves, lite: lite.leaves, mat: sp === 'birch' ? birchLeaves : crownMat, shadow: true },
         ],
         mine,
       );
@@ -784,8 +878,9 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   return out;
 }
 
-export function rocks(): Scatter {
-  const geo = mergeVertices(new THREE.IcosahedronGeometry(1, 2).deleteAttribute('normal').deleteAttribute('uv'));
+/** A boulder: a lumpy ball, flat underneath (`detail` 2, or 1 for the light one). */
+function boulder(detail: number): THREE.BufferGeometry {
+  const geo = mergeVertices(new THREE.IcosahedronGeometry(1, detail).deleteAttribute('normal').deleteAttribute('uv'));
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
@@ -800,11 +895,19 @@ export function rocks(): Scatter {
     uv[i * 2 + 1] = pos.getY(i) * 0.8;
   }
   geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return geo;
+}
+
+/** A rock is left out of views where it would be smaller than this on the card (card units). */
+const ROCK_SPECK = 0.0075;
+const GREYS = ['#8d8a82', '#7e7b74', '#9a968d', '#74716a'].map((c) => new THREE.Color(c));
+
+export function rocks(): Scatter {
   const R = rng(11);
-  const greys = ['#8d8a82', '#7e7b74', '#9a968d', '#74716a'].map((c) => new THREE.Color(c));
+  const greys = GREYS;
   const items: ScatterItem[] = [];
-  const add = (lx: number, lz: number, size: number, appearAt: number) =>
-    items.push({ lx, lz, rot: R() * 6.28, s: [size * (1 + R() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: 0.3, color: greys[Math.floor(R() * 4)] });
+  const add = (lx: number, lz: number, size: number, appearAt: number, R0 = R) =>
+    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: 0.3, color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
   // the outcrop
   for (let i = 0; i < 10; i++) add(SITES.outcrop.x + (R() - 0.5) * 0.22, SITES.outcrop.z + (R() - 0.5) * 0.2, 0.03 + R() * 0.04, 0.5 + R() * 0.08);
   // boulders in the meadow
@@ -813,7 +916,84 @@ export function rocks(): Scatter {
     if (pathDist(lx, lz) < 0.05 || near(lx, lz, { x: 0.03, z: 0.05 }, 0.24) || near(lx, lz, SITES.fire, 0.1) || near(lx, lz, SITES.store, 0.12)) continue;
     add(lx, lz, 0.012 + R() * 0.022, 0.52 + R() * 0.1);
   }
-  return new Scatter([{ geo, mat: mat('#ffffff', { map: T.stone, roughness: 0.95 }), shadow: true }], items, 0.15);
+  // ── the wilderness
+  const W = rng(73);
+  // boulders here and there, more and bigger on the hills
+  for (let t = 0; t < 420; t++) {
+    const lx = LAND.x0 + 0.05 + W() * (LAND_WIDTH - 0.1), lz = LAND.z0 + 0.05 + W() * (LAND.z1 - LAND.z0 - 0.1);
+    const roll = W(), size = W();
+    if (wildness(lx, lz) < 0.5 || streamDist(lx, lz) < 0.05) continue;
+    const h = ground(lx, lz).h, b = bluffAt(lx, lz);
+    if (b.on > 0.03 && b.on < 0.97) continue;
+    if (roll > 0.25 + 2.2 * Math.max(0, h - 0.08)) continue;
+    add(lx, lz, 0.014 + size * size * (h > 0.18 ? 0.05 : 0.03), 0.6 + W() * 0.2, W);
+  }
+  // stones along the stream
+  for (let t = 0; t < 60; t++) {
+    const lz = LAND.z0 + 0.05 + W() * (LAND.z1 - LAND.z0 - 0.1), side = W() < 0.5 ? -1 : 1, off = W(), size = W();
+    const lx = streamX(lz) + side * (STREAM * 0.7 + off * 0.05);
+    if (wildness(lx, lz) < 0.5) continue;
+    add(lx, lz, 0.008 + size * 0.016, 0.6 + W() * 0.2, W);
+  }
+  // fallen rock at the foot of the bluff: big blocks close under the face, smaller ones further out
+  for (let t = 0; t < 700; t++) {
+    const lx = BLUFF.x0 + 0.04 + W() * (BLUFF.x1 + 0.3 - BLUFF.x0), lz = cliffZ(Math.min(lx, BLUFF.x1)) - (lx > BLUFF.x1 ? 0.6 : 0.02) + W() * (lx > BLUFF.x1 ? 0.95 : 0.4);
+    const roll = W(), size = W();
+    const b = bluffAt(lx, lz);
+    if (b.on > 0.05 || roll > b.talus * 1.6 + 0.05) continue;
+    add(lx, lz, 0.018 + size * (0.025 + 0.07 * b.talus), 0.55 + W() * 0.15, W);
+  }
+  return new Scatter([{ geo: boulder(2), lite: boulder(1), mat: mat('#ffffff', { map: T.stone, roughness: 0.95 }), shadow: true }], items, 0.15);
+}
+
+/**
+ * The bluff's rock face (terrain.ts `BLUFF`): a wall of rock columns standing against the plateau's edge,
+ * each a faceted prism from the foot of the cliff to about its top, broken into steps and ledges by shorter
+ * ones in front of them. They are instances like the boulders (and solid like them for whoever walks there).
+ */
+export function cliff(): Scatter {
+  // a six-sided column, a little irregular, its top cut on a slant; unit height, about one across
+  const geo = new THREE.CylinderGeometry(0.44, 0.52, 1, 6, 2).translate(0, 0.5, 0).toNonIndexed();
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const a = Math.atan2(z, x), rr = Math.hypot(x, z);
+    // (a function of the vertex's place, so faces stay joined)
+    const k = rr < 1e-3 ? 1 : 1 + 0.16 * Math.sin(a * 3 + y * 5) + 0.1 * Math.sin(a * 5 + 1 + y * 2.3);
+    pos.setXYZ(i, x * k, y > 0.99 ? y + 0.1 * x - 0.06 * z : y, z * k);
+  }
+  geo.computeVertexNormals();
+  const R = rng(83);
+  const items: ScatterItem[] = [];
+  const shades = ['#8f8b82', '#7d7972', '#9b968c', '#86817a', '#716e68'].map((c) => new THREE.Color(c));
+  /** A column at (lx, lz) from `base` up to `top`. */
+  const column = (lx: number, lz: number, base: number, top: number, w: number, lean = 0.05) => {
+    if (top - base < 0.03) return;
+    items.push({
+      lx, lz, rot: R() * 6.28, lean: [(R() - 0.5) * lean, (R() - 0.5) * lean],
+      s: [w * (0.85 + R() * 0.4), top - base, w * (0.85 + R() * 0.4)], r: 0.02, appearAt: 0.5 + R() * 0.12, sink: 0, base,
+      color: shades[Math.floor(R() * shades.length)].clone().offsetHSL(0, 0, (R() - 0.5) * 0.05),
+    });
+  };
+  /** A stack of columns at a point of the cliff's line: `ox, oz` points out of the face. */
+  const stack = (x: number, z: number, ox: number, oz: number, share: number) => {
+    const top = ground(x - ox * 0.07, z - oz * 0.07).h, foot = ground(x + ox * 0.13, z + oz * 0.13).h;
+    const H = (top - foot) * share;
+    if (H < 0.06) return;
+    const base = foot - 0.04;
+    // the face itself, to about the plateau's edge
+    column(x + ox * 0.012, z + oz * 0.012, base, foot + H * (0.86 + R() * 0.22), 0.065 + R() * 0.05);
+    // steps and ledges in front of it
+    if (R() < 0.75) column(x + ox * (0.05 + R() * 0.02), z + oz * (0.05 + R() * 0.02), base, foot + H * (0.3 + R() * 0.5), 0.06 + R() * 0.05, 0.08);
+    if (R() < 0.5) column(x + ox * (0.095 + R() * 0.03), z + oz * (0.095 + R() * 0.03), base, foot + H * (0.1 + R() * 0.25), 0.05 + R() * 0.06, 0.3);
+  };
+  // along the front…
+  for (let x = BLUFF.x0 + 0.03; x < BLUFF.x1 - 0.01; x += 0.045 + R() * 0.03) stack(x, cliffZ(x) + 0.012, 0, 1, 1);
+  // …and round the corner along the flank, as far back as it is a cliff
+  for (let z = cliffZ(BLUFF.x1) - 0.01; z > -0.5; z -= 0.045 + R() * 0.03) stack(BLUFF.x1 + 0.03, z, 1, 0, 1);
+  const rock = mat('#ffffff', { map: T.stone, roughness: 0.95, flatShading: true });
+  rock.userData.tile = 6;
+  return new Scatter([{ geo, mat: rock, shadow: true }], items, 0.15);
 }
 
 /** Tufts of grass: five thin blades fanning out. */
@@ -827,6 +1007,10 @@ export function tufts(): Scatter {
   const R = rng(5);
   const greens = ['#7d8f4c', '#8e9a56', '#6a7e40', '#9a9a5c'].map((c) => new THREE.Color(c));
   const items: ScatterItem[] = [];
+  // a wide view shows fewer of them (as many on the card): each has its own least zoom, so a share of
+  // zoom² of them is left under zoom 1
+  const add = (lx: number, lz: number, h: number, R0: () => number) =>
+    items.push({ lx, lz, rot: R0() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R0() * 0.2, sink: 0.1, color: greens[Math.floor(R0() * 4)], minZoom: Math.sqrt(hash2(lx, lz)) * 0.98 });
   for (let t = 0; items.length < 380 && t < 4000; t++) {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
     if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, 0.08)) continue;
@@ -834,8 +1018,18 @@ export function tufts(): Scatter {
     if (near(lx, lz, SITES.woodpile, 0.06) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045) || near(lx, lz, SITES.barrel, 0.03) || near(lx, lz, SITES.mill, 0.05)) continue;
     if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     if (ground(lx, lz).h > 0.11 && R() < 0.6) continue; // sparser on the ridge, where the trees are
-    const h = 0.014 + R() * 0.02;
-    items.push({ lx, lz, rot: R() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R() * 0.2, sink: 0.1, color: greens[Math.floor(R() * 4)] });
+    add(lx, lz, 0.014 + R() * 0.02, R);
+  }
+  // the wilderness: as thick in the meadows, thinner under the trees, none in the water or on rock
+  const W = rng(79);
+  for (let t = 0; t < 3600; t++) {
+    const lx = LAND.x0 + 0.03 + W() * (LAND_WIDTH - 0.06), lz = LAND.z0 + 0.03 + W() * (LAND.z1 - LAND.z0 - 0.06);
+    const roll = W(), h = 0.014 + W() * 0.022;
+    if (wildness(lx, lz) < 0.5 || streamDist(lx, lz) < STREAM * 1.5) continue;
+    if (roll < 0.75 * woods(lx, lz)) continue;
+    const b = bluffAt(lx, lz);
+    if ((b.on > 0.03 && b.on < 0.97) || b.talus > 0.35) continue;
+    add(lx, lz, h, W);
   }
   return new Scatter([{ geo, mat: Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } }), shadow: false }], items, 0.15);
 }

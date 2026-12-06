@@ -64,7 +64,7 @@ export class Drawbridge {
   /** The slab's width, card units. */
   width = 0;
   /** The window of the landscape on the slab (terrain.ts), and its magnification. */
-  view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1 };
+  view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1, pan: 0 };
   get zoom(): number {
     return this.view.zoom;
   }
@@ -121,12 +121,12 @@ export class Drawbridge {
 
   /**
    * Lays the bridge out for a rectangle of this aspect, showing the land at this zoom with `keep` on it
-   * (terrain.ts `viewFor`). Returns true if the slab was rebuilt.
+   * (terrain.ts `viewFor`), panned or not. Returns true if the slab was rebuilt.
    */
-  layout(aspect: number, zoom: number, keep: LandBox): boolean {
+  layout(aspect: number, zoom: number, keep: LandBox, pan = 0): boolean {
     const w = this.widthFor(aspect);
-    if (w === this.width && zoom === this.view.zoom) return false;
-    this.view = viewFor(w, zoom, keep);
+    if (w === this.width && zoom === this.view.zoom && pan === this.view.pan) return false;
+    this.view = viewFor(w, zoom, keep, pan);
     this.ground.scale.setScalar(zoom);
     this.land.build(w, this.view);
     if (w !== this.width) {

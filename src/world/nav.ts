@@ -59,15 +59,25 @@ export class NavGrid {
     this.depth = depth;
     this.nx = Math.max(4, Math.round(width / CELL));
     this.nz = Math.max(4, Math.round(depth / CELL));
-    this.cost = new Float32Array(this.nx * this.nz);
-    const cx = width / this.nx, cz = depth / this.nz;
+    const nx = this.nx, nz = this.nz;
+    const cost = (this.cost = new Float32Array(nx * nz));
+    const cx = width / nx, cz = depth / nz;
+    // what is in the way, stamped into the grid one thing at a time (each only over the cells it can reach:
+    // a wide view holds a thousand trees)
+    for (const o of obstacles) {
+      const reach = ('r' in o ? o.r : Math.hypot(o.hx, o.hz)) + radius;
+      const i0 = Math.max(0, Math.floor((o.x - reach - this.x0) / cx)), i1 = Math.min(nx - 1, Math.floor((o.x + reach - this.x0) / cx));
+      const j0 = Math.max(0, Math.floor((o.z - reach) / cz)), j1 = Math.min(nz - 1, Math.floor((o.z + reach) / cz));
+      for (let j = j0; j <= j1; j++)
+        for (let i = i0; i <= i1; i++) if (inside(o, this.x0 + (i + 0.5) * cx, (j + 0.5) * cz, radius)) cost[j * nx + i] = Infinity;
+    }
     let min = Infinity;
-    for (let j = 0; j < this.nz; j++) {
-      for (let i = 0; i < this.nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      for (let i = 0; i < nx; i++) {
         const x = this.x0 + (i + 0.5) * cx, z = (j + 0.5) * cz;
         let c = 1;
         if (Math.abs(x) > width / 2 - EDGE || z < EDGE || z > depth - EDGE) c = Infinity;
-        else if (obstacles.some((o) => inside(o, x, z, radius))) c = Infinity;
+        else if (cost[j * nx + i] === Infinity) c = Infinity;
         else {
           const sx = (height(x + cx, z) - height(x - cx, z)) / (2 * cx);
           const sz = (height(x, z + cz) - height(x, z - cz)) / (2 * cz);
@@ -75,12 +85,41 @@ export class NavGrid {
           if (slope > MAX_SLOPE) c = Infinity;
           else c = (1 + 3 * slope * slope) * (1 - 0.4 * path(x, z));
         }
-        this.cost[j * this.nx + i] = c;
+        cost[j * nx + i] = c;
         if (c < min) min = c;
       }
     }
+    this.label();
     this.minCost = Number.isFinite(min) ? min : 1;
     this.version++;
+  }
+
+  /** Which stretch of walkable ground each cell belongs to (0: blocked): ground that joins up has one number. */
+  private area = new Int32Array(1);
+  private label(): void {
+    const nx = this.nx, nz = this.nz, cost = this.cost;
+    const area = (this.area = new Int32Array(nx * nz));
+    const stack: number[] = [];
+    let n = 0;
+    for (let k0 = 0; k0 < area.length; k0++) {
+      if (area[k0] || cost[k0] === Infinity) continue;
+      area[k0] = ++n;
+      stack.push(k0);
+      while (stack.length) {
+        const k = stack.pop()!, i = k % nx;
+        // (a route never squeezes diagonally past a blocked cell, so ground joins up through its sides)
+        if (i > 0 && !area[k - 1] && cost[k - 1] !== Infinity) (area[k - 1] = n), stack.push(k - 1);
+        if (i < nx - 1 && !area[k + 1] && cost[k + 1] !== Infinity) (area[k + 1] = n), stack.push(k + 1);
+        if (k >= nx && !area[k - nx] && cost[k - nx] !== Infinity) (area[k - nx] = n), stack.push(k - nx);
+        if (k < area.length - nx && !area[k + nx] && cost[k + nx] !== Infinity) (area[k + nx] = n), stack.push(k + nx);
+      }
+    }
+  }
+
+  /** Whether walkable (ax, az) and (bx, bz) are joined by walkable ground (without searching for the route). */
+  joined(ax: number, az: number, bx: number, bz: number): boolean {
+    const a = this.cellAt(ax, az), b = this.cellAt(bx, bz);
+    return a >= 0 && b >= 0 && this.area[a] !== 0 && this.area[a] === this.area[b];
   }
 
   cellAt(x: number, z: number): number {
@@ -143,6 +182,8 @@ export class NavGrid {
     const a = this.nearestFree(ax, az), b = this.nearestFree(bx, bz);
     if (!a || !b) return null;
     const start = this.cellAt(a[0], a[1]), goal = this.cellAt(b[0], b[1]);
+    // (no way there: said at once, instead of after searching all the ground there is)
+    if (this.area[start] !== this.area[goal]) return null;
     const cells = this.astar(start, goal);
     if (!cells) return null;
     const raw: number[] = [ax, az];
@@ -281,5 +322,43 @@ class Heap {
       p[i] = lp;
     }
     return top;
+  }
+}
+
+/**
+ * Obstacles sorted into a coarse grid, to ask "is anything here?" of a place without going through all of
+ * them (a wide view holds a thousand trees, and the snow asks for every cell).
+ */
+export class ObstacleGrid {
+  private cells = new Map<number, Obstacle[]>();
+  private static CELL = 0.12;
+  /** `pad`: the most any question will grow the obstacles by. */
+  constructor(obstacles: Obstacle[], pad: number) {
+    const C = ObstacleGrid.CELL;
+    for (const o of obstacles) {
+      const reach = ('r' in o ? o.r : Math.hypot(o.hx, o.hz)) + pad;
+      for (let j = Math.floor((o.z - reach) / C); j <= Math.floor((o.z + reach) / C); j++)
+        for (let i = Math.floor((o.x - reach) / C); i <= Math.floor((o.x + reach) / C); i++) {
+          const k = j * 4096 + i;
+          const list = this.cells.get(k);
+          if (list) list.push(o);
+          else this.cells.set(k, [o]);
+        }
+    }
+  }
+  /** Whether (x, z) is inside any of them grown by `grow` (shrunk, if negative): circles by their radius, boxes by their sides. */
+  has(x: number, z: number, grow: number): boolean {
+    const C = ObstacleGrid.CELL;
+    const list = this.cells.get(Math.floor(z / C) * 4096 + Math.floor(x / C));
+    if (!list) return false;
+    for (const o of list) {
+      if ('r' in o) {
+        if (Math.hypot(x - o.x, z - o.z) < o.r + grow) return true;
+      } else {
+        const c = Math.cos(o.rot), s = Math.sin(o.rot), dx = x - o.x, dz = z - o.z;
+        if (Math.abs(dx * c - dz * s) < o.hx + grow && Math.abs(dx * s + dz * c) < o.hz + grow) return true;
+      }
+    }
+    return false;
   }
 }

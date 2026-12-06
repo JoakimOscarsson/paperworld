@@ -14,7 +14,6 @@
  * surface: y up the plants).
  */
 import * as THREE from 'three';
-import { rng } from './build';
 import type { Scatter } from './scenery';
 
 export interface SwayParams {
@@ -98,10 +97,19 @@ interface Plant {
 
 interface Group {
   scatter: Scatter;
+  /** One spring per item on the slab (rebuilt when the scatter is laid out anew: `version`). */
   plants: Plant[];
+  version: number;
+  seed: number;
   bend: Float32Array;
   attrs: THREE.InstancedBufferAttribute[];
 }
+
+/** A number in [0, 1) from a plant's place (and a salt): its own stiffness and pace, the same on every slab. */
+const vary = (x: number, z: number, salt: number) => {
+  const v = Math.sin(x * 157.31 + z * 271.9 + salt * 37.7) * 43758.5453;
+  return v - Math.floor(v);
+};
 
 export class Sway {
   private groups: Group[] = [];
@@ -147,25 +155,34 @@ export class Sway {
 
   /** Makes a scatter's plants bend (their materials and shadows), each with its own spring. */
   apply(scatter: Scatter, seed = 1): void {
-    const P = this.params, R = rng(seed);
-    const n = scatter.items.length;
-    const bend = new Float32Array(Math.max(1, n) * 3);
-    const plants = scatter.items.map((it): Plant => {
-      const v = () => 1 + P.spread * (R() * 2 - 1);
+    // one bend per instance, for as many as the landscape holds (the slab shows some of them)
+    const bend = new Float32Array(Math.max(1, scatter.all.length) * 3);
+    const attrs = scatter.meshes.map((mesh) => {
+      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) this.patch(m);
+      mesh.customDepthMaterial = this.depth;
+      return new THREE.InstancedBufferAttribute(bend, 3).setUsage(THREE.DynamicDrawUsage);
+    });
+    // the bend is per instance; geometries may be shared between scatters, so each mesh gets its own copy
+    scatter.mapGeometries((g, k) => {
+      const own = g.clone();
+      own.setAttribute('aBend', attrs[k]);
+      return own;
+    });
+    this.groups.push({ scatter, plants: [], version: -1, seed, bend, attrs });
+  }
+
+  /** The springs for the plants on the slab now. */
+  private plant(g: Group): void {
+    const P = this.params;
+    g.version = g.scatter.version;
+    g.bend.fill(0);
+    g.plants = g.scatter.items.map((it): Plant => {
+      let k = 0;
+      const v = () => 1 + P.spread * (vary(it.lx, it.lz, g.seed + k++) * 2 - 1);
       const omega = P.omega * Math.sqrt(P.refHeight / Math.max(0.005, it.s[1])) * v();
       this.maxOmega = Math.max(this.maxOmega, omega);
       return { omega, zeta: P.zeta * v(), flexG: P.flexGravity * v(), flexW: P.flexWind * v(), bx: 0, bz: 0, vx: 0, vz: 0 };
     });
-    const attrs = scatter.meshes.map((mesh) => {
-      // the bend is per instance; geometries may be shared between scatters, so each mesh gets its own copy
-      mesh.geometry = mesh.geometry.clone();
-      const a = new THREE.InstancedBufferAttribute(bend, 3).setUsage(THREE.DynamicDrawUsage);
-      mesh.geometry.setAttribute('aBend', a);
-      for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) this.patch(m);
-      mesh.customDepthMaterial = this.depth;
-      return a;
-    });
-    this.groups.push({ scatter, plants, bend, attrs });
   }
 
   /**
@@ -178,10 +195,10 @@ export class Sway {
     const steps = Math.min(12, Math.max(1, Math.ceil((dt * this.maxOmega) / 0.4)));
     const h = dt / steps;
     for (const g of this.groups) {
+      if (g.version !== g.scatter.version) this.plant(g);
       const { scatter, plants, bend } = g;
-      plants.forEach((pl, i) => {
-        const at = scatter.slab[i];
-        if (!at.inside) return;
+      for (let i = 0; i < plants.length; i++) {
+        const pl = plants[i], at = scatter.slab[i];
         const w = windAt(this.p.set(at.x, at.y, at.z), this.w);
         // only the sideways parts bend a plant standing along y
         const tx = down.x * pl.flexG + w.x * pl.flexW;
@@ -195,7 +212,7 @@ export class Sway {
         }
         bend[i * 3] = pl.bx;
         bend[i * 3 + 2] = pl.bz;
-      });
+      }
       for (const a of g.attrs) a.needsUpdate = true;
     }
     (this.uniforms.uWind.value as THREE.Vector3).set(meanWind.x, 0, meanWind.z);

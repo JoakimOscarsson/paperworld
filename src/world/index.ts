@@ -7,8 +7,8 @@ import * as THREE from 'three';
 import type { World, WorldState } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
-import { SITES, DEPTH, INSET, BASE, ground, maxZoom, toLand, toSlab, type LandBox } from './terrain';
-import { barrel, cabin, campfire, cherry, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Solid, type Surface } from './scenery';
+import { SITES, DEPTH, INSET, BASE, EDGE_REACH, HOME_RANGE, maxZoom, minZoom, pathAt, toLand, toSlab, type LandBox } from './terrain';
+import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Solid, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
@@ -22,7 +22,7 @@ import { Field } from './field';
 import { Storm } from './storm';
 import { Fauna } from './fauna';
 import { HEIGHT } from './body';
-import type { Obstacle } from './nav';
+import { ObstacleGrid, type Obstacle } from './nav';
 import { Sky, sunDirection } from './sky';
 import { PaperTint } from './paper';
 import { Smoke, type SmokeSource } from './smoke';
@@ -35,14 +35,6 @@ import { CloudShadows } from './cloudShadow';
 import { smooth } from './terrain';
 
 export type { World, WorldState } from './types';
-
-/** How far from its axis a (unit) geometry reaches below height y. */
-function reachBelow(geo: THREE.BufferGeometry, y: number): number {
-  const p = geo.attributes.position;
-  let r = 0;
-  for (let i = 0; i < p.count; i++) if (p.getY(i) < y) r = Math.max(r, Math.hypot(p.getX(i), p.getZ(i)));
-  return r;
-}
 
 /** Seconds for a full unfold / fold back. */
 const OPEN_S = 2.4;
@@ -142,9 +134,10 @@ export function createWorld(): World {
   /** What every zoom keeps whole on the slab: the cabin, its doorstep and a little ground around. */
   const keepBox = landBox(placed[0], CABIN_MARGIN);
   const maxZoomFor = (a: number) => maxZoom(bridge.widthFor(a), keepBox);
+  const minZoomFor = (a: number) => minZoom(bridge.widthFor(a));
   const trees = forest();
   const grass = tufts();
-  const scatters: Scatter[] = [...trees, rocks(), grass];
+  const scatters: Scatter[] = [...trees, rocks(), cliff(), grass];
 
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
   const treeSway = new Sway(TREE_SWAY);
@@ -282,6 +275,15 @@ export function createWorld(): World {
   function* layoutVillager(W: number, D: number): Generator<void, void> {
     // distances along the slab that were chosen as shares of its depth
     const far = D / DEPTH;
+    // the ground the people keep to (terrain.ts `HOME_RANGE`), on this slab; and whether its front edge is
+    // near enough to that for a walk to it
+    const range = {
+      x0: Math.max(-W / 2, HOME_RANGE.x0 - view.x0),
+      x1: Math.min(W / 2, HOME_RANGE.x1 - view.x0),
+      z0: Math.max(0, HOME_RANGE.z0 - view.z0),
+      z1: Math.min(D, HOME_RANGE.z1 - view.z0),
+    };
+    edgeNear = view.z0 + D <= HOME_RANGE.z1 + EDGE_REACH;
     const obstacles: Obstacle[] = [];
     for (const it of placed) {
       if (!it.inside) continue;
@@ -304,7 +306,7 @@ export function createWorld(): World {
         let r: number;
         if (kind) {
           const below = (HEIGHT * 1.15) / item.s[1];
-          r = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, below))) * Math.max(item.s[0], item.s[2]);
+          r = sc.reachBelow(below) * Math.max(item.s[0], item.s[2]);
           // leaning moves the crown over; sway a little more
           r += HEIGHT * Math.hypot(...(item.lean ?? [0, 0])) + 0.003;
         } else r = 0.85 * Math.max(item.s[0], item.s[2]);
@@ -319,9 +321,10 @@ export function createWorld(): World {
       const clear = (x: number, z: number, d: number) =>
         obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > d + ('r' in o ? o.r : Math.hypot(o.hx, o.hz)));
       for (let k = 0; k < 400 && bushAt.length < 5; k++) {
-        const x = (R() - 0.5) * (W - 0.16), z = (0.15 + R() * 0.5) * far;
+        // (in the ground the people keep to: all of the slab, unless it shows more land than that)
+        const x = range.x0 + 0.08 + R() * (range.x1 - range.x0 - 0.16), z = range.z0 + ((0.15 + R() * 0.5) * (range.z1 - range.z0)) / DEPTH;
         const [lx, lz] = toLand(view, x, z);
-        if (ground(lx, lz).path > 0.02 || !clear(x, z, 0.04)) continue;
+        if (pathAt(lx, lz) > 0.02 || !clear(x, z, 0.04)) continue;
         if (bushAt.some((b) => Math.hypot(b.x - x, b.z - z) < 0.12)) continue;
         bushAt.push(new THREE.Vector3(x, bridge.land.sample(x, z), z));
       }
@@ -376,7 +379,8 @@ export function createWorld(): World {
       sc.items.forEach((item, i) => {
         const at = sc.slab[i], low = treeRadius[si][i];
         if (!at.inside || at.z < 0.15 * far || low > 0.02) return;
-        const crown = Math.max(...sc.meshes.map((m) => reachBelow(m.geometry, 1))) * item.s[0];
+        if (at.x < range.x0 || at.x > range.x1 || at.z > range.z1 + 0.2) return;
+        const crown = sc.reachBelow(1) * item.s[0];
         if (crown < low + 0.02) return;
         // beside the trunk, side on to it (a hand on it)
         const spot = new THREE.Vector3(at.x, 0, at.z + low + 0.011);
@@ -404,10 +408,7 @@ export function createWorld(): World {
         }
         return h;
       },
-      (x, z) => {
-        const [lx, lz] = toLand(view, x, z);
-        return ground(lx, lz).path;
-      },
+      (x, z) => pathAt(view.x0 + x, view.z0 + z),
       obstacles,
       solidShapes,
       {
@@ -427,7 +428,9 @@ export function createWorld(): World {
         well: wel.inside ? { at: onSlab(wel, { x: 0, z: 0 }), stand: onSlab(wel, sp(wel).stand), handle: wel.prop.object.userData.handle, wind: wel.prop.object.userData.wind } : null,
         barrel: bar.inside ? onSlab(bar, sp(bar).top) : null,
         field: fie.inside ? { field, toSlab: (v: THREE.Vector3) => onSlab(fie, v) } : null,
-        climbTree: cher.inside ? onSlab(cher, { x: 0, z: 0 }) : null,
+        climbTree: cher.inside && edgeNear ? onSlab(cher, { x: 0, z: 0 }) : null,
+        range,
+        edgeNear,
       },
       {
         front: onSlab(ken, sp(ken).front),
@@ -447,14 +450,15 @@ export function createWorld(): World {
           for (let j = 0; j < 7 && out.length < n; j++) {
             const x = cx + (R() - 0.5) * 0.05, z = cz + (R() - 0.5) * 0.05;
             const [lx, lz] = toLand(view, x, z);
-            if (!nav.free(x, z) || ground(lx, lz).path > 0.05 || Math.abs(x) > W / 2 - 0.02 || z > D - 0.02) continue;
+            if (!nav.free(x, z) || pathAt(lx, lz) > 0.05 || Math.abs(x) > W / 2 - 0.02 || z > D - 0.02) continue;
             out.push(new THREE.Vector3(x, bridge.land.sample(x, z) - 0.0005, z));
           }
         }
         return out;
       };
-      // as thick on the land at any zoom (a closer look shows fewer of them, bigger)
-      const share = (W * D) / (bridge.width * DEPTH);
+      // as thick on the land at any closer zoom (a closer look shows fewer of them, bigger); a wider view
+      // than zoom 1 has as many on the card, thinner on the land, where they are specks
+      const share = Math.min(1, (W * D) / (bridge.width * DEPTH));
       flowers.layout(spots(Math.round(70 * share), 0.35 * far), spots(Math.round(120 * share), 0.3 * far));
     }
     // where leaves and petals fall from: birch crowns, the bushes, the cherry
@@ -490,32 +494,31 @@ export function createWorld(): World {
       if (!(sc as Scatter & { kind?: string }).kind) return;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
-        if (at.inside && Math.random() < 0.35) perches.push(new THREE.Vector3(at.x, at.y + item.s[1] * 0.93, at.z));
+        if (at.inside && perches.length < 160 && Math.random() < 0.35) perches.push(new THREE.Vector3(at.x, at.y + item.s[1] * 0.93, at.z));
       });
     });
+    // (out of the woods at the back, onto ground that joins up with the cabin's door)
     edges = [];
+    const doorAt = village.nav.nearestFree(village.sites!.door.x, village.sites!.door.z + 0.03, 0.1) ?? [0, D * 0.7];
     for (let k = 0; k < 200 && edges.length < 6; k++) {
       const x = (Math.random() - 0.5) * (W - 0.1), z = 0.03 + Math.random() * 0.15 * far;
-      if (village.nav.free(x, z) && village.nav.findPath(x, z, 0, D * 0.7)) edges.push(new THREE.Vector3(x, 0, z));
+      if (village.nav.free(x, z) && village.nav.joined(x, z, doorAt[0], doorAt[1])) edges.push(new THREE.Vector3(x, 0, z));
     }
     yield;
     // where snow lies: not on solid things; less under roofs' eaves and tree crowns
-    const inside = (o: Obstacle, x: number, z: number, grow: number) => {
-      if ('r' in o) return Math.hypot(x - o.x, z - o.z) < o.r + grow;
-      const c = Math.cos(o.rot), s = Math.sin(o.rot), dx = x - o.x, dz = z - o.z;
-      return Math.abs(dx * c - dz * s) < o.hx + grow && Math.abs(dx * s + dz * c) < o.hz + grow;
-    };
-    const trees = obstacles.filter((o) => 'r' in o && o.r > 0.006);
-    const buildings = obstacles.filter((o) => !('r' in o));
+    const trees = new ObstacleGrid(obstacles.filter((o) => 'r' in o && o.r > 0.006), 0.02);
+    const buildings = new ObstacleGrid(obstacles.filter((o) => !('r' in o)), 0.035);
     snow.layout(
       view,
       (x, z) => bridge.land.sample(x, z),
-      (x, z) => buildings.some((o) => inside(o, x, z, -0.004)) || trees.some((o) => inside(o, x, z, -0.008)),
-      (x, z) => (buildings.some((o) => inside(o, x, z, 0.035)) ? 0.25 : trees.some((o) => inside(o, x, z, 0.02)) ? 0.5 : 1),
+      (x, z) => buildings.has(x, z, -0.004) || trees.has(x, z, -0.008),
+      (x, z) => (buildings.has(x, z, 0.035) ? 0.25 : trees.has(x, z, 0.02) ? 0.5 : 1),
     );
   }
 
   let fireAt: THREE.Vector3 | null = null;
+  /** Whether the slab's front edge is near enough to home for a walk to it (looking over it, climbing). */
+  let edgeNear = true;
   /** The clock's speed (hours a second, measured), and the daylight left today in seconds at that speed. */
   let hoursPerS = 0, lastHours = 14, daylightLeftS = Infinity, daylightAt = 0;
   const sunTmp = new THREE.Vector3();
@@ -532,35 +535,39 @@ export function createWorld(): World {
   /** How hard it rains where they are (see update). */
   let rainFelt = 0;
   let aspect = 0;
-  /** How much the land is magnified (1 .. maxZoomFor(aspect)); chosen by the host, once per card. */
+  /** How much the land is magnified (minZoomFor(aspect) .. maxZoomFor(aspect)); chosen by the host, once per card. */
   let zoom = 1;
+  /** Which way the view is slid off the cabin (-1 left, 0 centred, 1 right); the host's choice too. */
+  let pan = 0;
   let open = false;
   let progress = 0;
   let pinned: number | null = null;
   let time = 0;
 
   /** Lays the world out for a card of aspect `a` (at the zoom it has, or `z`), all at once. */
-  function setAspect(a: number, z = zoom): void {
-    for (const _ of layoutSteps(a, z));
+  function setAspect(a: number, z = zoom, p = pan): void {
+    for (const _ of layoutSteps(a, z, p));
   }
 
   /**
    * The same in steps of ~10-25 ms (the ground and props; the village; flowers, perches and paths; the snow),
    * to run one a frame: a new card's layout then costs no single frame much. `z` is the zoom (kept within
-   * 1 .. the most this card allows); a new zoom is a new layout like a new aspect is.
+   * what this card allows); a new zoom or pan is a new layout like a new aspect is.
    */
-  function* layoutSteps(a: number, z = zoom): Generator<void, void> {
+  function* layoutSteps(a: number, z = zoom, p = pan): Generator<void, void> {
     if (!(a > 0.2 && a < 5)) return;
-    z = Math.min(maxZoomFor(a), Math.max(1, z > 0 ? z : 1));
-    if (Math.abs(a - aspect) < 1e-3 && Math.abs(z - zoom) < 1e-3) return;
+    z = Math.min(maxZoomFor(a), Math.max(minZoomFor(a), z > 0 ? z : 1));
+    p = p < 0 ? -1 : p > 0 ? 1 : 0;
+    if (Math.abs(a - aspect) < 1e-3 && Math.abs(z - zoom) < 1e-3 && p === pan) return;
     // a new layout keeps what was going on (the people, the snow): only the ground is laid out anew
     const keep = aspect > 0 ? { village: village.saveState(), snow: snow.saveState() } : null;
-    if (!bridge.layout(a, z, keepBox)) {
+    if (!bridge.layout(a, z, keepBox, p)) {
       aspect = a;
       return;
     }
     aspect = a;
     zoom = z;
+    pan = p;
     view = bridge.view;
     // the slab on the card (card units), and the land on it (land units)
     const W = bridge.width;
@@ -610,6 +617,7 @@ export function createWorld(): World {
       saved: Date.now(),
       aspect,
       zoom,
+      pan,
       season: seasons.t,
       wet: { ground: wetness.ground.value, things: wetness.things.value },
       field: { rows: [...field.rows], progress: [...field.progress], fromEnd: [...field.fromEnd] },
@@ -649,7 +657,7 @@ export function createWorld(): World {
   function loadState(s: WorldState): void {
     if (!s || s.v !== 1) return;
     // (a save from before there was a zoom: the unzoomed world)
-    setAspect(s.aspect, s.zoom ?? 1);
+    setAspect(s.aspect, s.zoom ?? 1, s.pan ?? 0);
     seasons.set(s.season);
     sky.year = seasons.t;
     // time has passed while nobody looked: the fire has burned down and things have dried a little
@@ -745,7 +753,8 @@ export function createWorld(): World {
       if (people && village.world.rain > 0.15) notes.push('not in the rain');
       if (name === 'ski' && snow.mean <= 0.005) notes.push('needs snow on the ground');
       if (name === 'climb' && snow.mean >= 0.002) notes.push('not with snow about');
-      if (name === 'climb' && !village.sites?.climbTree) notes.push('no tree near the front edge');
+      if ((name === 'climb' || name === 'peek') && !edgeNear) notes.push('the front edge is too far from home in this view');
+      else if (name === 'climb' && !village.sites?.climbTree) notes.push('no tree near the front edge');
       // climbing only comes after a few looks over the edge: count them as done
       if (name === 'climb') village.peeks = Math.max(village.peeks, 3);
       village.startEvent(name);
@@ -781,8 +790,17 @@ export function createWorld(): World {
     maxZoom(a = aspect) {
       return maxZoomFor(a);
     },
+    minZoom(a = aspect) {
+      return minZoomFor(a);
+    },
     setZoom(z) {
       setAspect(aspect, z);
+    },
+    get pan() {
+      return pan;
+    },
+    setPan(p) {
+      setAspect(aspect, zoom, p);
     },
     saveState,
     loadState,

@@ -218,7 +218,7 @@ export class Village {
     this.addEvent({ name: 'deer', chance: 0.05, span: 100, rest: 360, when: (v) => (v.world.night > 0.2 && v.world.night < 0.85) || v.people.every((p) => p.indoors) });
     this.addEvent({ name: 'fox', chance: 0.05, span: 90, rest: 400, when: (v) => v.world.night > 0.4 });
     // someone goes to look over the edge now and then; after a few looks, they go climbing down there
-    this.addEvent({ name: 'peek', chance: 0.05, span: 60, rest: 240, when: (v) => v.world.day > 0.6 && v.world.rain < 0.15 });
+    this.addEvent({ name: 'peek', chance: 0.05, span: 60, rest: 240, when: (v) => !!v.sites?.edgeNear && v.world.day > 0.6 && v.world.rain < 0.15 });
     this.addEvent({
       name: 'climb',
       chance: 0.15,
