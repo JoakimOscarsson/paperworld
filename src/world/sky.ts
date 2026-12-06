@@ -12,7 +12,12 @@ import { STYLE } from './style';
 /** (Mock-ups, style.ts.) More sun against less of the light that reaches everywhere: sides in shade are darker. */
 const CONTRAST = STYLE === 'now' ? { sun: 1, fill: 1, bounce: 1 } : STYLE === 'luminous' ? { sun: 1.12, fill: 0.45, bounce: 1 } : { sun: 1.18, fill: 0.5, bounce: 0.75 };
 /** (`luminous`.) Warm sun against blue shade, by day. */
-const LUM = STYLE === 'luminous' ? { sun: new THREE.Color('#ffe7a8'), sky: new THREE.Color('#86b8ff'), ground: new THREE.Color('#7f9c3c') } : null;
+const LUM =
+  STYLE === 'luminous'
+    ? { sun: new THREE.Color('#ffe7a8'), sky: new THREE.Color('#86b8ff'), ground: new THREE.Color('#7f9c3c') }
+    : STYLE === 'unified'
+      ? { sun: new THREE.Color('#ffdfae'), sky: new THREE.Color('#a4bfe6'), ground: new THREE.Color('#8f8a70') }
+      : null;
 
 /** Smoothing time constant for the orientation (s): hides pose jitter, reads as the light settling. */
 const SMOOTH_S = 0.08;

@@ -702,7 +702,7 @@ export function createWorld(): World {
     paper.mix.value = 1 - smooth(0, 0.22, p);
     paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
     // (the grade is white at midday and furthest from it when the sun is on the horizon)
-    paper.vivid.value = 1 + (STYLE === 'luminous' ? 0.4 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
+    paper.vivid.value = 1 + (STYLE === 'luminous' ? 0.4 : STYLE === 'unified' ? 0 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
     groundShade.value = smooth(0.6, 0.95, p);
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
     hazeC.copy(sky.hemi.color).lerp(WHITE, STYLE === 'luminous' ? 0.25 : 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));

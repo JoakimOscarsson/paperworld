@@ -10,14 +10,17 @@
  *  - `luminous`: clean and glowing. No grain anywhere: colour comes from smooth gradients (dark and deep at
  *    the foot of things, light and yellow at their tips); leaves and grass let the sun through; warm light
  *    against blue shade; strong, saturated colour; a dense field of grass; more air towards the back
+ *  - `unified`: colour only (models, textures and shading as now). The ground darker and greyer, the trees
+ *    lighter, the buildings a little lighter, so their brightnesses overlap; one warm light and one cool shade
+ *    on everything; every colour drawn a little towards a common one and towards the middle
  *
  * Both candidates also get more difference between sunlit and shaded sides, and lighter trees.
  */
 import type { Material } from 'three';
 
-export type Style = 'now' | 'faceted' | 'soft' | 'luminous';
+export type Style = 'now' | 'faceted' | 'soft' | 'luminous' | 'unified';
 const asked = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('style') : null;
-export const STYLE: Style = asked === 'faceted' || asked === 'soft' || asked === 'luminous' ? asked : 'now';
+export const STYLE: Style = asked === 'faceted' || asked === 'soft' || asked === 'luminous' || asked === 'unified' ? asked : 'now';
 
 /**
  * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,

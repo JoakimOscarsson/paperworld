@@ -9,6 +9,7 @@
  *    starts is indistinguishable from the paper; as it unfolds the tint fades and the real materials show.
  */
 import * as THREE from 'three';
+import { STYLE } from './style';
 
 const tmpM = new THREE.Matrix4();
 
@@ -67,7 +68,10 @@ export class PaperTint {
         shader.fragmentShader.replace(
           '#include <dithering_fragment>',
           // (a little more colour than the lights alone give: a small world reads better vivid)
-          '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, uVivid );\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
+          '#include <dithering_fragment>\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, uVivid );' +
+            // (mock-up, style.ts `unified`: every colour a little towards one warm tone of its own brightness, and towards the middle)
+            (STYLE === 'unified' ? '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), 0.24 ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }' : '') +
+            '\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
         );
     };
     const key = m.customProgramCacheKey.bind(m);

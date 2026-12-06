@@ -279,7 +279,7 @@ export class Seasons {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-	diffuseColor.rgb *= uGrassTint;
+	diffuseColor.rgb *= uGrassTint${STYLE === 'unified' ? ' * 0.8' : ''};
 	// dark at the foot, among the other blades, and lighter towards the tips
 	diffuseColor.rgb *= ${STYLE === 'luminous' ? 'mix( vec3( 0.5, 0.78, 0.5 ), vec3( 1.3, 1.25, 0.55 ), smoothstep( 0.0, 0.9, vGrassY ) )' : '0.5 + 0.72 * smoothstep( 0.0, 0.8, vGrassY )'};
 	// withering from the tips down

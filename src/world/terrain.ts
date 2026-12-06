@@ -479,6 +479,7 @@ function groundMaterial(): THREE.MeshStandardMaterial {
 		${painted ? 'gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.12 ); gWide.r = floor( gWide.r * 4.0 + 0.5 ) / 4.0; gWide.g = floor( gWide.g * 3.0 + 0.5 ) / 3.0;' : ''}
 		${clean ? 'gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.04 ); gWide.rg = mix( vec2( 0.5 ), gWide.rg, 0.6 );' : ''}
 		vec3 grassC = vGrass * ( 0.42 + 1.0 * gFine.r ) * ( 0.78 + 0.44 * gWide.r )${clean ? ' * vec3( 0.92, 1.22, 0.55 )' : ''};
+		${STYLE === 'unified' ? 'grassC = mix( vec3( dot( grassC, vec3( 0.3, 0.59, 0.11 ) ) ), grassC, 0.72 ) * 0.74;' : ''}
 		grassC *= mix( vec3( 1.1, 1.0, 0.78 ), vec3( 0.92, 1.0, 1.06 ), gFine.a * 0.6 + gWide.a * 0.4 );
 		vec3 bareC = vBare.rgb * ( 0.36 + 0.95 * gFine.g ) * ( 0.85 + 0.3 * gWide.g );
 		// worn edges: the grass thins out and yellows towards bare ground
