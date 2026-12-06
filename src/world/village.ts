@@ -20,6 +20,7 @@ import { BODY_RADIUS, HEIGHT, LOOKS } from './body';
 import { Character, type CharacterEnv, type CharacterSites } from './character';
 import { Dog, type KennelSite } from './dog';
 import { WARDROBES } from './outfit';
+import { ClimbScene } from './climb';
 import type { Bushes } from './flora';
 import type { SeasonState } from './season';
 import type { Snow } from './snow';
@@ -123,6 +124,9 @@ export class Village {
   /** The berry bushes to forage, and the time of year (set by the world). */
   bushes: Bushes | null = null;
   snow: Snow | null = null;
+  /** The climbing outing (climb.ts), and how many times someone has gone to look over the edge. */
+  readonly climb = new ClimbScene();
+  peeks = 0;
   /** Wild animals about (fauna.ts), for the dog. */
   wild: () => { pos: THREE.Vector3; fleeing: boolean }[] = () => [];
   /** Time of year 0..1, and the wind in slab space (set by the world). */
@@ -143,6 +147,15 @@ export class Village {
     this.addEvent({ name: 'owl', chance: 0.08, span: 150, rest: 300, when: (v) => v.world.night > 0.8 && v.world.rain < 0.3 });
     this.addEvent({ name: 'deer', chance: 0.05, span: 100, rest: 360, when: (v) => (v.world.night > 0.2 && v.world.night < 0.85) || v.people.every((p) => p.indoors) });
     this.addEvent({ name: 'fox', chance: 0.05, span: 90, rest: 400, when: (v) => v.world.night > 0.4 });
+    // someone goes to look over the edge now and then; after a few looks, they go climbing down there
+    this.addEvent({ name: 'peek', chance: 0.05, span: 60, rest: 240, when: (v) => v.world.day > 0.6 && v.world.rain < 0.15 });
+    this.addEvent({
+      name: 'climb',
+      chance: 0.15,
+      span: 400,
+      rest: 900,
+      when: (v) => v.peeks >= 3 && !!v.sites?.climbTree && v.world.day > 0.75 && v.world.rain < 0.1 && (v.snow?.mean ?? 0) < 0.002,
+    });
     // thunderstorms now and then in heavy rain under an overcast sky
     this.addEvent({ name: 'storm', chance: 0.12, span: 70, rest: 240, when: (v) => v.world.overcast > 0.5 && v.world.rain > 0.35 && (v.snow?.mean ?? 0) < 0.003 });
     // skiing is an outing they take now and then when there is snow, not every time they go out
@@ -162,7 +175,7 @@ export class Village {
 
   /** Everything to add to the bridge surface. */
   get objects(): THREE.Object3D[] {
-    return [...this.people.map((p) => p.object), this.dog.object, this.axe.object, this.stick.object];
+    return [...this.people.map((p) => p.object), this.dog.object, this.axe.object, this.stick.object, this.climb.object];
   }
 
   get agents(): Agent[] {
@@ -280,6 +293,9 @@ export class Village {
       if (this.wellDepth >= 1) this.wellLowering = false;
     }
     this.sites.well?.wind(this.wellDepth, this.wellCrank);
+    const climber = this.people.find((p) => p.climbing || p.activity?.kind === 'climb');
+    this.climb.drawRope(climber && this.climb.roped ? climber.body.pelvis : null);
+    if (this.climb.stage !== 'off' && !this.people.some((p) => p.activity?.kind === 'climb')) this.climb.clear();
     this.poseThings(dt, env.up);
   }
 

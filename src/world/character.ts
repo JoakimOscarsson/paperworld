@@ -27,7 +27,7 @@ import { DEPTH } from './terrain';
 import { mat } from './build';
 import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend' | 'water' | 'farm';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend' | 'water' | 'farm' | 'peek' | 'climb';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -49,6 +49,8 @@ export interface CharacterSites {
   /** The well (where to stand, the crank's handle, and winding it), and the rain barrel's top. */
   well: { at: THREE.Vector3; stand: THREE.Vector3; handle: THREE.Object3D; wind: (depth: number, angle: number) => void } | null;
   barrel: THREE.Vector3 | null;
+  /** A tree near the front edge to tie a climbing rope to (its trunk's foot), if any. */
+  climbTree: THREE.Vector3 | null;
   /** The field (field.ts), and turning its own coordinates into slab space. */
   field: { field: Field; toSlab: (v: THREE.Vector3) => THREE.Vector3 } | null;
   /** Dry spots, and a point each faces (outwards); under a tree, the trunk (to put a hand on). */
@@ -98,7 +100,7 @@ interface Activity {
   /** Talking: with whom. */
   partner?: Character;
   /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
-  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light' | 'crank' | 'fill' | 'pour';
+  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light' | 'crank' | 'fill' | 'pour' | 'edge' | 'look' | 'retreat' | 'fetch' | 'tie' | 'belay' | 'coil' | 'wait' | 'turn' | 'over' | 'return';
   /** time in the stage; throws so far; where to throw */
   st?: number;
   throws?: number;
@@ -168,6 +170,7 @@ export class Character implements Agent {
       if (old.kind === 'ski') this.onSkis = false;
       if (old.kind === 'tend') this.carrying = false;
       if (old.kind === 'water') this.pailFull = 0;
+      if (old.kind === 'climb') (this.carryingRope = false), (this.climbing = false);
       if (old.kind === 'farm' && this.farm && this.sites?.field) {
         // stopped half way: the row is left as it was (the work there is lost)
         this.sites.field.field.progress[this.farm.row] = 0;
@@ -256,6 +259,8 @@ export class Character implements Agent {
     this.poseLantern(0);
     this.posePail();
     this.poseTool();
+    this.poseRope();
+    this.poseRope();
   }
 
   /**
@@ -266,10 +271,12 @@ export class Character implements Agent {
     this.width = width;
     // feet sink most of the way into snow; skis ride on it
     this.standAt = (x, z) => {
+      // on the rope over the edge, there is no ground under him
+      if (this.climbing) return -10;
       const d = this.village.snow?.depthAt(x, z) ?? 0;
       return stand(x, z) + (this.onSkis ? d + 0.014 * HEIGHT : d * 0.2);
     };
-    this.solids.ground = stand;
+    this.solids.ground = (x, z) => (this.climbing ? -10 : stand(x, z));
     this.solids.shapes = solids;
     this.body.solids = this.solids;
     this.sites = sites;
@@ -335,6 +342,20 @@ export class Character implements Agent {
       return;
     }
 
+    // on the rope: the climb scene poses him along the route (climb.ts)
+    if (this.climbing) {
+      const C = this.village.climb, b = this.body;
+      if (!C.climb(dt)) {
+        // back over the lip and up: standing at the edge again
+        this.climbing = false;
+        b.resume(C.edge.x, C.edge.z - 0.004, Math.PI);
+        const a = this.activity;
+        if (a?.kind === 'climb') (a.stage = 'return'), (a.st = 0);
+      } else b.limp(dt, C.pose());
+      this.object.visible = true;
+      this.finishFrame(dt);
+      return;
+    }
     this.think -= dt;
     if (this.think <= 0) {
       this.think = 0.5;
@@ -529,6 +550,8 @@ export class Character implements Agent {
       ski: cur === 'ski' ? 1.1 : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 ? (0.7 + 0.6 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
       // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
       // bothers; in the evening, at night and in the cold they do
+      peek: cur === 'peek' ? 1.5 : V.event('peek') && V.free('peek', this) && !V.people.some((o) => o !== this && o.activity?.kind === 'peek') ? 1.6 * day * dry : 0,
+      climb: cur === 'climb' ? 2 : V.event('climb') && this.climbRole() ? 2.2 * day * dry : 0,
       farm: cur === 'farm' ? 1.1 : this.farmRow() ? (0.3 + 0.75 * n.chores) * day * dry : 0,
       water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * day * dry : 0,
       tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,
@@ -738,6 +761,43 @@ export class Character implements Agent {
         goal = this.farm.from.clone();
         face = this.farm.to.clone();
         stage = 'tour';
+        span = Infinity;
+        break;
+      }
+      case 'peek': {
+        // somewhere along the front edge: to the last safe ground before it
+        claims.push('peek');
+        for (let k = 0; k < 20 && !goal; k++) {
+          const x = (Math.random() - 0.5) * (this.width - 0.2);
+          const f = this.nav.nearestFree(x, DEPTH - 0.07, 0.05);
+          if (f && f[1] > DEPTH - 0.12) {
+            goal = new THREE.Vector3(f[0], 0, f[1]);
+            this.edgeAt.set(f[0], 0, DEPTH - 0.016);
+          }
+        }
+        face = this.edgeAt.clone();
+        stage = 'edge';
+        span = Infinity;
+        break;
+      }
+      case 'climb': {
+        const role = this.climbRole();
+        const C = V.climb, T = S.climbTree;
+        if (!role || !T) break;
+        claims.push('climb:' + role);
+        if (role === 'belay') {
+          C.setup(T, this.standAt);
+          // the rope is in the cabin: from the doorstep
+          goal = doorStep.clone();
+          face = S.door.clone();
+          stage = 'fetch';
+        } else {
+          const f = this.nav.nearestFree(C.edge.x, DEPTH - 0.07, 0.06);
+          if (!f) break;
+          goal = new THREE.Vector3(f[0], 0, f[1]);
+          face = C.tree.clone();
+          stage = 'wait';
+        }
         span = Infinity;
         break;
       }
@@ -1234,6 +1294,12 @@ export class Character implements Agent {
       case 'farm':
         this.work(a, pose, _dt);
         break;
+      case 'peek':
+        this.peek(a, pose, _dt);
+        break;
+      case 'climb':
+        this.climbing ? void 0 : this.climbAct(a, pose, _dt);
+        break;
       case 'chop':
         this.chop(a, pose);
         break;
@@ -1649,6 +1715,208 @@ export class Character implements Agent {
     this.lanternBob.copy(fixed);
     L.position.copy(this.lanternBob);
     L.quaternion.setFromUnitVectors(UP, this.tmp.subVectors(hand, this.lanternBob).normalize());
+  }
+
+  /** Where he goes to look over the edge. */
+  private edgeAt = new THREE.Vector3();
+  /** On the rope, over the edge (posed by the climb scene, climb.ts). */
+  climbing = false;
+  private rope: THREE.Mesh | null = null;
+  private carryingRope = false;
+
+  /** Which part of the climbing outing is his to take: belaying (first), or climbing; null if neither is free. */
+  private climbRole(): 'belay' | 'climber' | null {
+    const V = this.village;
+    if (!this.sites?.climbTree) return null;
+    if (V.free('climb:belay', this) && V.climb.stage === 'off') return 'belay';
+    if (V.free('climb:climber', this) && (V.climb.stage === 'gather' || V.climb.stage === 'rigged') && V.holder('climb:belay') !== this) return 'climber';
+    return null;
+  }
+
+  /** Inching up to the edge: crouched low, arms out, small steps with pauses; back on his heels a little. */
+  private careful(pose: Body['pose'], k: number): void {
+    const b = this.body;
+    pose.crouch = 0.45 + 0.55 * k;
+    pose.lean = -0.08 + 0.2 * k;
+    for (let s = 0; s < 2; s++) {
+      const h = this.handGoal[s].copy(b.shoulder[s]).addScaledVector(b.right, (s ? 1 : -1) * 0.22 * HEIGHT).addScaledVector(b.forward, 0.05 * HEIGHT);
+      h.y -= (0.08 - 0.04 * Math.sin(this.clock * 2.3 + s)) * HEIGHT;
+      pose.hands[s] = h;
+    }
+  }
+
+  /** Walks slowly and carefully to `to` (off the walkable grid: to the very edge); true once there. */
+  private inch(to: THREE.Vector3, dt: number): boolean {
+    // stop-and-go: a little shuffle, a pause to steady himself
+    const go = Math.sin(this.clock * 1.4) > -0.2;
+    if (!go) {
+      this.brake(dt);
+      return false;
+    }
+    return this.walkStraight(to, dt, 0.008);
+  }
+
+  /** Going to look over the edge of the world, very carefully; kneeling there, looking down; back again. */
+  private peek(a: Activity, pose: Body['pose'], dt: number): void {
+    const b = this.body;
+    a.st = (a.st ?? 0) + dt;
+    if (a.phase === 'leave') return;
+    const start = a.goal;
+    switch (a.stage) {
+      case 'edge': {
+        const k = 1 - Math.min(1, Math.abs(DEPTH - 0.016 - b.pos.z) / 0.06);
+        this.careful(pose, k);
+        pose.look = this.tmp2.set(this.edgeAt.x, this.edgeAt.y - 0.1, DEPTH + 0.05);
+        if (this.inch(this.edgeAt, dt)) (a.stage = 'look'), (a.st = 0);
+        break;
+      }
+      case 'look': {
+        // down on one knee, a hand on the ground at the lip, peering over
+        pose.crouch = 1.35;
+        pose.lean = 0.55;
+        pose.hands[1] = this.handGoal[1].copy(b.pos).addScaledVector(b.forward, 0.16 * HEIGHT).addScaledVector(b.right, 0.05 * HEIGHT);
+        pose.hands[1].y = this.standAt(pose.hands[1].x, pose.hands[1].z) + 0.03 * HEIGHT;
+        pose.hands[0] = this.handGoal[0].copy(b.shoulder[0]).addScaledVector(b.right, -0.15 * HEIGHT);
+        pose.look = this.tmp2.set(b.pos.x + Math.sin(a.st * 0.5) * 0.05, -0.3, DEPTH + 0.06);
+        if (a.st > 7) (a.stage = 'retreat'), (a.st = 0);
+        break;
+      }
+      case 'retreat': {
+        this.careful(pose, 0.3);
+        if (this.walkStraight(start, dt, 0.012) || a.st > 15) {
+          this.village.peeks++;
+          this.phase(a, 'leave');
+        }
+        break;
+      }
+    }
+  }
+
+  /** The belayer's and the climber's parts of the climbing outing. */
+  private climbAct(a: Activity, pose: Body['pose'], dt: number): void {
+    const C = this.village.climb, S = this.sites!, b = this.body;
+    a.st = (a.st ?? 0) + dt;
+    if (a.phase === 'leave') return;
+    const goTo = (to: THREE.Vector3, face: THREE.Vector3, next: Activity['stage']) => {
+      const f = this.nav.nearestFree(to.x, to.z, 0.06);
+      const r = f && this.nav.findPath(b.pos.x, b.pos.z, f[0], f[1]);
+      if (!r) return this.phase(a, 'leave');
+      this.setRoute(r);
+      a.goal.set(f![0], 0, f![1]);
+      a.face = face.clone();
+      a.stage = next;
+      a.st = 0;
+      this.phase(a, 'travel');
+    };
+    switch (a.stage) {
+      // ── the belayer
+      case 'fetch': {
+        // the coiled rope from just inside the door
+        pose.crouch = 0.8 * Math.sin(Math.PI * Math.min(1, a.st / 1.4));
+        if (a.st > 0.7) this.carryingRope = true;
+        if (a.st > 1.4) {
+          const toEdge = this.tmp.set(C.edge.x - C.tree.x, 0, C.edge.z - C.tree.z).normalize();
+          goTo(this.tmp2.copy(C.tree).addScaledVector(toEdge, 0.035), C.tree, 'tie');
+        }
+        break;
+      }
+      case 'tie': {
+        // round the trunk and knotted
+        this.turnTo(C.tree, dt);
+        pose.crouch = 0.9;
+        pose.lean = 0.5;
+        for (let s = 0; s < 2; s++) pose.hands[s] = this.handGoal[s].copy(C.tree).addScaledVector(b.right, (s ? 1 : -1) * 0.04 * HEIGHT).setY(C.tree.y + (0.25 + 0.05 * Math.sin(a.st * 6 + s)) * HEIGHT);
+        if (a.st > 2.5) {
+          this.carryingRope = false;
+          C.roped = true;
+          C.stage = 'rigged';
+          a.stage = 'belay';
+          a.st = 0;
+        }
+        break;
+      }
+      case 'belay': {
+        // facing the edge, the rope through both hands, paying out and taking in
+        this.turnTo(C.edge, dt);
+        pose.lean = -0.1;
+        pose.crouch = 0.3;
+        const k = Math.sin(this.clock * 1.7);
+        for (let s = 0; s < 2; s++) {
+          const h = this.handGoal[s].copy(b.neck).addScaledVector(b.forward, (0.14 + 0.04 * k * (s ? 1 : -1)) * HEIGHT).addScaledVector(b.right, (s ? 0.03 : -0.03) * HEIGHT);
+          h.y -= 0.22 * HEIGHT;
+          pose.hands[s] = h;
+        }
+        C.belay.addVectors(b.hand[0], b.hand[1]).multiplyScalar(0.5);
+        pose.look = this.village.people.find((p) => p !== this)?.body.head ?? C.edge;
+        if (C.stage === 'done' || (C.stage === 'rigged' && a.st > 60)) (a.stage = 'coil'), (a.st = 0), (C.roped = false);
+        break;
+      }
+      case 'coil': {
+        pose.crouch = 0.8;
+        pose.lean = 0.5;
+        this.carryingRope = a.st > 1;
+        if (a.st > 2.5) {
+          this.carryingRope = false;
+          C.clear();
+          // that was the outing
+          this.village.endEvent('climb');
+          this.phase(a, 'leave');
+        }
+        break;
+      }
+      // ── the climber
+      case 'wait': {
+        pose.look = C.tree;
+        if (C.stage === 'rigged' && a.st > 1) {
+          (a.stage = 'edge'), (a.st = 0);
+          this.edgeAt.copy(C.edge);
+        }
+        if (a.st > 70) this.phase(a, 'leave');
+        break;
+      }
+      case 'edge': {
+        const k = 1 - Math.min(1, Math.abs(C.edge.z - b.pos.z) / 0.06);
+        this.careful(pose, k);
+        pose.look = C.edge;
+        if (this.inch(C.edge, dt)) (a.stage = 'turn'), (a.st = 0);
+        break;
+      }
+      case 'turn': {
+        // back to the void, ready to lower over
+        this.turnTo(this.tmp.copy(b.pos).add(new THREE.Vector3(0, 0, -1)), dt);
+        this.careful(pose, 1);
+        if (a.st > 1.6) {
+          this.climbing = true;
+          C.stage = 'over';
+          C.s = 0;
+        }
+        break;
+      }
+      case 'return': {
+        this.careful(pose, 0.4);
+        if (this.walkStraight(a.goal, dt, 0.012) || a.st > 20) {
+          C.stage = 'done';
+          this.phase(a, 'leave');
+        }
+        break;
+      }
+    }
+    void S;
+  }
+
+  /** The coiled rope over his shoulder while it is carried. */
+  private poseRope(): void {
+    if (!this.rope) {
+      this.rope = new THREE.Mesh(new THREE.TorusGeometry(0.11 * HEIGHT, 0.025 * HEIGHT, 5, 12), mat('#d4682a'));
+      this.rope.castShadow = true;
+      this.object.add(this.rope);
+    }
+    const b = this.body;
+    this.rope.visible = this.carryingRope && !this.indoors && !this.tumble && this.object.visible;
+    if (!this.rope.visible) return;
+    this.rope.position.copy(b.shoulder[1]).addScaledVector(b.spine, -0.08 * HEIGHT);
+    this.rope.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), b.forward);
+    this.rope.rotateY(0.3);
   }
 
   /** The row he is working, the work, and which way along it. */

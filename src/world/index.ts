@@ -376,6 +376,7 @@ export function createWorld(): World {
         well: wel.inside ? { at: onSlab(wel, { x: 0, z: 0 }), stand: onSlab(wel, sp(wel).stand), handle: wel.prop.object.userData.handle, wind: wel.prop.object.userData.wind } : null,
         barrel: bar.inside ? onSlab(bar, sp(bar).top) : null,
         field: fie.inside ? { field, toSlab: (v: THREE.Vector3) => onSlab(fie, v) } : null,
+        climbTree: cher.inside ? onSlab(cher, { x: 0, z: 0 }) : null,
       },
       {
         front: onSlab(ken, sp(ken).front),
