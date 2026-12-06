@@ -23,6 +23,11 @@ export interface ContentTarget {
   confidence: number;
   /** Colour of the paper inside the rectangle as seen in the video (sRGB, 0..1), if sampled. */
   paperColor?: [number, number, number] | null;
+  /**
+   * This frame's reading of an arrow drawn in the rectangle (arrow.ts): -1 pointing left, 1 right, 0 none or
+   * nothing clear; null or absent when it was not read (it is only wanted while `ContentHost.wantsArrow`).
+   */
+  arrow?: -1 | 0 | 1 | null;
   state: TrackState;
   /** ms, same clock as performance.now(). */
   time: number;
@@ -161,10 +166,15 @@ export class ContentHost {
     return this.layer?.world ?? null;
   }
 
-  /** Dev readout: the card's distance (card-widths) as measured when it was found, the zoom for that, and the zoom the world has (see arLayer.ts). */
-  get zoomInfo(): { distance: number; wanted: number; zoom: number; max: number } | null {
+  /** Dev readout: the card's distance (card-widths) as measured when it was found, the zoom for that, the zoom the world has, and the arrow read in the rectangle with the pan the world has (see arLayer.ts). */
+  get zoomInfo(): { distance: number; wanted: number; zoom: number; min: number; max: number; arrow: number; votes: [number, number, number]; pan: number } | null {
     const L = this.layer, z = L?.zoomInfo;
-    return L && z ? { distance: z.distance, wanted: z.zoom, zoom: L.world.zoom, max: L.world.maxZoom() } : null;
+    return L && z ? { distance: z.distance, wanted: z.zoom, zoom: L.world.zoom, min: L.world.minZoom(), max: L.world.maxZoom(), arrow: L.arrowInfo.arrow, votes: L.arrowInfo.votes, pan: L.world.pan } : null;
+  }
+
+  /** Whether a card is being taken in (found, the world not yet unfolding): the frames whose arrow reading is wanted. */
+  get wantsArrow(): boolean {
+    return this.visible && (this.layer?.measuring ?? false);
   }
 
   private loaded: Promise<void> | null = null;

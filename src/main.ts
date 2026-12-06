@@ -8,6 +8,7 @@ import { OneEuro } from './filters';
 import { drawTracking, drawGroundTruth } from './overlay';
 import { ContentHost } from './content';
 import { PaperColorSampler } from './paperColor';
+import { ArrowDetector, type ArrowReading } from './arrow';
 import { DebugRecorder } from './debugRecorder';
 import { FocalEstimator } from './focal';
 import { PhotometricCalibrator } from './camcal';
@@ -26,6 +27,9 @@ interface Settings {
   synTilt: number;
   synOcc: boolean;
   synBlips: boolean;
+  /** An arrow drawn in the synthetic rectangle, and how far the paper is held (1: 0.6 m). */
+  synArrow: 'none' | 'left' | 'right';
+  synDist: number;
   mirror: boolean;
   smooth: boolean;
   /** Show the exact frame that was processed (drawn into a canvas) instead of the live <video>. */
@@ -48,7 +52,7 @@ interface Settings {
 }
 const defaults: Settings = {
   source: 'camera', deviceId: '', camRes: '640x480', capture: 'gpu', procW: 640,
-  synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true,
+  synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true, synArrow: 'none', synDist: 1,
   mirror: true, smooth: true, syncView: true, debug: true, binary: false, content: true,
   timeOfDay: 14, dayCycle: false, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3, autoCal: true,
 };
@@ -64,6 +68,9 @@ try {
 } catch { /* ignore */ }
 const qs = new URLSearchParams(location.search);
 if (['synthetic', 'camera', 'file'].includes(qs.get('source') ?? '')) settings.source = qs.get('source') as Settings['source'];
+// (for tests: ?arrow=left|right|none draws one in the synthetic rectangle, ?dist= scales how far it is held)
+if (['none', 'left', 'right'].includes(qs.get('arrow') ?? '')) settings.synArrow = qs.get('arrow') as Settings['synArrow'];
+if (Number(qs.get('dist')) > 0) settings.synDist = Number(qs.get('dist'));
 /** Video file for the 'file' source: picked via the file input, ?video=<url>, or the bundled test recording. */
 let fileUrl = qs.get('video') ?? '/test-media/recording.mov';
 const save = () => {
@@ -84,6 +91,10 @@ const octx = overlay.getContext('2d')!;
 const stage = $('stage');
 const content = new ContentHost(stage);
 const paperColor = new PaperColorSampler();
+const arrows = new ArrowDetector();
+/** The last arrow reading (dev: `__rt.arrow`). */
+let lastArrow: ArrowReading | null = null;
+let lastGray: Gray | null = null;
 const recorder = new DebugRecorder();
 /** Learns the camera's focal length from the tracked rectangle (see focal.ts). */
 const focal = new FocalEstimator(tracker.params.focalFrac);
@@ -168,7 +179,10 @@ function bindControls(): void {
   // dev: how far away the card was when it was found, and the zoom the world got for that
   setInterval(() => {
     const z = content.zoomInfo;
-    $('zoomNote').textContent = z ? `card ${z.distance.toFixed(1)} w → zoom ${z.zoom.toFixed(2)}× (max ${z.max.toFixed(2)})` : '';
+    const arrow = (a: number) => (a < 0 ? '←' : a > 0 ? '→' : '–');
+    $('zoomNote').textContent = z
+      ? `card ${z.distance.toFixed(1)} w → zoom ${z.zoom.toFixed(2)}× (${z.min.toFixed(2)}–${z.max.toFixed(2)}) · arrow ${arrow(z.arrow)} (${z.votes[0]}←  ${z.votes[1]}–  ${z.votes[2]}→) → view ${z.pan < 0 ? 'left' : z.pan > 0 ? 'right' : 'centred'}`
+      : '';
   }, 500);
   $('bench').addEventListener('click', () => runBenchmark(30));
   $('analyze').addEventListener('click', () => analyzeFile());
@@ -263,6 +277,8 @@ function applySettings(key?: keyof Settings): void {
   scene.tilt = settings.synTilt;
   scene.occlusion = settings.synOcc;
   scene.blips = settings.synBlips;
+  scene.arrow = settings.synArrow === 'left' ? -1 : settings.synArrow === 'right' ? 1 : 0;
+  scene.distance = settings.synDist;
   if (key === 'source' || key === 'camRes' || key === 'deviceId') startSource();
   if (key === 'procW' || key === 'capture') {
     resetTracker();
@@ -520,6 +536,7 @@ async function runPipeline(
       tracker.edges.minThr = DEFAULT_PHOTO.minThr;
     }
     const out = tracker.process(gray, t, prof);
+    lastGray = gray;
     // learn the focal length from confidently tracked frames (synthetic: its focal is known)
     if (settings.source !== 'synthetic' && out.state === 'tracking' && !out.event && out.corners && out.confidence > 0.8 && out.inlierFrac > 0.9) {
       if (focal.add(homographyFromCorners(out.corners), gray.w, gray.h)) {
@@ -559,6 +576,9 @@ async function runPipeline(
       const H = dispCorners ? homographyFromCorners(dispCorners) : null;
       lastH = H;
       if (out.event === 'acquired') paperColor.reset();
+      // an arrow drawn in the rectangle (arrow.ts): read on the processed grey image, only while the card
+      // is being taken in
+      lastArrow = out.corners && content.wantsArrow ? arrows.read(gray, out.corners, tracker.detector.params.offset, settings.autoCal ? photo.spread : 150) : null;
       content.update(
         dispCorners && H
           ? {
@@ -569,6 +589,7 @@ async function runPipeline(
               height: sh,
               focal: tracker.params.focalFrac * sw,
               confidence: out.confidence,
+              arrow: lastArrow ? lastArrow.dir : null,
               state: out.state,
               time: t,
             }
@@ -917,7 +938,9 @@ async function runBenchmark(seconds: number): Promise<BenchResult> {
 let lastBench: BenchResult | null = null;
 
 // debugging handle
-Object.assign(window, { __rt: { prof, tracker, content, settings, scene, runBenchmark, analyzeFile, showFrame, get fileLog() { return fileLog; }, get out() { return lastOut; }, get gtError() { return gtError; } } });
+Object.assign(window, { __rt: { prof, tracker, content, settings, scene, runBenchmark, analyzeFile, showFrame, get fileLog() { return fileLog; }, get out() { return lastOut; }, get gtError() { return gtError; }, get arrow() { return lastArrow; },
+  /** Reads the arrow in the last processed frame, whether or not the world wants it now (tests). */
+  readArrow: () => (lastGray && lastOut?.corners ? arrows.read(lastGray, lastOut.corners, tracker.detector.params.offset, settings.autoCal ? photo.spread : 150) : null) } });
 
 bindControls();
 // the 3D world is built and made ready behind a loading screen (content.ts preload), not on the first rectangle

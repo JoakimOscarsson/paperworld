@@ -42,12 +42,17 @@ export class SyntheticScene {
   camera = { noise: 0.07, contrast: 1, light: 1 };
   occlusion = true;
   blips = true;
+  /** An arrow drawn inside the rectangle, pointing left (-1) or right (1); 0: none. `distance` scales how far the paper is held (1: 0.6 m, the rectangle 1/3 of the picture's width). */
+  arrow: -1 | 0 | 1 = 0;
+  distance = 1;
+  private arrowStrokes: number[][] = [];
 
   constructor() {
     this.canvas.width = this.W;
     this.canvas.height = this.H;
     this.ctx = this.canvas.getContext('2d', { alpha: false })!;
     this.buildStrokes();
+    this.buildArrow();
     this.buildBackground();
     this.buildNoise();
   }
@@ -69,6 +74,25 @@ export class SyntheticScene {
       }
       this.strokes.push(pts);
     }
+  }
+
+  /** A hand-drawn arrow pointing to +x (mirrored for one pointing left): a wobbly shaft and two barbs. */
+  private buildArrow(): void {
+    const r = mulberry32(17);
+    const L = 0.05, y0 = -0.012, barb = 0.022;
+    const line = (ax: number, ay: number, bx: number, by: number) => {
+      const len = Math.hypot(bx - ax, by - ay), nx = -(by - ay) / len, ny = (bx - ax) / len;
+      const p1 = r() * 6.28, bow = (r() - 0.5) * 0.004;
+      const pts: number[] = [];
+      for (let k = 0; k <= 16; k++) {
+        const q = k / 16, off = 0.0008 * Math.sin(2 * Math.PI * 1.7 * q + p1) + bow * Math.sin(Math.PI * q);
+        pts.push(ax + (bx - ax) * q + nx * off, ay + (by - ay) * q + ny * off);
+      }
+      this.arrowStrokes.push(pts);
+    };
+    line(-L, y0 + 0.003, L, y0);
+    line(L + 0.001, y0, L - barb * 0.8, y0 - barb * 0.62);
+    line(L, y0 + 0.001, L - barb * 0.85, y0 + barb * 0.55);
   }
 
   private buildBackground(): void {
@@ -147,7 +171,7 @@ export class SyntheticScene {
     const yaw = a * 0.6 * Math.sin(0.43 * s);
     const pitch = a * 0.5 * Math.sin(0.31 * s);
     const roll = 0.5 * Math.sin(0.19 * s) + 0.2 * Math.sin(0.57 * s);
-    const T = [0.07 * Math.sin(0.37 * s), 0.04 * Math.sin(0.29 * s + 2), 0.6 + 0.12 * Math.sin(0.23 * s + 1)];
+    const T = [0.07 * Math.sin(0.37 * s), 0.04 * Math.sin(0.29 * s + 2), (0.6 + 0.12 * Math.sin(0.23 * s + 1)) * this.distance];
     // R = Rz(roll) · Ry(yaw) · Rx(pitch); we need columns 0,1 (paper plane) and 2 (normal)
     const cr = Math.cos(roll), sr = Math.sin(roll), cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     const Rx = [[1, 0, 0], [0, cp, -sp], [0, sp, cp]];
@@ -190,6 +214,19 @@ export class SyntheticScene {
         else ctx.moveTo(x, y);
       }
       ctx.stroke();
+    }
+    // …and the arrow in it, with a thinner pen
+    if (this.arrow) {
+      ctx.lineWidth = (f * STROKE * 0.7) / depth(0, 0);
+      for (const st of this.arrowStrokes) {
+        ctx.beginPath();
+        for (let k = 0; k < st.length; k += 2) {
+          const [x, y] = proj(st[k] * this.arrow, st[k + 1]);
+          if (k) ctx.lineTo(x, y);
+          else ctx.moveTo(x, y);
+        }
+        ctx.stroke();
+      }
     }
 
     const finger = (tip: [number, number], base: [number, number], widthM: number) => {

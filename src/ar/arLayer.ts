@@ -21,29 +21,48 @@ const RELAYOUT_SAMPLES = 5;
 /**
  * The world's zoom is chosen once per card, as it is found, from how far away it is held: the card's distance
  * from the camera in card-widths (from the pose, so it does not depend on the camera's resolution or lens:
- * a card twice as wide held twice as far away counts the same). At `ZOOM_FAR` or beyond the world is
- * unzoomed (the most land), at `ZOOM_NEAR` or nearer it is as close as it gets (`World.maxZoom`: the cabin
- * still whole), and in between the zoom goes evenly with the distance's ratio (log-linear: each step nearer
- * by the same factor magnifies by the same factor). Outside the range the distance is clamped, not refused:
- * whatever card the tracker holds gets a world.
+ * a card twice as wide held twice as far away counts the same).
  *
- * For a hand-held card in front of a webcam (~65° wide): a 12 cm rectangle at 60 cm is 5 widths (it spans
- * ~1/6 of the picture's width), at 24 cm 2 widths (~40 % of it).
+ * Held as cards are usually held, `ZOOM_TYPICAL` card-widths away, the world gets about its closest look:
+ * `TYPICAL_SHARE` of `World.maxZoom`, the cabin nearly filling the slab. (2.7 is the median over the tracked
+ * frames of the four debug recordings of 2026-12-05, 4636 frames; a tenth of them were nearer than 2.2,
+ * a tenth beyond 3.2.) Nearer than that it goes the little further in that is left, to `maxZoom` (the cabin
+ * still whole) at `ZOOM_NEAR` or nearer. Farther away the view widens, down to `World.minZoom` (three fifths
+ * of the landscape's width) at `ZOOM_FAR` or beyond: an arm's length. On both stretches the zoom goes evenly
+ * with the distance's ratio (log-linear: each step by the same factor in distance changes the zoom by the
+ * same factor). Outside the range the distance is clamped, not refused: whatever card the tracker holds gets
+ * a world.
+ *
+ * For a hand-held card in front of a webcam (~65° wide): a 12 cm rectangle at 32 cm is 2.7 widths (it spans
+ * ~30 % of the picture's width), at 66 cm 5.5 widths (~15 % of it).
  */
 export const ZOOM_NEAR = 2;
-export const ZOOM_FAR = 5;
+export const ZOOM_TYPICAL = 2.7;
+export const ZOOM_FAR = 5.5;
+const TYPICAL_SHARE = 0.85;
 /**
  * Like `RELAYOUT_OVER`, for the zoom: the world is laid out anew only when the zoom for this card's distance
  * differs from the one it has by more than this, so the same card held about as far away keeps its world
- * untouched (with the defaults, 5 % of zoom is ~6 % of distance).
+ * untouched. Beyond the typical distance the zoom changes by distance^-2.4 (it has a five-fold range to
+ * cover between 2.7 and 5.5 widths), so 18 % of zoom is ~7 % of distance there; nearer, it is far more.
  */
-const RELAYOUT_ZOOM_OVER = 0.05;
+const RELAYOUT_ZOOM_OVER = 0.18;
 
-/** The zoom for a card `distance` card-widths away, in a world that allows up to `maxZoom`. */
-export function zoomForDistance(distance: number, maxZoom: number): number {
-  const t = Math.log(ZOOM_FAR / distance) / Math.log(ZOOM_FAR / ZOOM_NEAR);
-  return Math.pow(maxZoom, Math.min(1, Math.max(0, t)));
+/** The zoom for a card `distance` card-widths away, in a world that allows `minZoom` .. `maxZoom`. */
+export function zoomForDistance(distance: number, minZoom: number, maxZoom: number): number {
+  const typical = Math.max(minZoom, maxZoom * TYPICAL_SHARE);
+  const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
+  if (distance <= ZOOM_TYPICAL) return typical * Math.pow(maxZoom / typical, clamp01(Math.log(ZOOM_TYPICAL / distance) / Math.log(ZOOM_TYPICAL / ZOOM_NEAR)));
+  return typical * Math.pow(minZoom / typical, clamp01(Math.log(distance / ZOOM_TYPICAL) / Math.log(ZOOM_FAR / ZOOM_TYPICAL)));
 }
+
+/**
+ * An arrow drawn in the rectangle pans the view (World.setPan). It is read frame by frame while the card is
+ * taken in (arrow.ts, a vote a frame) and decided like the aspect and the zoom: once a few frames are in,
+ * the reading most of them agree on (this share at least) is the card's; without such agreement the world
+ * keeps the pan it has, so a card whose arrow is hard to read does not flip the world back and forth.
+ */
+const ARROW_AGREE = 0.6;
 
 const median = (v: number[]): number => [...v].sort((a, b) => a - b)[v.length >> 1];
 /**
@@ -72,6 +91,15 @@ export class ArLayer {
   private distanceSamples: number[] = [];
   /** Dev readout: the card's measured distance (card-widths) and the zoom that is for; null before any card. */
   zoomInfo: { distance: number; zoom: number } | null = null;
+  /** The arrow readings of the frames while the card is being measured: how many said left, none, right. */
+  private arrowVotes: [number, number, number] = [0, 0, 0];
+  /** Dev readout: those votes, and the arrow they add up to (0 while they do not agree). */
+  arrowInfo: { arrow: number; votes: [number, number, number] } = { arrow: 0, votes: [0, 0, 0] };
+
+  /** Whether a card is being measured now (or none is held): its aspect, distance and arrow are still open. */
+  get measuring(): boolean {
+    return !this.haveAspect || this.world.progress < ASPECT_LOCK_AT;
+  }
   private aspect = 1.4;
   private hasPose = false;
   /** A new layout under way (World.layoutSteps). */
@@ -178,7 +206,7 @@ export class ArLayer {
         // The same card again (the usual case) keeps its layout and everything going on in it.
         const measuring = !this.haveAspect || this.world.progress < ASPECT_LOCK_AT;
         if (measuring) {
-          if (!this.haveAspect) (this.aspectSamples.length = 0), (this.distanceSamples.length = 0);
+          if (!this.haveAspect) (this.aspectSamples.length = 0), (this.distanceSamples.length = 0), this.arrowVotes.fill(0);
           this.aspectSamples.push(pose.aspect);
           this.haveAspect = true;
           this.aspect = this.world.aspect;
@@ -205,12 +233,22 @@ export class ArLayer {
           let zoom = haveZoom;
           if (this.distanceSamples.length) {
             const distance = median(this.distanceSamples);
-            const wanted = zoomForDistance(distance, this.world.maxZoom(aspect));
+            const wanted = zoomForDistance(distance, this.world.minZoom(aspect), this.world.maxZoom(aspect));
             // …or the same card held nearer or farther than the world was laid out for
             if (this.distanceSamples.length >= RELAYOUT_SAMPLES && Math.abs(wanted / haveZoom - 1) > RELAYOUT_ZOOM_OVER) zoom = wanted;
             this.zoomInfo = { distance, zoom: wanted };
           }
-          if (!this.relayout && (aspect !== have || zoom !== haveZoom)) this.relayout = this.world.layoutSteps(aspect, zoom);
+          // …or with another arrow in it (or none now): the reading most of these frames agree on
+          const havePan = this.world.pan;
+          let pan = havePan;
+          if (target.arrow === -1 || target.arrow === 0 || target.arrow === 1) this.arrowVotes[target.arrow + 1]++;
+          const votes = this.arrowVotes, cast = votes[0] + votes[1] + votes[2];
+          let arrow = 0, agreed = false;
+          for (let k = 0; k < 3; k++) if (cast > 0 && votes[k] >= ARROW_AGREE * cast) (arrow = k - 1), (agreed = true);
+          if (agreed && cast >= RELAYOUT_SAMPLES) pan = arrow;
+          this.arrowInfo.arrow = agreed ? arrow : 0;
+          this.arrowInfo.votes = [votes[0], votes[1], votes[2]];
+          if (!this.relayout && (aspect !== have || zoom !== haveZoom || pan !== havePan)) this.relayout = this.world.layoutSteps(aspect, zoom, pan);
         }
         this.lastDebug = {
           decomposed: { matrix: pose.matrix, aspect: pose.aspect },
@@ -220,6 +258,9 @@ export class ArLayer {
           aspectSamples: this.aspectSamples.length,
           distance: this.zoomInfo?.distance ?? null,
           zoom: this.world.zoom,
+          arrow: target.arrow ?? null,
+          arrowVotes: [...this.arrowVotes],
+          pan: this.world.pan,
           aspectLocked: this.world.progress >= ASPECT_LOCK_AT,
           progress: this.world.progress,
           camera: { fov: this.camera.fov, aspect: this.camera.aspect },
