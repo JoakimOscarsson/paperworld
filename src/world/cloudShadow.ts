@@ -49,14 +49,16 @@ export class CloudShadows {
     m.onBeforeCompile = (shader, renderer) => {
       prev.call(m, shader, renderer);
       Object.assign(shader.uniforms, this.uniforms);
+      // worked out per vertex: the shade is far softer than any triangle is big, and a loop over the clouds
+      // for every pixel of the world was a good part of the frame
       shader.vertexShader = shader.vertexShader
-        .replace('void main() {', 'varying vec3 vCloudWorld;\nvoid main() {')
-        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n#ifdef USE_SHADOWMAP\n\tvCloudWorld = worldPosition.xyz;\n#endif');
+        .replace('void main() {', VERT_HEAD + 'void main() {')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n#ifdef USE_SHADOWMAP\n\tvCloudShade = cloudShadeAt( worldPosition.xyz );\n#endif');
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', FRAG_HEAD + 'void main() {')
+        .replace('void main() {', 'varying float vCloudShade;\nvoid main() {')
         .replace(
           '#include <lights_fragment_end>',
-          '#include <lights_fragment_end>\n#ifdef USE_SHADOWMAP\n\tfloat cloudShade = cloudShadeAt( vCloudWorld );\n\treflectedLight.directDiffuse *= cloudShade;\n\treflectedLight.directSpecular *= cloudShade;\n#endif',
+          '#include <lights_fragment_end>\n#ifdef USE_SHADOWMAP\n\treflectedLight.directDiffuse *= vCloudShade;\n\treflectedLight.directSpecular *= vCloudShade;\n#endif',
         );
     };
     const key = m.customProgramCacheKey.bind(m);
@@ -65,8 +67,8 @@ export class CloudShadows {
   }
 }
 
-const FRAG_HEAD = /* glsl */ `
-varying vec3 vCloudWorld;
+const VERT_HEAD = /* glsl */ `
+varying float vCloudShade;
 uniform vec4 uCloudShape[${MAX_CLOUD_SHADOWS}];
 uniform vec4 uCloudInfo[${MAX_CLOUD_SHADOWS}];
 uniform int uCloudCount;

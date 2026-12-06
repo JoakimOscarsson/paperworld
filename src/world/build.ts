@@ -14,6 +14,9 @@ export function mat(
 ): THREE.MeshStandardMaterial {
   const { tile, ...rest } = extra;
   const m = new THREE.MeshStandardMaterial({ color, roughness: 0.9, ...rest });
+  // a texture's relief comes with it (textures.ts)
+  const normal = rest.map?.userData.normal as THREE.Texture | undefined;
+  if (normal && !rest.normalMap) m.normalMap = normal;
   m.userData.tile = tile ?? 8;
   return m;
 }

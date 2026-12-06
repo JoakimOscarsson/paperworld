@@ -342,6 +342,7 @@ export const PALETTE = {
 };
 const C = PALETTE;
 
+/** The grass's colour at a place into `out`; what else is there into `bare`. */
 function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THREE.Color): void {
   const n = fbm(lx * 5, lz * 5) * 0.5 + 0.5;
   out.copy(C.grassLight).lerp(C.grassMid, n);
@@ -349,29 +350,42 @@ function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THRE
   out.lerp(C.grassDry, smooth(0.25, 0.6, fbm(lx * 3 + 7, lz * 3 - 2)) * smooth(-0.1, 0.2, lz) * 0.5);
   out.lerp(C.grassDark, smooth(0.0, -0.35, lz) * 0.65);
   const w = wildness(lx, lz);
-  let scree = 0;
+  let scree = 0, wetK = 0, gravel = 0;
   if (w > 0) {
     // out in the wilderness: the forest floor darker, the open plain to the far right drier
     out.lerp(C.grassDark, 0.6 * w * smooth(0.25, 0.8, woods(lx, lz)));
     out.lerp(C.grassDry, 0.35 * smooth(1.95, 2.4, lx) * (0.6 + 0.4 * fbm(lx * 2, lz * 2)));
     // the stream: gravel banks, water in the middle
     const sd = streamDist(lx, lz) + fbm(lx * 25, lz * 25) * 0.006;
-    out.lerp(C.gravel, w * smooth(STREAM * 2.4, STREAM * 1.3, sd) * 0.85);
-    out.lerp(fbm(lx * 9, lz * 40) > 0.1 ? C.waterLight : C.water, w * smooth(STREAM * 1.15, STREAM * 0.85, sd));
+    gravel = w * smooth(STREAM * 2.4, STREAM * 1.3, sd) * 0.85;
+    wetK = w * smooth(STREAM * 1.15, STREAM * 0.85, sd);
     // scree under the bluff
     scree = smooth(0.3, 0.75, bluffAt(lx, lz).talus + fbm(lx * 16, lz * 16) * 0.2);
   }
+  // what is not grass, as its own colour and how much of it there is (the shader draws the line between the
+  // two per pixel, ragged, so paths and rock have edges finer than the grid)
   // bare rock on steep ground and on the outcrop
   const outcrop = gauss(lx, lz, SITES.outcrop.x, SITES.outcrop.z, 0.02, 0.03);
-  const rock = clamp01(smooth(0.35, 0.7, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3) + scree);
-  if (rock > 0) out.lerp(fbm(lx * 20, lz * 20) > 0 ? C.rock : C.rockDark, rock);
-  // trampled earth round the fire and in front of the door, ragged at the edges
-  const rag = fbm(lx * 30, lz * 30) * 0.015;
-  const fire = 1 - smooth(0.045, 0.09, Math.hypot(lx - SITES.fire.x, lz - SITES.fire.z) + rag);
-  const door = 1 - smooth(0.02, 0.06, Math.hypot(lx - SITES.door.x, lz - SITES.door.z - 0.01) + rag);
-  out.lerp(C.dirt, Math.max(fire, door) * 0.8);
-  out.lerp(C.path, g.path * 0.9);
+  // (a bank that is only steepish is worn earth: rock shows where it is really steep)
+  const rock = clamp01(smooth(0.6, 1, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3) + scree);
+  const bank = smooth(0.3, 0.6, slope) * 0.55;
+  // trampled earth round the fire and in front of the door
+  const fire = 1 - smooth(0.045, 0.09, Math.hypot(lx - SITES.fire.x, lz - SITES.fire.z));
+  const door = 1 - smooth(0.02, 0.06, Math.hypot(lx - SITES.door.x, lz - SITES.door.z - 0.01));
+  const dirt = Math.max(Math.max(fire, door) * 0.8, bank);
+  const path = g.path * 0.9;
+  bare.color.copy(C.dirt);
+  let amount = dirt;
+  if (path > amount) bare.color.lerp(C.path, clamp01(path / (path + dirt + 1e-6)));
+  amount = Math.max(amount, path);
+  if (rock > 0) bare.color.lerp(fbm(lx * 20, lz * 20) > 0 ? C.rock : C.rockDark, clamp01(rock / (rock + amount + 1e-6)));
+  amount = Math.max(amount, rock);
+  if (gravel > 0) bare.color.lerp(C.gravel, clamp01(gravel / (gravel + amount + 1e-6)));
+  bare.amount = Math.max(amount, gravel);
+  bare.water = wetK;
 }
+/** What `groundColor` found besides grass: bare ground (its colour, how much) and the stream's water. */
+const bare = { color: new THREE.Color(), amount: 0, water: 0 };
 
 /** Accumulates vertical wall strips (the cut sides of the slab), with a dark humus band under the turf. */
 class Walls {
@@ -419,6 +433,58 @@ class Walls {
 }
 
 /**
+ * The terrain top's material. Each vertex carries the grass's colour there (`aGrass`), what bare ground there
+ * is (`aBare`: its colour, and how much) and the stream's water (`aWater`); the shader draws the line between
+ * them per pixel, along a noise, so a path's edge is ragged and far finer than the grid, and gives each its
+ * own texture and relief (textures.ts `ground`) at two scales, so it neither blurs up close nor tiles from afar.
+ */
+function groundMaterial(): THREE.MeshStandardMaterial {
+  const T = textures().ground;
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: T.pack, normalMap: T.normal });
+  m.normalScale.set(0.9, 0.9);
+  Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('void main() {', 'varying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nvoid main() {')
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+	{
+		vec4 gFine = texture2D( map, vMapUv * ${FINE} );
+		vec4 gWide = texture2D( map, vMapUv * 0.83 + 0.37 );
+		float rag = ( gFine.b - 0.5 ) * 0.3 + ( gWide.b - 0.5 ) * 0.55;
+		groundBare = smoothstep( 0.4, 0.56, vBare.a * 1.2 - 0.1 + rag );
+		groundWater = smoothstep( 0.45, 0.55, vWater + rag * 0.4 );
+		vec3 grassC = vGrass * ( 0.42 + 1.0 * gFine.r ) * ( 0.78 + 0.44 * gWide.r );
+		grassC *= mix( vec3( 1.1, 1.0, 0.78 ), vec3( 0.92, 1.0, 1.06 ), gFine.a * 0.6 + gWide.a * 0.4 );
+		vec3 bareC = vBare.rgb * ( 0.36 + 0.95 * gFine.g ) * ( 0.85 + 0.3 * gWide.g );
+		// worn edges: the grass thins out and yellows towards bare ground
+		grassC = mix( grassC, bareC * vec3( 1.0, 1.08, 0.8 ), 0.45 * smoothstep( 0.0, 0.5, vBare.a * 1.2 - 0.1 + rag ) );
+		vec3 waterC = mix( vec3( ${rgb(C.water)} ), vec3( ${rgb(C.waterLight)} ), smoothstep( 0.45, 0.6, gWide.b ) );
+		diffuseColor.rgb *= mix( mix( grassC, bareC, groundBare ), waterC, groundWater );
+	}`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+	{
+		vec4 gN = texture2D( normalMap, vNormalMapUv * ${FINE} );
+		vec2 nxy = ( mix( gN.rg, gN.ba, groundBare ) * 2.0 - 1.0 ) * normalScale * ( 1.0 - groundWater );
+		normal = normalize( tbn * vec3( nxy, sqrt( max( 0.0, 1.0 - dot( nxy, nxy ) ) ) ) );
+	}`,
+      )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );');
+  };
+  m.customProgramCacheKey = () => 'ground';
+  return m;
+}
+/** Repeats of the ground's detail per repeat of its wide pass (the terrain's uv is 3 per land unit). */
+const FINE = '4.3';
+const rgb = (c: THREE.Color) => `${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)}`;
+
+/**
  * The slab of landscape on the bridge. `group` holds everything above height 0, in slab space (land units:
  * it goes into the zoomed `ground` group), and is scaled in y as the hills rise; `base` is the soil block
  * below it, in card units, which never changes shape. They meet along the slab's rim at height 0.
@@ -429,8 +495,8 @@ export class Land {
   private view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1, pan: 0 };
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
-  private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85, season: 'ground' } });
-  private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
+  private topMat = groundMaterial();
+  private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil, normalMap: textures().soil.userData.normal }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
 
   /** Terrain height at slab (x, z), before the rise animation. */
   heightAt(x: number, z: number): number {
@@ -463,6 +529,7 @@ export class Land {
     const hs = new Float32Array((nx + 1) * (nz + 1));
     this.grid = { hs, nx, nz, w: W, d: D };
     const pos = new Float32Array(hs.length * 3), col = new Float32Array(hs.length * 3), uv = new Float32Array(hs.length * 2);
+    const bareAt = new Float32Array(hs.length * 4), water = new Float32Array(hs.length);
     const grounds: Ground[] = new Array(hs.length);
     for (let j = 0; j <= nz; j++) {
       for (let i = 0; i <= nx; i++) {
@@ -486,6 +553,8 @@ export class Land {
         const [lx, lz] = toLand(view, X(i), Z(j));
         groundColor(lx, lz, grounds[k], Math.hypot(sx, sz), c);
         col.set([c.r, c.g, c.b], k * 3);
+        bareAt.set([bare.color.r, bare.color.g, bare.color.b, bare.amount], k * 4);
+        water[k] = bare.water;
       }
     }
     const idx: number[] = [];
@@ -497,7 +566,9 @@ export class Land {
     }
     const topGeo = new THREE.BufferGeometry();
     topGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    topGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    topGeo.setAttribute('aGrass', new THREE.BufferAttribute(col, 3));
+    topGeo.setAttribute('aBare', new THREE.BufferAttribute(bareAt, 4));
+    topGeo.setAttribute('aWater', new THREE.BufferAttribute(water, 1));
     topGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     topGeo.setIndex(idx);
     topGeo.computeVertexNormals();

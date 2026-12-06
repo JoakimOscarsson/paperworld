@@ -294,4 +294,82 @@ const manual = {
     charMap.draw();
   },
 };
-Object.assign(window, { __world: { world, scene, camera, renderer, controls, charMap, ...manual } });
+/** Dev tools for looking at the visuals and what they cost (used from the console). */
+const dev = {
+  /** Hides (or shows) the panel and the map, for a clean picture. */
+  clean: (on = true) => {
+    $('panel').style.display = on ? 'none' : '';
+    mapToggle.checked = !on;
+    showMap();
+  },
+  /** Sets a slider of the panel and fires its handler. */
+  set: (id: string, v: number | boolean) => {
+    const el = $<HTMLInputElement>(id);
+    if (typeof v === 'boolean') el.checked = v;
+    else el.value = String(v);
+    el.dispatchEvent(new Event('input'));
+    el.dispatchEvent(new Event('change'));
+  },
+  /**
+   * Renders `n` frames as fast as possible, each finished on the GPU before the next (a pixel is read back),
+   * and returns the mean milliseconds of the world's update and of the draw, and what was drawn.
+   */
+  bench: (n = 60) => {
+    const gl = renderer.getContext();
+    const px = new Uint8Array(4);
+    const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    renderer.render(scene, camera);
+    sync();
+    let up = 0, draw = 0;
+    const frames: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = performance.now();
+      world.update(1 / 30);
+      const t1 = performance.now();
+      renderer.render(scene, camera);
+      sync();
+      const t2 = performance.now();
+      up += t1 - t0;
+      draw += t2 - t1;
+      frames.push(t2 - t0);
+    }
+    frames.sort((a, b) => a - b);
+    const r = renderer.info.render;
+    const round = (x: number) => Math.round(x * 100) / 100;
+    return {
+      update: round(up / n), draw: round(draw / n), frame: round((up + draw) / n), p95: round(frames[Math.floor(n * 0.95)]),
+      calls: r.calls, tris: r.triangles, programs: renderer.info.programs!.length,
+      px: [renderer.domElement.width, renderer.domElement.height],
+    };
+  },
+  /** Renders a frame and saves it as debug/<dir>/<name>.png (dev server only). */
+  save: async (name: string, dir = 'visuals') => {
+    renderer.render(scene, camera);
+    const blob = await new Promise<Blob | null>((res) => renderer.domElement.toBlob(res, 'image/png'));
+    if (!blob) return 'no image';
+    const r = await fetch(`/__debug/save?dir=${dir}&name=${name}.png`, { method: 'POST', body: blob });
+    return r.ok ? `debug/${dir}/${name}.png` : 'failed: ' + r.status;
+  },
+  /** The standard looks (the AR-like view and a close one of the yard), saved as <prefix>-wide / -close, and what the wide one costs. */
+  shots: async (prefix: string) => {
+    dev.clean();
+    dev.set('wobble', false);
+    card.rotation.set(0, 0, 0);
+    card.position.set(0, 0, 0);
+    dev.view([0.35, 0.3, 2.1], [0, -0.3, 0.35]);
+    await new Promise((r) => setTimeout(r, 300));
+    const cost = dev.bench(90);
+    const files = [await dev.save(prefix + '-wide')];
+    dev.view([0.1, -0.25, 0.9], [0, -0.42, 0.3]);
+    files.push(await dev.save(prefix + '-close'));
+    dev.view([0.35, 0.3, 2.1], [0, -0.3, 0.35]);
+    return { cost, files };
+  },
+  /** Camera at `from` looking at `at`, in card space (the orbit controls carry on from there). */
+  view: (from: [number, number, number], at: [number, number, number]) => {
+    camera.position.set(...from);
+    controls.target.set(...at);
+    controls.update();
+  },
+};
+Object.assign(window, { __world: { ...dev, world, scene, camera, renderer, controls, charMap, ...manual } });
