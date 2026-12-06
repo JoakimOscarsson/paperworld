@@ -42,6 +42,10 @@ export const SITES = {
   woodpile: { x: -0.2, z: 0.03 },
   kennel: { x: 0.235, z: -0.01 },
   cherry: { x: -0.36, z: 0.33 },
+  well: { x: -0.2, z: 0.22 },
+  barrel: { x: 0.085, z: 0.155 },
+  mill: { x: -0.52, z: 0.12 },
+  field: { x: 0.42, z: 0.36 },
   outcrop: { x: -0.4, z: -0.06 },
 };
 

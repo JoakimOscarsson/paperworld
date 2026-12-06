@@ -423,6 +423,139 @@ export function cherry(): Prop {
   };
 }
 
+/**
+ * The well: a ring of stones round dark water, two posts carrying a little roof and the windlass, its crank
+ * at one end; a bucket on a rope. `userData.crank` turns about the axle (x), `userData.bucket` and
+ * `userData.rope` are moved by whoever winds it (village.ts): `userData.wind(depth, angle)`.
+ */
+export function well(): Prop {
+  const b = new Builder();
+  const R = 0.022, wallH = 0.022;
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    b.add(box(0.011, wallH, 0.007), i % 2 ? M.stone : M.stone2, xf([Math.cos(a) * R, wallH / 2, Math.sin(a) * R], [0, -a + Math.PI / 2, 0]));
+  }
+  b.add(cyl(R - 0.004, R - 0.004, 0.002, 14), M.core, xf([0, wallH - 0.008, 0]));
+  const postH = 0.065;
+  for (const s of [-1, 1]) b.add(box(0.004, postH, 0.004), M.plank2, xf([s * (R + 0.002), postH / 2, 0]));
+  // a little roof over the windlass
+  for (const s of [-1, 1]) b.add(box(2 * R + 0.02, 0.0025, 0.026), M.roof, xf([0, postH + 0.006, s * 0.011], [s * 0.5, 0, 0]));
+  const g = b.build();
+  const wood = M.plank, dark = M.iron;
+  const crank = new THREE.Group();
+  crank.position.set(0, 0.048, 0);
+  const axle = new THREE.Mesh(cyl(0.004, 0.004, 2 * R + 0.012, 8).rotateZ(Math.PI / 2), wood);
+  const arm = new THREE.Mesh(box(0.0018, 0.014, 0.0018).translate(0, 0.007, 0), dark);
+  arm.position.x = R + 0.008;
+  const grip = new THREE.Mesh(cyl(0.0012, 0.0012, 0.008, 6).rotateZ(Math.PI / 2).translate(0.004, 0.014, 0), wood);
+  grip.position.x = R + 0.008;
+  const handle = new THREE.Object3D();
+  handle.position.set(R + 0.014, 0.014, 0);
+  crank.add(axle, arm, grip, handle);
+  const bucket = new THREE.Mesh(cyl(0.005, 0.004, 0.007, 8), wood);
+  const rope = new THREE.Mesh(cyl(0.0006, 0.0006, 1, 4).translate(0, -0.5, 0), mat('#a08a64'));
+  rope.position.set(0, 0.048, 0);
+  for (const m of [axle, arm, grip, bucket, rope]) m.castShadow = true;
+  g.add(crank, bucket, rope);
+  const wind = (depth: number, angle: number) => {
+    crank.rotation.x = angle;
+    const drop = 0.012 + depth * 0.05;
+    bucket.position.set(0, 0.048 - drop - 0.004, 0);
+    rope.scale.set(1, drop, 1);
+  };
+  wind(0, 0);
+  g.userData.crank = crank;
+  g.userData.handle = handle;
+  g.userData.wind = wind;
+  g.userData.bucket = bucket;
+  g.userData.footprint = [{ x: 0, z: 0, r: R + 0.006 }] satisfies Footprint[];
+  g.userData.blocks = [{ x: 0, z: 0, r: R + 0.004, h: wallH }] satisfies Block[];
+  g.userData.spots = { stand: new THREE.Vector3(R + 0.03, 0, 0.012) };
+  return { object: g };
+}
+
+/** A rain barrel by the cabin: where the well water is poured. */
+export function barrel(): Prop {
+  const b = new Builder();
+  b.add(cyl(0.011, 0.0095, 0.024, 12), M.plank2, xf([0, 0.012, 0]));
+  for (const y of [0.005, 0.019]) b.add(cyl(0.0113, 0.0113, 0.0018, 12), M.iron, xf([0, y, 0]));
+  b.add(cyl(0.0098, 0.0098, 0.0008, 12), M.core, xf([0, 0.022, 0]));
+  const g = b.build();
+  g.userData.footprint = [{ x: 0, z: 0, r: 0.013 }] satisfies Footprint[];
+  g.userData.blocks = [{ x: 0, z: 0, r: 0.0112, h: 0.024 }] satisfies Block[];
+  g.userData.spots = { top: new THREE.Vector3(0, 0.024, 0) };
+  return { object: g };
+}
+
+/**
+ * An old post mill: the whole mill house turns on its post to face the wind (slowly, as a miller would
+ * push the tail pole round), and its four lattice sails turn with the wind's strength.
+ */
+export function windmill(): Prop {
+  const base = new Builder();
+  // the trestle: crossed beams on stone piers, and the post
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    base.add(box(0.012, 0.008, 0.012), M.stone, xf([Math.cos(a) * 0.032, 0.004, Math.sin(a) * 0.032]));
+    base.add(box(0.004, 0.004, 0.05), M.log2, xf([Math.cos(a) * 0.016, 0.02, Math.sin(a) * 0.016], [0.55, -a + Math.PI / 2, 0]));
+  }
+  base.add(box(0.07, 0.005, 0.005), M.log, xf([0, 0.01, 0], [0, Math.PI / 4, 0]));
+  base.add(box(0.07, 0.005, 0.005), M.log, xf([0, 0.01, 0], [0, -Math.PI / 4, 0]));
+  base.add(cyl(0.006, 0.007, 0.09, 8), M.log, xf([0, 0.045, 0]));
+  const g = base.build();
+  // the mill house (turns): a tall box with a curved-ish roof, a door and steps at the back, the tail pole
+  const house = new Builder();
+  const W = 0.055, D = 0.06, H0 = 0.078, H1 = 0.168;
+  house.add(box(W, H1 - H0, D), M.plank, xf([0, (H0 + H1) / 2, 0]));
+  for (const s of [-1, 1]) house.add(box(W + 0.008, 0.003, D * 0.6), M.roof, xf([0, H1 + 0.006, s * D * 0.22], [s * 0.45, 0, 0]));
+  house.add(box(W + 0.006, 0.003, 0.012), M.roof, xf([0, H1 + 0.012, 0]));
+  house.add(box(0.014, 0.024, 0.002), M.door, xf([0, H0 + 0.015, -D / 2 - 0.001]));
+  for (let i = 0; i < 8; i++) house.add(box(0.016, 0.002, 0.005), M.plank2, xf([0, H0 - 0.004 - i * 0.009, -D / 2 - 0.008 - i * 0.006], [0.6, 0, 0]));
+  house.add(box(0.003, 0.003, 0.09), M.log2, xf([0, 0.045, -D / 2 - 0.035], [0.75, 0, 0]));
+  const top = house.build();
+  // the sails: on a hub at the front, high up
+  const hub = new THREE.Group();
+  hub.position.set(0, 0.143, D / 2 + 0.006);
+  const sails = new Builder();
+  sails.add(cyl(0.005, 0.005, 0.012, 8).rotateX(Math.PI / 2), M.log2);
+  for (let i = 0; i < 4; i++) {
+    sails.within(xf([0, 0, 0.004], [0, 0, (i * Math.PI) / 2]), () => {
+      sails.add(box(0.003, 0.115, 0.003).translate(0, 0.06, 0), M.log);
+      // a lattice frame with the canvas on it
+      sails.add(box(0.026, 0.08, 0.001).translate(0.015, 0.075, 0.001), M.trim);
+      for (let k = 0; k < 5; k++) sails.add(box(0.026, 0.0015, 0.002).translate(0.015, 0.038 + k * 0.019, 0.002), M.log2);
+    });
+  }
+  const sailMesh = sails.build();
+  hub.add(sailMesh);
+  top.add(hub);
+  g.add(top);
+  g.userData.footprint = [{ x: 0, z: 0, r: 0.042 }] satisfies Footprint[];
+  g.userData.blocks = [
+    { x: 0, z: 0, r: 0.04, h: 0.025 },
+    { x: 0, z: 0, r: 0.008, h: 0.09 },
+    { x: 0, z: 0, hx: W / 2, hz: D / 2, h: H1, y0: H0 },
+  ] satisfies Block[];
+  let yaw = 0, spin = 0, last = 0;
+  return {
+    object: g,
+    tick(t, _shown, env) {
+      const dt = THREE.MathUtils.clamp(t - last, 0, 0.1);
+      last = t;
+      // into the wind (its own frame: undo the mill's placement)
+      const w = env.wind, speed = Math.hypot(w.x, w.z);
+      if (speed > 0.01) {
+        const want = Math.atan2(-w.x, -w.z) - g.rotation.y;
+        const err = Math.atan2(Math.sin(want - yaw), Math.cos(want - yaw));
+        yaw += THREE.MathUtils.clamp(err, -0.15 * dt, 0.15 * dt);
+      }
+      top.rotation.y = yaw;
+      spin += dt * Math.min(3, speed * 9);
+      hub.rotation.z = -spin;
+    },
+  };
+}
+
 /** The dog's kennel: plank walls, a shingle roof, an opening towards +z. */
 export function kennel(): Prop {
   const b = new Builder();
@@ -728,7 +861,7 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   for (const g of regions) {
     for (let t = 0; t < g.n; t++) {
       const lx = g.x0 + R() * (g.x1 - g.x0), lz = g.z0 + R() * (g.z1 - g.z0);
-      if (near(lx, lz, { x: 0.03, z: 0.05 }, 0.25) || near(lx, lz, SITES.store, 0.13) || pathDist(lx, lz) < 0.06) continue;
+      if (near(lx, lz, { x: 0.03, z: 0.05 }, 0.25) || near(lx, lz, SITES.store, 0.13) || near(lx, lz, SITES.mill, 0.16) || pathDist(lx, lz) < 0.06) continue;
       if (items.some((o) => Math.hypot(o.lx - lx, o.lz - lz) < 0.065)) continue;
       // birches like the open edge of the woods, pines are scattered among the spruces
       const roll = R();
@@ -826,7 +959,8 @@ export function tufts(): Scatter {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
     if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, 0.08)) continue;
     if (Math.abs(lx) < 0.19 && Math.abs(lz) < 0.15) continue; // under the cabin
-    if (near(lx, lz, SITES.woodpile, 0.06) || near(lx, lz, SITES.door, 0.06)) continue;
+    if (near(lx, lz, SITES.woodpile, 0.06) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045) || near(lx, lz, SITES.barrel, 0.03) || near(lx, lz, SITES.mill, 0.05)) continue;
+    if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     if (ground(lx, lz).h > 0.11 && R() < 0.6) continue; // sparser on the ridge, where the trees are
     const h = 0.014 + R() * 0.02;
     items.push({ lx, lz, rot: R() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R() * 0.2, sink: 0.1, color: greens[Math.floor(R() * 4)] });

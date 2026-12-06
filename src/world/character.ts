@@ -26,7 +26,7 @@ import { DEPTH } from './terrain';
 import { mat } from './build';
 import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend' | 'water';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -45,6 +45,9 @@ export interface CharacterSites {
   pile: THREE.Vector3;
   /** The top of the chopping block. */
   block: THREE.Vector3;
+  /** The well (where to stand, the crank's handle, and winding it), and the rain barrel's top. */
+  well: { at: THREE.Vector3; stand: THREE.Vector3; handle: THREE.Object3D; wind: (depth: number, angle: number) => void } | null;
+  barrel: THREE.Vector3 | null;
   /** Dry spots, and a point each faces (outwards); under a tree, the trunk (to put a hand on). */
   shelters: { at: THREE.Vector3; face: THREE.Vector3; trunk?: THREE.Vector3 }[];
 }
@@ -92,7 +95,7 @@ interface Activity {
   /** Talking: with whom. */
   partner?: Character;
   /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
-  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light';
+  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light' | 'crank' | 'fill' | 'pour';
   /** time in the stage; throws so far; where to throw */
   st?: number;
   throws?: number;
@@ -147,7 +150,7 @@ export class Character implements Agent {
   /** What is solid for his body (limbs stay out, hands land on it). */
   readonly solids = new BodySolids();
   /** Needs, 0..1. */
-  readonly needs = { chores: 0.7, roam: 0.5, warmth: 0.25, rest: 0.1, social: 0.3 };
+  readonly needs = { chores: 0.7, roam: 0.5, warmth: 0.25, rest: 0.1, social: 0.3, water: 0.5 };
   /** The latest scores, for the debug view. */
   scores: Partial<Record<ActivityKind, number>> = {};
   private _activity: Activity | null = null;
@@ -161,6 +164,7 @@ export class Character implements Agent {
       this.lastDone[old.kind] = this.clock;
       if (old.kind === 'ski') this.onSkis = false;
       if (old.kind === 'tend') this.carrying = false;
+      if (old.kind === 'water') this.pailFull = 0;
       for (const k of old.claims) this.village.release(k, this);
       // a stick in hand is put down where he stands
       if (old.kind === 'play') {
@@ -242,6 +246,7 @@ export class Character implements Agent {
     this.poseGear();
     this.poseLog();
     this.poseLantern(0);
+    this.posePail();
   }
 
   /**
@@ -363,6 +368,7 @@ export class Character implements Agent {
     this.poseGear();
     this.poseLog();
     this.poseLantern(dt);
+    this.posePail();
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -410,6 +416,7 @@ export class Character implements Agent {
     // tired from being out and about; rested at home. Wanting company grows while alone.
     n.rest = THREE.MathUtils.clamp(n.rest + (this.indoors ? -0.012 : 0.0035) * dt, 0, 1);
     n.social = Math.min(1, n.social + 0.006 * dt);
+    n.water = Math.min(1, n.water + 0.0035 * dt);
     const a = this.activity;
     if (a?.phase === 'act') {
       if (a.kind === 'fire') n.warmth = Math.max(0, n.warmth - 0.05 * dt);
@@ -512,6 +519,7 @@ export class Character implements Agent {
       ski: cur === 'ski' ? 1.1 : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 ? (0.7 + 0.6 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
       // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
       // bothers; in the evening, at night and in the cold they do
+      water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * day * dry : 0,
       tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,
       forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * day * dry : 0,
       play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * day * dry * (1 - 0.6 * n.rest) : 0,
@@ -520,7 +528,7 @@ export class Character implements Agent {
     // a cold fire is no place to warm up
     if (cur !== 'fire') s.fire *= 0.25 + 0.75 * V.fireLevel;
     // something done a moment ago is less tempting (so the day is not the same loop over and over)
-    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage', 'ski'] as ActivityKind[]) {
+    for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage', 'ski', 'water'] as ActivityKind[]) {
       if (k === cur) continue;
       const last = this.lastDone[k];
       if (last !== undefined) s[k] -= 0.35 * Math.exp(-(this.clock - last) / 90);
@@ -704,6 +712,19 @@ export class Character implements Agent {
         goal.set(f[0], 0, f[1]);
         face = null;
         stage = 'on';
+        span = Infinity;
+        break;
+      }
+      case 'water': {
+        // to the well, beside the crank
+        const W = S.well;
+        if (!W) break;
+        claims.push('well');
+        const f = this.nav.nearestFree(W.stand.x, W.stand.z, 0.05);
+        if (!f) break;
+        goal = new THREE.Vector3(f[0], 0, f[1]);
+        face = W.at.clone();
+        stage = 'crank';
         span = Infinity;
         break;
       }
@@ -1181,6 +1202,9 @@ export class Character implements Agent {
       case 'tend':
         this.tend(a, pose, _dt);
         break;
+      case 'water':
+        this.water(a, pose, _dt);
+        break;
       case 'chop':
         this.chop(a, pose);
         break;
@@ -1596,6 +1620,101 @@ export class Character implements Agent {
     this.lanternBob.copy(fixed);
     L.position.copy(this.lanternBob);
     L.quaternion.setFromUnitVectors(UP, this.tmp.subVectors(hand, this.lanternBob).normalize());
+  }
+
+  /** A pail of water he carries from the well (0 none, 1 full; shown in his right hand). */
+  private pailFull = 0;
+  private pail: THREE.Group | null = null;
+  private pailTilt = 0;
+
+  /**
+   * Fetching water: winding the bucket up from the well by the crank, tipping it into his pail, carrying
+   * the pail to the rain barrel by the cabin and pouring it in.
+   */
+  private water(a: Activity, pose: Body['pose'], dt: number): void {
+    const V = this.village, S = this.sites!, W = S.well, b = this.body;
+    a.st = (a.st ?? 0) + dt;
+    if (!W || !S.barrel) return this.phase(a, 'leave');
+    this.pailTilt = 0;
+    if (a.phase === 'leave') return;
+    switch (a.stage) {
+      case 'crank': {
+        // right hand round with the handle, left on the post
+        this.turnTo(W.at, dt);
+        V.wellLowering = false;
+        V.wellCrank += dt * 3.2;
+        V.wellDepth = Math.max(0, V.wellDepth - dt / 3.4);
+        W.wind(V.wellDepth, V.wellCrank);
+        pose.hands[1] = this.knob(W.handle);
+        pose.hands[0] = this.handGoal[0].copy(W.at).addScaledVector(b.right, -0.03).setY(W.at.y + 0.04);
+        pose.lean = 0.15 + 0.08 * Math.sin(V.wellCrank);
+        pose.look = W.at;
+        if (V.wellDepth <= 0) (a.stage = 'fill'), (a.st = 0);
+        break;
+      }
+      case 'fill': {
+        // the bucket up: tip it into the pail
+        const bucket = this.tmp2.copy(W.at).setY(W.at.y + 0.034);
+        for (let s = 0; s < 2; s++) pose.hands[s] = this.handGoal[s].copy(bucket).addScaledVector(b.right, (s ? 1 : -1) * 0.006);
+        pose.lean = 0.3;
+        pose.look = bucket;
+        if (a.st > 0.7) this.pailFull = 1;
+        if (a.st > 1.3) {
+          V.wellLowering = true;
+          // to the barrel
+          const away = this.tmp2.subVectors(b.pos, S.barrel).setY(0);
+          if (away.lengthSq() < 1e-8) away.set(1, 0, 0);
+          const at = S.barrel.clone().addScaledVector(away.normalize(), 0.03);
+          const f = this.nav.nearestFree(at.x, at.z, 0.05);
+          const route = f && this.nav.findPath(b.pos.x, b.pos.z, f[0], f[1]);
+          if (!route) return this.phase(a, 'leave');
+          this.setRoute(route);
+          a.goal.set(f![0], 0, f![1]);
+          a.face = S.barrel.clone();
+          a.stage = 'pour';
+          a.st = 0;
+          this.phase(a, 'travel');
+        }
+        break;
+      }
+      case 'pour': {
+        // over the barrel, tipping the pail
+        const k = Math.min(1, a.st / 0.6);
+        pose.hands[1] = this.handGoal[1].copy(S.barrel).addScaledVector(b.forward, -0.008).setY(S.barrel.y + 0.02 + 0.012 * k);
+        pose.look = S.barrel;
+        this.pailTilt = k * 1.6;
+        if (a.st > 0.8) this.pailFull = Math.max(0, 1 - (a.st - 0.8) / 1);
+        if (a.st > 2) {
+          this.pailFull = 0;
+          this.needs.water = 0;
+          this.phase(a, 'leave');
+        }
+        break;
+      }
+    }
+  }
+
+  /** The pail: hanging from his right hand while carried, tipped when pouring. */
+  private posePail(): void {
+    if (!this.pail) {
+      const g = new THREE.Group();
+      const wood = mat('#8a6e52');
+      const tub = new THREE.Mesh(new THREE.CylinderGeometry(0.085 * HEIGHT, 0.07 * HEIGHT, 0.12 * HEIGHT, 10).translate(0, -0.1 * HEIGHT, 0), wood);
+      const water = new THREE.Mesh(new THREE.CircleGeometry(0.075 * HEIGHT, 10).rotateX(-Math.PI / 2).translate(0, -0.05 * HEIGHT, 0), new THREE.MeshStandardMaterial({ color: '#4d6470', roughness: 0.15 }));
+      const bail = new THREE.Mesh(new THREE.TorusGeometry(0.08 * HEIGHT, 0.006 * HEIGHT, 4, 10, Math.PI).translate(0, -0.04 * HEIGHT, 0), mat('#3a3330'));
+      tub.castShadow = true;
+      g.add(tub, water, bail);
+      g.visible = false;
+      this.pail = g;
+      this.object.add(g);
+    }
+    const b = this.body, P = this.pail;
+    P.visible = this.pailFull > 0 && !this.indoors && !this.tumble && this.object.visible;
+    if (!P.visible) return;
+    P.position.copy(b.hand[1]);
+    P.rotation.set(0, b.heading, 0);
+    P.rotateX(this.pailTilt);
+    P.children[1].visible = this.pailFull > 0.05;
   }
 
   /** A log he carries to the fire (shown between his hands). */

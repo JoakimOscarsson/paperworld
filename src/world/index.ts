@@ -8,7 +8,7 @@ import type { World } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
 import { HUT_VIEW, SITES, DEPTH, INSET, BASE, ground, toLand, toSlab } from './terrain';
-import { cabin, campfire, cherry, forest, kennel, rocks, storehouse, tufts, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
+import { barrel, cabin, campfire, cherry, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
@@ -95,6 +95,9 @@ export function createWorld(): World {
     place(woodpile(), SITES.woodpile, 0, 0.05, 0.74),
     place(kennel(), SITES.kennel, 0, 0.04, 0.78),
     place(cherry(), SITES.cherry, 0.6, 0.06, 0.8),
+    place(well(), SITES.well, 0.3, 0.03, 0.76),
+    place(barrel(), SITES.barrel, 0, 0.015, 0.76),
+    place(windmill(), SITES.mill, 0.4, 0.05, 0.6),
   ];
   const trees = forest();
   const grass = tufts();
@@ -293,7 +296,7 @@ export function createWorld(): World {
         surfaces.push({ x: at.x, z: at.z, hx: f.hx * view.zoom, hz: f.hz * view.zoom, y: at.y, rot: it.rot });
       }
     }
-    const [cab, store, fire, pile, ken, cher] = placed;
+    const [cab, store, fire, pile, ken, cher, wel, bar] = placed;
     const sp = (it: Placed) => it.prop.object.userData.spots;
     const out = onSlab(cab, { x: 0, z: 1 }).sub(onSlab(cab, { x: 0, z: 0 }));
     const shelters: CharacterSites['shelters'] = [];
@@ -356,6 +359,8 @@ export function createWorld(): World {
         pile: onSlab(pile, { x: 0, y: 0.03, z: 0 }),
         block: onSlab(pile, sp(pile).block),
         shelters,
+        well: wel.inside ? { at: onSlab(wel, { x: 0, z: 0 }), stand: onSlab(wel, sp(wel).stand), handle: wel.prop.object.userData.handle, wind: wel.prop.object.userData.wind } : null,
+        barrel: bar.inside ? onSlab(bar, sp(bar).top) : null,
       },
       {
         front: onSlab(ken, sp(ken).front),

@@ -113,6 +113,10 @@ export class Village {
   get fireLevel(): number {
     return this.fuel <= 0 ? 0 : THREE.MathUtils.smoothstep(this.fuel, 0, 0.2) * 0.75 + 0.25 * Math.min(1, this.fuel * 2);
   }
+  /** The well's bucket: how far down (0 up .. 1 in the water), the crank's angle, and whether it is let down. */
+  wellDepth = 1;
+  wellCrank = 0;
+  wellLowering = false;
   /** The cabin door: 0 shut .. 1 open. */
   door = 0;
   sites: CharacterSites | null = null;
@@ -260,6 +264,13 @@ export class Village {
     }
     if (active) this.keepApart();
     this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);
+    // the bucket let down again: the crank spins back on its own
+    if (this.wellLowering) {
+      this.wellDepth = Math.min(1, this.wellDepth + dt / 1.8);
+      this.wellCrank -= dt * 6;
+      if (this.wellDepth >= 1) this.wellLowering = false;
+    }
+    this.sites.well?.wind(this.wellDepth, this.wellCrank);
     this.poseThings(dt, env.up);
   }
 
