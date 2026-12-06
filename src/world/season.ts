@@ -155,6 +155,8 @@ export class Seasons {
 
   set(t: number): void {
     this.t = ((t % 1) + 1) % 1;
+    // the clock's next step does not count as time passing (a jump back would turn the year back)
+    this.lastHours = null;
     this.compute();
   }
 

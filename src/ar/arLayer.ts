@@ -22,6 +22,8 @@ const RELAYOUT_SAMPLES = 5;
  * LIVE_UNSEEN_S in world/index.ts); away longer, only the clock and the year have gone on.
  */
 const CATCH_UP_S = 60;
+/** Closed longer than this, the world opens at the start of the next season. */
+const NEW_SEASON_AFTER_S = 300;
 
 /**
  * Lets the page paint (the loading bar) between steps. A timeout, not an animation frame: a page loading in a
@@ -80,11 +82,14 @@ export class ArLayer {
     if (state) {
       try {
         W.loadState(state);
-        // the clock (when it runs by itself) and the year have gone on all the while
+        // the clock (when it runs by itself) and the year have gone on all the while; away long, it is the
+        // start of the next season (spring, summer, autumn, winter) whatever the time away
+        const newSeason = awayS > NEW_SEASON_AFTER_S;
         if (hoursPerSecond > 0 && state.hours !== undefined) {
-          W.setTimeOfDay(state.hours);
-          W.passTime(awayS * hoursPerSecond);
+          W.setTimeOfDay(state.hours + (newSeason ? (awayS * hoursPerSecond) % 24 : 0));
+          if (!newSeason) W.passTime(awayS * hoursPerSecond);
         }
+        if (newSeason) W.setSeason(((Math.floor(state.season * 4) + 1) / 4) % 1);
       } catch (e) {
         console.warn('saved world not restored', e);
       }
