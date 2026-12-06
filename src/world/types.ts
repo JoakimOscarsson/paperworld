@@ -48,6 +48,12 @@ export interface World {
   setPaperColor(rgb: [number, number, number]): void;
   /** Hours, 0..24: sets the sun or moon position and the light. */
   setTimeOfDay(hours: number): void;
+  /**
+   * The land beyond the paper, seen through the frame (beyond.ts): on by default. Off, the rectangle inside the
+   * frame is the plain paper again and the far land costs nothing (not drawn, not updated).
+   */
+  readonly farLand: boolean;
+  setFarLand(on: boolean): void;
   readonly windStrength: number;
   /**
    * Wind, 0 (still) .. 1 (a stiff breeze). A real-world breeze with gusts and a slowly wandering direction;

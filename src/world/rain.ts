@@ -7,7 +7,8 @@
  * slant them). With the card tilted the rain crosses the world at an angle and some misses the slab. Drawn as
  * short streaks along their velocity. A drop that hits something solid (terrain, roofs, the frame's bars)
  * stops with a tiny splash; one that missed vanishes once it is lower (along gravity) than the slab's lowest
- * corner, so none pours onto the desk.
+ * corner, so none pours onto the desk. Cold enough, flakes fall instead; about as cold as it takes to snow,
+ * sleet (wet lumps between the two).
  */
 import * as THREE from 'three';
 import type { CloudLayer } from './clouds';
@@ -21,6 +22,16 @@ const FLAKE_FALL = 0.13;
 const FLAKE_CARRY = 1;
 /** Most flakes in the air at once (they are slow, so they pile up; each costs a wind sample). */
 const MAX_FLAKES = 1300;
+/**
+ * Sleet, where it is about as cold as it takes to snow (`snow` between 0 and 1): wet, half-melted lumps,
+ * between rain and snow. Most of what falls there is sleet (all of it halfway), the rest rain or snow by how
+ * cold it is. A greyish blob with a short wet streak, falling at a third of rain's speed, hardly swaying.
+ */
+const SLEET_FALL = 0.55;
+const SLEET_CARRY = 1.1;
+const SLEET_STREAK = 0.02;
+/** What a drop is. */
+const RAIN = 0, FLAKE = 1, SLEET = 2;
 /** Streak length as seconds of travel. */
 const STREAK = 0.04;
 const MAX_DROPS = 3200;
@@ -39,7 +50,9 @@ export class Rain {
   readonly object: THREE.LineSegments;
   /** The snowflakes (drawn as soft dots). */
   readonly flakes: THREE.Points;
-  /** 0 rain .. 1 snow: how much of what falls is snow (cold weather). */
+  /** The sleet (drawn as greyish blobs, with a short streak among the rain's). */
+  readonly sleet: THREE.Points;
+  /** 0 rain .. 1 snow: how cold it is for what falls (between the two, much of it is sleet). */
   snow = 0;
   /** Card-space heights of the open slab's top and bottom (set by the world). */
   slabTop = -0.48;
@@ -58,6 +71,8 @@ export class Rain {
   /** a flake's wind-borne velocity, kept between its wind samples */
   private svx = new Float32Array(MAX_DROPS * 3);
   private fgeo = new THREE.BufferGeometry();
+  private spts = new Float32Array(MAX_DROPS * 3);
+  private sgeo = new THREE.BufferGeometry();
   private time = 0;
   private frame = 0;
   private nFlakes = 0;
@@ -101,6 +116,14 @@ export class Rain {
     this.flakes = new THREE.Points(this.fgeo, fm);
     this.flakes.frustumCulled = false;
     this.flakes.renderOrder = 2;
+    // sleet: the flake's soft dot, bigger, greyish and not quite opaque (wet and half melted)
+    const sm = new THREE.PointsMaterial({ color: '#d5dde4', size: 0.009, map: fm.map, transparent: true, opacity: 0.8, depthWrite: false, alphaTest: 0.02 });
+    sm.userData.paperTint = true;
+    this.sgeo.setAttribute('position', new THREE.BufferAttribute(this.spts, 3).setUsage(THREE.DynamicDrawUsage));
+    this.sgeo.setDrawRange(0, 0);
+    this.sleet = new THREE.Points(this.sgeo, sm);
+    this.sleet.frustumCulled = false;
+    this.sleet.renderOrder = 2;
   }
 
   /** The open slab's box (card space): the lowest of its corners is where rain that missed stops. */
@@ -117,6 +140,7 @@ export class Rain {
     this.sn = 0;
     this.geo.setDrawRange(0, 0);
     this.fgeo.setDrawRange(0, 0);
+    this.sgeo.setDrawRange(0, 0);
   }
 
   /**
@@ -144,7 +168,10 @@ export class Rain {
         // on the world (or just past its edge) are started: while it falls the wind carries a drop
         // downwind, so a cloud upwind of the world rains onto its edge first. A few tries.
         let ok = false;
-        const flake = Math.random() < this.snow;
+        // rain, snow, or (where it is about cold enough to snow) mostly sleet
+        const s = this.snow, sleety = s > 0.001 && s < 0.999 ? 1 - Math.pow(Math.abs(2 * s - 1), 2) : 0;
+        const kind = Math.random() < sleety ? SLEET : Math.random() < s ? FLAKE : RAIN;
+        const flake = kind === FLAKE;
         if (flake && this.nFlakes >= MAX_FLAKES) continue;
         for (let t = 0; t < 4 && !ok; t++) {
           const p = c.pick();
@@ -152,12 +179,12 @@ export class Rain {
           const rad = c.size[p] / 2;
           const a = Math.random() * 6.28, d = Math.sqrt(Math.random()) * rad * 0.6;
           this.P.set(c.pos[p * 3] + Math.cos(a) * d, c.pos[p * 3 + 1], c.pos[p * 3 + 2] + Math.sin(a) * d).addScaledVector(up, -rad * 0.3);
-          const land = this.landing(this.P, up, windAt, this.L, flake ? FLAKE_FALL : FALL, flake ? FLAKE_CARRY : WIND_CARRY);
+          const land = this.landing(this.P, up, windAt, this.L, flake ? FLAKE_FALL : kind === SLEET ? SLEET_FALL : FALL, flake ? FLAKE_CARRY : kind === SLEET ? SLEET_CARRY : WIND_CARRY);
           if (Math.abs(land.x) > this.halfW + LAND_MARGIN || land.z < -LAND_MARGIN || land.z > this.depth + LAND_MARGIN) continue;
           ok = true;
         }
         if (!ok) continue;
-        this.flake[this.n] = flake ? 1 : 0;
+        this.flake[this.n] = kind;
         this.phase[this.n] = Math.random() * 6.28;
         this.pos.set([this.P.x, this.P.y, this.P.z], this.n++ * 3);
       }
@@ -170,12 +197,12 @@ export class Rain {
     while (i < this.n) {
       const k = i * 3;
       const P = this.P.set(this.pos[k], this.pos[k + 1], this.pos[k + 2]);
-      const fl = this.flake[i];
+      const kind = this.flake[i], fl = kind === FLAKE;
       // falling at terminal speed: the velocity just follows gravity and the wind here (a slow flake's
       // only every third frame: it hardly moves in between)
       if (!fl || (i + this.frame) % 3 === 0) {
         const w = windAt(P, this.W);
-        const fall = fl ? FLAKE_FALL : FALL, carry = fl ? FLAKE_CARRY : WIND_CARRY;
+        const fall = fl ? FLAKE_FALL : kind === SLEET ? SLEET_FALL : FALL, carry = fl ? FLAKE_CARRY : kind === SLEET ? SLEET_CARRY : WIND_CARRY;
         this.vel[k] = -up.x * fall + w.x * carry;
         this.vel[k + 1] = -up.y * fall + w.y * carry;
         this.vel[k + 2] = -up.z * fall + w.z * carry;
@@ -204,7 +231,7 @@ export class Rain {
         this.V.set(this.vel[k], this.vel[k + 1], this.vel[k + 2]);
         if (collide(P, this.V, 0.002)) {
           dead = true;
-          if (!this.flake[i]) this.splash(P, up);
+          if (kind === RAIN) this.splash(P, up);
         }
       }
       if (dead) {
@@ -283,23 +310,31 @@ export class Rain {
   }
 
   private write(amount: number): void {
-    const L = this.lines, F = this.fpos;
-    let m = 0, f = 0;
+    const L = this.lines, F = this.fpos, S = this.spts;
+    let m = 0, f = 0, q = 0;
     for (let i = 0; i < this.n; i++) {
-      const k = i * 3;
-      if (this.flake[i]) {
+      const k = i * 3, kind = this.flake[i];
+      if (kind === FLAKE) {
         F[f++] = this.pos[k];
         F[f++] = this.pos[k + 1];
         F[f++] = this.pos[k + 2];
         continue;
       }
+      if (kind === SLEET) {
+        S[q++] = this.pos[k];
+        S[q++] = this.pos[k + 1];
+        S[q++] = this.pos[k + 2];
+      }
+      const streak = kind === SLEET ? SLEET_STREAK : STREAK;
       L[m++] = this.pos[k];
       L[m++] = this.pos[k + 1];
       L[m++] = this.pos[k + 2];
-      L[m++] = this.pos[k] - this.vel[k] * STREAK;
-      L[m++] = this.pos[k + 1] - this.vel[k + 1] * STREAK;
-      L[m++] = this.pos[k + 2] - this.vel[k + 2] * STREAK;
+      L[m++] = this.pos[k] - this.vel[k] * streak;
+      L[m++] = this.pos[k + 1] - this.vel[k + 1] * streak;
+      L[m++] = this.pos[k + 2] - this.vel[k + 2] * streak;
     }
+    (this.sgeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.sgeo.setDrawRange(0, q / 3);
     for (let j = 0; j < this.sn; j++) {
       const k = j * 3;
       L[m++] = this.spos[k];

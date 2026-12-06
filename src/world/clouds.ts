@@ -97,6 +97,11 @@ const vert = /* glsl */ `
   uniform float uDensity;
   uniform float uNight;
   uniform vec3 uGrade;
+  // a layer drawn bigger than card units (beyond.ts): puffs scaled with it; and far off, the air over them
+  uniform float uUnit;
+  uniform vec3 uAirCol;
+  uniform float uAirK;
+  uniform float uAirNear;
   varying float vSeed;
   varying float vAlpha;
   varying vec3 vCol;
@@ -113,7 +118,7 @@ const vert = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * mv;
     // (the sprite is cut to the part of the puff that shows: its faint outer fifth cost a third of the filling)
-    gl_PointSize = aAlpha < 0.003 ? 0.0 : ${TRIM} * aSize * uGrow * uScale / max(0.01, -mv.z);
+    gl_PointSize = aAlpha < 0.003 ? 0.0 : ${TRIM} * aSize * uGrow * uUnit * uScale / max(0.01, -mv.z);
     vSeed = aSeed;
     vAlpha = aAlpha * uOpacity;
     // shade as part of the whole cloud
@@ -129,6 +134,9 @@ const vert = /* glsl */ `
     vRim = screenColour(uAlbedo * (uAmbient * 0.5 + uDirect * (lambert * 0.6 + clamp(-uLightView.z, 0.0, 1.0) * 0.6)) * dim) - vCol;
     // a little of the puff's own roundness: brighter towards the light across it
     vLit = uLightView.xy * vec2(1.0, -1.0) * 0.09 * (1.0 - 0.5 * uNight);
+    float air = 1.0 - exp(-uAirK * max(0.0, -mv.z - uAirNear));
+    vCol = mix(vCol, uAirCol, air);
+    vRim *= 1.0 - air;
   }`;
 
 const frag = /* glsl */ `
@@ -288,6 +296,10 @@ export class CloudLayer {
         uGrade: { value: new THREE.Vector3(1, 1, 1) },
         uNoise: { value: noiseTexture() },
         toneMappingExposure: { value: 1 },
+        uUnit: { value: 1 },
+        uAirCol: { value: new THREE.Vector3(1, 1, 1) },
+        uAirK: { value: 0 },
+        uAirNear: { value: 0 },
       },
       vertexShader: vert,
       fragmentShader: frag,
@@ -307,6 +319,24 @@ export class CloudLayer {
       l.copy(this.lightCard).transformDirection(points.matrixWorld).transformDirection(camera.matrixWorldInverse);
     };
     this.object.add(points);
+  }
+
+  /** The puffs' material (for a host that draws this layer only through a window: beyond.ts). */
+  get material(): THREE.ShaderMaterial {
+    return this.mat;
+  }
+
+  /**
+   * For a layer drawn `unit` times bigger than card units (its object scaled so): the puffs grow with it. And
+   * the air over it: towards `colour` (as on screen) by `k` per card unit of distance past `near`.
+   */
+  setScale(unit: number): void {
+    this.mat.uniforms.uUnit.value = unit;
+  }
+  setAir(colour: THREE.Vector3, k: number, near: number): void {
+    (this.mat.uniforms.uAirCol.value as THREE.Vector3).copy(colour);
+    this.mat.uniforms.uAirK.value = k;
+    this.mat.uniforms.uAirNear.value = near;
   }
 
   /** Sizes the layer to the ground (width across, depth out from the card); it overhangs it on every side. */
