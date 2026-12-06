@@ -256,6 +256,13 @@ export class Snow {
 
   update(dt: number, e: SnowEnv): void {
     const ws = e.windStrength;
+    // nothing lying and nothing falling: no work, and the layer is not drawn at all
+    const empty = this.mean <= 0 && e.fall <= 0;
+    this.object.visible = !empty;
+    if (empty) {
+      this.props.value = Math.max(0, this.props.value - dt * 0.05);
+      return;
+    }
     // on roofs and things: quicker to settle, quicker to go, blown off in a gale
     const p = this.props;
     p.value = THREE.MathUtils.clamp(p.value + e.fall * 0.03 * dt - e.melt * (0.008 + 0.02 * e.sun) * dt - Math.max(0, ws - 0.6) * 0.03 * dt, 0, 1);
