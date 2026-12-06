@@ -17,6 +17,17 @@ Two pages:
 
 Both run the same camera → tracker → world path (src/pipeline.ts).
 
+### Docker
+```bash
+docker build -t paper-world .
+docker run --rm -p 8080:8080 paper-world    # http://localhost:8080, /debug.html, /world.html
+```
+A two-stage build (Node builds, unprivileged nginx serves `dist/` on port 8080; config in `docker/nginx.conf`):
+hashed assets cached for a year, pages revalidated, gzip, a `/healthz` for health checks, and headers that
+allow the camera for the site itself only. Browsers only give a page the camera on `localhost` or over
+HTTPS, so anywhere else put a TLS-terminating proxy in front of it. The debug page's recorder saves to the
+dev server only (no saving from the container).
+
 `?source=synthetic` opens the synthetic test scene instead of the camera.
 `?source=file` plays `test-media/recording.mov`; `&video=/test-media/recording2.mov` plays the second clip (or any URL, or pick a file in the UI).
 The test clips (~70 MB) are not in git and not in builds: put them in `test-media/` (served by the dev server only).
