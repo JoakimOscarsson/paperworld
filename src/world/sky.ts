@@ -105,7 +105,8 @@ export class Sky {
    */
   readonly bounce = new THREE.DirectionalLight('#ffffff', 0);
   readonly fill = new THREE.AmbientLight('#ffffff', 0);
-  private lowSky = 0;
+  /** 1 around sunrise and sunset, 0 by day and at night (the picture is lifted then: paper.ts). */
+  lowSky = 0;
   /** How much sun level ground gets, 0..1 (for the light it throws back). */
   sunOnGround = 0;
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */

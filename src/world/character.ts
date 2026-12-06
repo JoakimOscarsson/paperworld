@@ -1773,7 +1773,7 @@ export class Character implements Agent {
       m.castShadow = false;
       g.add(m);
     }
-    this.lanternLight = new THREE.PointLight('#ffb468', 0, 0.2, 1.8);
+    this.lanternLight = new THREE.PointLight('#ffb468', 0, 0.15, 1.8);
     // not on the lantern: the village keeps it always visible (see Village.lights)
     this.village.lights.add(this.lanternLight);
     g.visible = false;
@@ -1800,7 +1800,7 @@ export class Character implements Agent {
     const show = this.lanternOn > 0.05 && this.handFree() && this.object.visible;
     L.visible = show;
     // (`gain`: the world's, for the zoom its land is shown at; see index.ts)
-    this.lanternLight!.intensity = show ? 0.15 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) * (this.lanternLight!.userData.gain ?? 1) : 0;
+    this.lanternLight!.intensity = show ? 0.08 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) * (this.lanternLight!.userData.gain ?? 1) : 0;
     const glass = (L.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial;
     glass.emissiveIntensity = show ? 1.4 * this.lanternOn : 0;
     if (!show) {

@@ -760,6 +760,7 @@ export function createWorld(): World {
     // (the grade is white at midday and furthest from it when the sun is on the horizon)
     paper.vivid.value = 1 + (UNIFIED ? 0 : STYLE === 'luminous' ? 0.4 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
     groundShade.value = smooth(0.6, 0.95, p);
+    paper.lift.value = 1 + 0.9 * sky.lowSky;
     groundBlend.k.value = GROUND ? smooth(0.85, 1, p) : 0;
     groundBlend.sun.set(sky.light.color.r, sky.light.color.g, sky.light.color.b).multiplyScalar(sky.light.intensity * sky.sunOnGround * smooth(0.85, 1, p));
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
