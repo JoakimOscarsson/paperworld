@@ -75,7 +75,11 @@ const M = {
   plank: mat('#866a4e', { map: T.wood, tile: 9 }),
   plank2: mat('#765d45', { map: T.wood, tile: 9 }),
   door: mat('#4f3c2b', { map: T.wood, tile: 12 }),
-  roof: mat('#5f544b', { map: T.shingle, tile: 7 }),
+  // roofs are boards, each its own shade (roofSlope)
+  roof: mat('#5f544b'),
+  roof2: mat('#6a5d51'),
+  roof3: mat('#534943'),
+  roofDark: mat('#3a332e'),
   stone: mat('#8d8880', { map: T.stone, tile: 12 }),
   stone2: mat('#77736c', { map: T.stone, tile: 12 }),
   iron: mat('#33302d', { metalness: 0.5, roughness: 0.55 }),
@@ -88,6 +92,33 @@ const M = {
 };
 
 /** Gable roof with its ridge along x over walls `w` × `d` whose tops are at `top`. Returns the ridge height. */
+const roofR = rng(19);
+/**
+ * One slope of a roof, in the frame it lies in: x across it (`w` wide), z down it (`len` long, the eave at
+ * z = `down` · len / 2), y out of it. Courses of boards, each lapping over the course below with its lower
+ * end tipped up, every board its own width, length and shade: the roof has the same chunky make as the walls
+ * under it, and its courses catch the light and throw their small shadows.
+ */
+function roofSlope(b: Builder, w: number, len: number, th: number, down: number): void {
+  const cl = len / Math.max(2, Math.round(len / Math.min(0.024, Math.max(0.011, len / 3))));
+  const courses = Math.round(len / cl);
+  const across = Math.max(2, Math.round(w / Math.min(0.034, Math.max(0.012, w / 5))));
+  // (a dark sheet under them, so no gap between boards shows through)
+  b.add(box(w * 0.985, th * 0.4, len * 0.985), M.roofDark, xf([0, -th * 0.3, 0]));
+  for (let i = 0; i < courses; i++) {
+    const zc = down * (-len / 2 + (i + 0.5) * cl);
+    const ws = Array.from({ length: across }, () => 0.7 + 0.6 * roofR());
+    const sum = ws.reduce((a, c) => a + c, 0);
+    let x = -w / 2;
+    for (const k of ws) {
+      const bw = (k / sum) * w, extra = roofR() * 0.22 * cl, l = cl * 1.28 + extra;
+      const m = [M.roof, M.roof2, M.roof3][Math.floor(roofR() * 3)];
+      b.add(box(Math.max(0.002, bw - 0.0012), th * 0.75, l), m, xf([x + bw / 2, th * 0.45, zc + down * (extra / 2 - cl * 0.06)], [-down * 0.085, 0, 0]));
+      x += bw;
+    }
+  }
+}
+
 function gableRoof(b: Builder, w: number, d: number, top: number, rise: number, gableMat: THREE.Material, over = 0.045): number {
   const tri = new THREE.Shape([new THREE.Vector2(-d / 2, 0), new THREE.Vector2(d / 2, 0), new THREE.Vector2(0, rise)]);
   const gable = new THREE.ExtrudeGeometry(tri, { depth: 0.02, bevelEnabled: false }).translate(0, 0, -0.01).rotateY(Math.PI / 2);
@@ -98,7 +129,7 @@ function gableRoof(b: Builder, w: number, d: number, top: number, rise: number, 
   const rw = w + 2 * over, th = 0.012;
   for (const s of [-1, 1]) {
     b.within(xf([0, ridgeY - (Math.sin(a) * L) / 2, (s * Math.cos(a) * L) / 2], [s * a, 0, 0]), () => {
-      b.add(box(rw, th, L), M.roof);
+      roofSlope(b, rw, L, th, s);
       // barge boards along the gable edges
       for (const e of [-1, 1]) b.add(box(0.008, th + 0.012, L), M.plank2, xf([(e * rw) / 2, -0.003, 0]));
     });
@@ -551,7 +582,7 @@ export function well(): Prop {
   const postH = 0.065;
   for (const s of [-1, 1]) b.add(box(0.004, postH, 0.004), M.plank2, xf([s * (R + 0.002), postH / 2, 0]));
   // a little roof over the windlass
-  for (const s of [-1, 1]) b.add(box(2 * R + 0.02, 0.0025, 0.026), M.roof, xf([0, postH + 0.006, s * 0.011], [s * 0.5, 0, 0]));
+  for (const s of [-1, 1]) b.within(xf([0, postH + 0.006, s * 0.011], [s * 0.5, 0, 0]), () => roofSlope(b, 2 * R + 0.02, 0.026, 0.0032, s));
   const g = b.build();
   const wood = M.plank, dark = M.iron;
   const crank = new THREE.Group();
@@ -619,7 +650,7 @@ export function windmill(): Prop {
   const house = new Builder();
   const W = 0.055, D = 0.06, H0 = 0.078, H1 = 0.168;
   house.add(box(W, H1 - H0, D), M.plank, xf([0, (H0 + H1) / 2, 0]));
-  for (const s of [-1, 1]) house.add(box(W + 0.008, 0.003, D * 0.6), M.roof, xf([0, H1 + 0.006, s * D * 0.22], [s * 0.45, 0, 0]));
+  for (const s of [-1, 1]) house.within(xf([0, H1 + 0.006, s * D * 0.22], [s * 0.45, 0, 0]), () => roofSlope(house, W + 0.008, D * 0.6, 0.0036, s));
   house.add(box(W + 0.006, 0.003, 0.012), M.roof, xf([0, H1 + 0.012, 0]));
   house.add(box(0.014, 0.024, 0.002), M.door, xf([0, H0 + 0.015, -D / 2 - 0.001]));
   for (let i = 0; i < 8; i++) house.add(box(0.016, 0.002, 0.005), M.plank2, xf([0, H0 - 0.004 - i * 0.009, -D / 2 - 0.008 - i * 0.006], [0.6, 0, 0]));
@@ -684,7 +715,11 @@ export function kennel(): Prop {
   const gable = new THREE.ExtrudeGeometry(tri, { depth: t, bevelEnabled: false }).translate(0, 0, -t / 2);
   for (const s of [-1, 1]) b.add(gable, M.plank2, xf([0, wallH, s * (d / 2 - t / 2)]));
   const over = 0.006, a = Math.atan2(rise, w / 2), L = (w / 2 + over) / Math.cos(a);
-  for (const s of [-1, 1]) b.add(box(L, 0.0028, d + 0.012), M.roof, xf([(s * Math.cos(a) * L) / 2, wallH + rise + 0.0016 - (Math.sin(a) * L) / 2, 0], [0, 0, -s * a]));
+  for (const s of [-1, 1])
+    b.within(xf([(s * Math.cos(a) * L) / 2, wallH + rise + 0.0016 - (Math.sin(a) * L) / 2, 0], [0, 0, -s * a]), () =>
+      // (its slope runs along x: turned so the boards' z is that)
+      b.within(xf([0, 0, 0], [0, Math.PI / 2, 0]), () => roofSlope(b, d + 0.012, L, 0.0034, s)),
+    );
   const g = b.build();
   g.userData.footprint = [{ x: 0, z: 0, hx: w / 2 + 0.002, hz: d / 2 + 0.002 }] satisfies Footprint[];
   g.userData.blocks = [{ x: 0, z: 0, hx: w / 2, hz: d / 2, h: wallH + rise * 0.6 }] satisfies Block[];
