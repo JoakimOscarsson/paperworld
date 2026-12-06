@@ -176,7 +176,9 @@ function showZoom(): void {
 function setAspect(): void {
   const a = parseFloat(aspect.value);
   $('aspectOut').textContent = a.toFixed(2);
-  world.setAspect(a);
+  // (with the zoom the slider asks for: a narrower card may have allowed less of it)
+  const steps = world.layoutSteps(a, parseFloat(zoom.value));
+  while (!steps.next().done);
   drawPaper(a);
   showZoom();
 }

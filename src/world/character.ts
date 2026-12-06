@@ -41,6 +41,9 @@ export interface CharacterSites {
   /** Places to sit on the log by the fire (its top), and the fire. */
   seats: THREE.Vector3[];
   fire: THREE.Vector3;
+  /** Whether the campfire and the woodpile are on the slab (a narrow card, or a close look, may leave them off it). */
+  fireHere: boolean;
+  pileHere: boolean;
   /** The woodpile (sticks to throw for the dog). */
   pile: THREE.Vector3;
   /** The top of the chopping block. */
@@ -619,6 +622,10 @@ export class Character implements Agent {
       play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * up * dry * (1 - 0.6 * n.rest) : 0,
     };
     if ((V.snow?.mean ?? 0) > 0.005 && cur !== 'meadow') s.meadow *= 0.4;
+    // what is not on this slab is not there to go to
+    const here = this.sites;
+    if (here && !here.fireHere) s.fire = s.tend = 0;
+    if (here && !here.pileHere) s.chop = s.tend = 0;
     // a cold fire is no place to warm up
     if (cur !== 'fire') s.fire *= 0.25 + 0.75 * V.fireLevel;
     // something done a moment ago is less tempting (so the day is not the same loop over and over)

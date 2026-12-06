@@ -419,6 +419,8 @@ export function createWorld(): World {
         doorKnobIn: door.knobIn,
         seats,
         fire: onSlab(fire, { x: 0, z: 0 }),
+        fireHere: fire.inside,
+        pileHere: pile.inside,
         pile: onSlab(pile, { x: 0, y: 0.03, z: 0 }),
         block: onSlab(pile, sp(pile).block),
         shelters,
@@ -674,12 +676,14 @@ export function createWorld(): World {
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
-      // a prop with a light in it (the campfire) is never hidden, only shrunk to nothing: a light leaving the
-      // scene changes the light count, and every material would compile anew
-      o.visible = it.inside && (s > 0.001 || !!o.userData.hasLight);
+      // a prop with a light in it (the campfire) is never hidden, only shrunk to nothing, also when it is
+      // not on this slab (a close look, a narrow card): a light leaving the scene changes the light count,
+      // and every material would compile anew
+      const shown = it.inside ? s : 0;
+      o.visible = shown > 0.001 || !!o.userData.hasLight;
       o.position.set(it.x, it.y * bridge.rise, it.z);
-      o.scale.setScalar(Math.max(1e-4, s));
-      it.prop.tick?.(time, Math.min(1, s), env);
+      o.scale.setScalar(Math.max(1e-4, shown));
+      it.prop.tick?.(time, Math.min(1, shown), env);
     }
     for (const s of scatters) s.apply(p, bridge.rise);
     root.visible = p > 0;

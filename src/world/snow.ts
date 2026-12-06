@@ -77,6 +77,8 @@ export interface SnowState {
   nz: number;
   d: string;
   props: number;
+  /** How deep it lies in the open (the mean where nothing shelters the ground): what ground the save did not cover gets. */
+  fresh?: number;
 }
 
 export class Snow {
@@ -294,7 +296,10 @@ export class Snow {
     let bin = '';
     const bytes = new Uint8Array(q.buffer);
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    return { width: this.width, depth: this.depth, x0: this.x0, z0: this.z0, nx: this.nx, nz: this.nz, d: btoa(bin), props: this.props.value };
+    // in the open (a closer look may be mostly of ground under eaves and crowns, where less fell)
+    let sum = 0, cnt = 0;
+    for (let i = 0; i < this.d.length; i++) if (!this.blocked[i] && this.open[i] >= 1) (sum += this.d[i]), cnt++;
+    return { width: this.width, depth: this.depth, x0: this.x0, z0: this.z0, nx: this.nx, nz: this.nz, d: btoa(bin), props: this.props.value, fresh: cnt ? sum / cnt : undefined };
   }
 
   /** Lays saved snow back (after `layout`), resampled onto this grid if the slab's size changed. */
@@ -314,7 +319,7 @@ export class Snow {
     // did not cover: a bigger card shows more of the world, and the snow fell there too
     let sum = 0, cnt = 0;
     for (let i = 0; i < q.length; i++) if (q[i] > 0) (sum += q[i]), cnt++;
-    const fresh = cnt ? (sum / cnt) * k : 0;
+    const fresh = s.fresh ?? (cnt ? (sum / cnt) * k : 0);
     // from this slab's coordinates to the saved one's
     const ox = this.x0 - (s.x0 ?? OLD_ORIGIN.x0), oz = this.z0 - (s.z0 ?? OLD_ORIGIN.z0);
     for (let j = 0; j < this.nz; j++)
