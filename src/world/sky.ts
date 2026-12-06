@@ -59,6 +59,9 @@ function sample(r: Ramp, e: number, out: THREE.Color): THREE.Color {
   return out.copy(r[r.length - 1][1]);
 }
 
+/** Low sun: a golden sun, and a sky whose light is a cool lavender against it. */
+const LOW = { sun: new THREE.Color('#ffc078'), sky: new THREE.Color('#b9b4d6') };
+
 const SKY = {
   moon: new THREE.Color('#a9bbe6'),
   /** sunlit grass and earth, as the light they throw back up */
@@ -102,6 +105,7 @@ export class Sky {
    */
   readonly bounce = new THREE.DirectionalLight('#ffffff', 0);
   readonly fill = new THREE.AmbientLight('#ffffff', 0);
+  private lowSky = 0;
   /** How much sun level ground gets, 0..1 (for the light it throws back). */
   sunOnGround = 0;
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
@@ -244,8 +248,11 @@ export class Sky {
     const l = this.light;
     if (sunUp) {
       sample(SUN, e, l.color);
+      // low sun: gold rather than red, and no weaker for being low (the land went dim and brown)
+      const low = 1 - smooth(0.12, 0.34, e);
+      l.color.lerp(LOW.sun, 0.55 * low);
       if (LUM) l.color.lerp(LUM.sun, 0.55 * smooth(0.1, 0.4, e));
-      l.intensity = 2.6 * CONTRAST.sun * strength * (1 - 0.6 * this.overcast);
+      l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * low) * strength * (1 - 0.6 * this.overcast);
     } else {
       l.color.copy(SKY.moon);
       l.intensity = 0.8 * strength;
@@ -257,6 +264,13 @@ export class Sky {
     const h = this.hemi;
     sample(SKYLIGHT, e, h.color).lerp(SKY.overcast, this.overcast * 0.5);
     sample(GROUND, e, h.groundColor);
+    {
+      // at sunrise and sunset the sky's own light stays cool and strong enough to fill the shade
+      const lowSky = smooth(-0.08, 0.02, e) * (1 - smooth(0.12, 0.34, e));
+      h.color.lerp(LOW.sky, 0.6 * lowSky);
+      h.intensity += 1.5 * lowSky;
+      this.lowSky = lowSky;
+    }
     if (LUM) {
       const day = smooth(0.05, 0.35, e) * (1 - this.overcast);
       h.color.lerp(LUM.sky, 0.6 * day);
@@ -272,20 +286,22 @@ export class Sky {
     // the fill carries the afterglow a little past sunset
     sample(FILL, e, this.fill.color).lerp(SKY.overcast, this.overcast * 0.4);
     this.fill.intensity = 0.65 * CONTRAST.fill * smooth(-0.12, 0.14, e);
+    this.fill.intensity += 0.3 * this.lowSky;
 
     // the grade is applied to final (sRGB) colours: keep its factors in sRGB terms, softened by overcast
     // snow on the ground throws the moonlight and the night sky's light back up: everything shadowed is lit
     // from below, the night grade is less deep and a little cooler-blue
     const glow = this.snowGlow * this.night;
     if (glow > 0) {
-      h.intensity += 0.55 * glow;
+      h.intensity += 0.36 * glow;
       h.groundColor.lerp(tmpC.set('#9fb0d8'), 0.6 * glow);
-      if (!sunUp) l.intensity *= 1 + 0.6 * this.snowGlow;
+      if (!sunUp) l.intensity *= 1 + 0.3 * this.snowGlow;
       this.bounce.color.set('#a9b8e0');
       this.bounce.intensity = Math.max(this.bounce.intensity, (sunUp ? 0 : strength) * 0.5 * glow + 0.18 * glow);
-      this.fill.intensity += 0.12 * glow;
+      this.fill.intensity += 0.07 * glow;
     }
-    sample(GRADE, e, tmpC).lerp(WHITE, this.overcast * 0.6 + 0.35 * glow);
+    // (the grade's cast at low sun is halved: with the sun's own colour it made everything brown)
+    sample(GRADE, e, tmpC).lerp(WHITE, Math.min(1, this.overcast * 0.6 + 0.35 * glow + 0.5 * smooth(-0.1, 0.0, e) * (1 - smooth(0.12, 0.34, e))));
     tmpC.getRGB(tmpRGB, THREE.SRGBColorSpace);
     this.grade.setRGB(tmpRGB.r, tmpRGB.g, tmpRGB.b, THREE.LinearSRGBColorSpace);
     this.directLight.copy(l.color).multiplyScalar(l.intensity);
