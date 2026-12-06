@@ -138,7 +138,7 @@ world's zoom and the card's width decide its size, the pan and `viewFor` where i
   bluff's bulk only: a height grid smears a cliff, so the face is a wall of rock columns (`scenery.ts`
   `cliff`), instances like the boulders and solid like them (nav obstacles, body solids).
 - *Budgets*: a window holds what it shows. Scattered things are instanced per window; under `LITE_ZOOM`
-  (0.85) trees and boulders are drawn with their light geometry (a spruce 70 triangles instead of 800: it is
+  (0.85) trees and boulders are drawn with their light geometry (a spruce about 80 triangles instead of 800: it is
   a few dozen pixels tall there); small things have a least zoom (tufts: a share zoom² of them under zoom 1;
   rocks: when they would be under 0.0075 card units); flowers are as many on the card under zoom 1. The
   walkable grid, the snow's grids, the terrain mesh, the clouds, rain and shadows are per window as before
