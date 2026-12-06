@@ -486,7 +486,11 @@ export class Beyond {
     cm.stencilRef = 1;
     cm.stencilFunc = THREE.EqualStencilFunc;
     cm.stencilFail = cm.stencilZFail = cm.stencilZPass = THREE.KeepStencilOp;
-    this.clouds.object.traverse((o) => (o.renderOrder = 2));
+    // (drawn before the slab's clouds, renderOrder 3: further off. Only on the puffs, never on a group: a
+    // group's renderOrder outranks its children's and would put this whole layer after the near clouds)
+    this.clouds.object.traverse((o) => {
+      if ((o as THREE.Points).isPoints) o.renderOrder = 2;
+    });
     this.far.add(this.cloudGroup);
 
     this.patch(groundMat, 'ground');
