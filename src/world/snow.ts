@@ -25,14 +25,14 @@ import * as THREE from 'three';
 import { mat } from './build';
 
 const CELL = 0.016;
-const PCELL = 0.0025;
+const PCELL = 0.0032;
 /** The deepest snow can get (card units; a drift against a wall), ~half his height. */
 export const SNOW_MAX = 0.04;
 /** Depth added per second in the heaviest snowfall, in the open. */
 const ACC = 0.00028;
 const SIM_DT = 0.1;
 /** The layer's grid spacing. */
-const MESH_CELL = 0.005;
+const MESH_CELL = 0.01;
 
 export interface SnowEnv {
   /** 0..1 how hard it snows */

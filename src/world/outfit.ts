@@ -75,18 +75,19 @@ export class Outfit {
     beanie.add(new THREE.Mesh(new THREE.SphereGeometry(R * 0.33, 8, 6).translate(0, R * 1.32, -R * 0.03), m('#efe9dc')));
     this.hats = { cap, brim, beanie };
     for (const h of Object.values(this.hats)) {
-      h.traverse((o) => ((o as THREE.Mesh).castShadow = true));
+      h.traverse((o) => ((o as THREE.Mesh).castShadow = false));
       h.visible = false;
       body.headObject.add(h);
     }
     // the scarf: a loop round the neck and two tails
     this.ring = new THREE.Mesh(new THREE.TorusGeometry(0.07 * H, 0.025 * H, 6, 12), wool);
-    this.ring.castShadow = true;
+    this.ring.castShadow = false;
     this.object.add(this.ring);
     for (let t = 0; t < 2; t++) {
       const segs: Segment[] = [];
       for (let i = 0; i < NODES - 1; i++) {
         const s = new Segment(SEG * 0.7, 0.022 * H, wool, 0.45);
+        s.mesh.castShadow = false;
         segs.push(s);
         this.object.add(s.mesh);
       }

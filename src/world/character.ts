@@ -1672,7 +1672,8 @@ export class Character implements Agent {
       g.add(m);
     }
     this.lanternLight = new THREE.PointLight('#ffb468', 0, 0.2, 1.8);
-    g.add(this.lanternLight);
+    // not on the lantern: the village keeps it always visible (see Village.lights)
+    this.village.lights.add(this.lanternLight);
     g.visible = false;
     this.lantern = g;
     this.object.add(g);
@@ -1714,6 +1715,7 @@ export class Character implements Agent {
     this.lanternVel.addScaledVector(fixed.clone().sub(this.lanternBob), 1 / Math.max(dt, 1e-3));
     this.lanternBob.copy(fixed);
     L.position.copy(this.lanternBob);
+    this.lanternLight!.position.copy(this.lanternBob);
     L.quaternion.setFromUnitVectors(UP, this.tmp.subVectors(hand, this.lanternBob).normalize());
   }
 

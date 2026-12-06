@@ -113,8 +113,10 @@ export class WorldSolids {
     const R = BAR_R * Math.max(0.05, this.bridge.frame.scale.z) + r;
     let hit = false;
     // top and bottom run along x, the sides along y; nearest point on each segment
-    const segs: [number, number, number, number][] = [[-a, -0.5, a, -0.5], [-a, TOP_Y, a, TOP_Y], [-a, -0.5, -a, TOP_Y], [a, -0.5, a, TOP_Y]];
-    for (const [x0, y0, x1, y1] of segs) {
+    // (no arrays made here: this runs for every raindrop and smoke puff)
+    for (let k = 0; k < 4; k++) {
+      const x0 = k < 2 ? -a : k === 2 ? -a : a, x1 = k < 2 ? a : x0;
+      const y0 = k === 1 ? TOP_Y : -0.5, y1 = k === 0 ? -0.5 : TOP_Y;
       const cx = Math.min(Math.max(p.x, Math.min(x0, x1)), Math.max(x0, x1));
       const cy = Math.min(Math.max(p.y, Math.min(y0, y1)), Math.max(y0, y1));
       const n = this.n.set(p.x - cx, p.y - cy, p.z - z);

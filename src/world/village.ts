@@ -173,9 +173,15 @@ export class Village {
     return 1 - 0.45 * THREE.MathUtils.smoothstep(d, 0.004, 0.025);
   }
 
+  /**
+   * Lights the villagers carry (lanterns), always in the scene and always visible (at zero when not
+   * needed): a light appearing or disappearing would recompile every lit material.
+   */
+  readonly lights = new THREE.Group();
+
   /** Everything to add to the bridge surface. */
   get objects(): THREE.Object3D[] {
-    return [...this.people.map((p) => p.object), this.dog.object, this.axe.object, this.stick.object, this.climb.object];
+    return [this.lights, ...this.people.map((p) => p.object), this.dog.object, this.axe.object, this.stick.object, this.climb.object];
   }
 
   get agents(): Agent[] {

@@ -39,6 +39,7 @@ export class Field {
   private s = new THREE.Vector3();
   private p = new THREE.Vector3();
   private lastT = -1;
+  private drawn = '';
   private jitter: number[] = [];
 
   constructor() {
@@ -108,6 +109,10 @@ export class Field {
     // early winter: what was left is ploughed in or rotted, the rows are fallow for next year
     if (this.lastT >= 0 && this.lastT < 0.75 && t >= 0.75) this.rows.fill('fallow');
     this.lastT = t;
+    // nothing changed since last time: nothing to redraw (or upload)
+    const key = `${Math.round(t * 600)}|${this.rows.join()}|${this.progress.map((p) => Math.round(p * 64)).join()}|${this.fromEnd.join()}`;
+    if (key === this.drawn) return;
+    this.drawn = key;
     const grow = this.growth(t), ripe = this.ripe(t);
     const wither = THREE.MathUtils.smoothstep(t, 0.6, 0.72);
     const M = this.m;

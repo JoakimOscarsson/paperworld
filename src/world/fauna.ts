@@ -73,7 +73,8 @@ class Bird {
       this.wings.push(pivot);
     }
     this.object.add(torso, under, this.head, tail, ...this.wings);
-    this.object.traverse((o) => ((o as THREE.Mesh).castShadow = true));
+    // too small to cast a shadow worth drawing
+    this.object.traverse((o) => ((o as THREE.Mesh).castShadow = false));
     this.object.visible = false;
   }
 
@@ -186,7 +187,8 @@ class Beast {
   }
 
   leave(nav: NavGrid, flee = false): void {
-    if (this.state === 'away' || this.state === 'flee') return;
+    // already on the way out (or gone): no new route (this is called every frame while it lasts)
+    if (this.state === 'away' || this.state === 'flee' || (this.state === 'go' && !flee)) return;
     this.state = flee ? 'flee' : 'go';
     if (!this.routeTo(nav, this.exit)) this.hide();
   }

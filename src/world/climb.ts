@@ -58,7 +58,7 @@ export class ClimbScene {
     const unit = new THREE.CylinderGeometry(0.006 * H, 0.006 * H, 1, 5);
     for (let i = 0; i < ROPE_SEGS; i++) {
       const m = new THREE.Mesh(unit, ropeMat);
-      m.castShadow = true;
+      m.castShadow = false;
       m.visible = false;
       this.rope.push(m);
       this.object.add(m);

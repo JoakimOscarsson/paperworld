@@ -48,6 +48,7 @@ export class FallingLeaves {
   private c = new THREE.Color();
   private tmp = new THREE.Vector3();
   private next = 0;
+  private wasLive = true;
 
   constructor() {
     const geo = new THREE.PlaneGeometry(1, 0.7).rotateX(-Math.PI / 2);
@@ -102,6 +103,10 @@ export class FallingLeaves {
       }
     }
     const fall = 0.028, M = this.m;
+    // nothing in the air or on the ground (and nothing was last frame): no work, no upload
+    const live = this.leaves.some((l) => l.live);
+    if (!live && !this.wasLive) return;
+    this.wasLive = live;
     for (let i = 0; i < POOL; i++) {
       const l = this.leaves[i];
       if (!l.live) continue;

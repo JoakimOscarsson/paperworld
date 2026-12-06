@@ -98,6 +98,7 @@ export class Bushes {
   private c = new THREE.Color();
   private lastSeason = 0;
   private wind = { value: new THREE.Vector3() };
+  private drawn = '';
   private time = { value: 0 };
 
   constructor() {
@@ -160,6 +161,7 @@ export class Bushes {
       this.object.add(mesh);
     }
     this.berryMesh.count = this.list.length * BERRIES;
+    this.drawn = '';
   }
 
   /** Something to put in the scene before the first render, so all materials get patched. */
@@ -174,6 +176,9 @@ export class Bushes {
     // a new year: the bushes bear again
     if (s.berries < 0.01 && this.lastSeason >= 0.01) for (const b of this.list) b.left = BERRIES;
     this.lastSeason = s.berries;
+    const key = `${Math.round(s.berries * 64)}|${Math.round(s.berryRipe * 64)}|${Math.round(s.bushFlower * 64)}|${this.list.map((b) => b.left).join()}`;
+    if (key === this.drawn) return;
+    this.drawn = key;
     const green = new THREE.Color('#7da04a'), ripe = new THREE.Color('#b3172a'), white = new THREE.Color('#f6f3ea');
     this.list.forEach((b, i) => {
       const shown = Math.round(BERRIES * s.berries);

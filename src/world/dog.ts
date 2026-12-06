@@ -206,6 +206,10 @@ export class DogBody {
       tail: [0, 1].map((i) => seg(0.1 * this.h * P.tail, (i ? 0.02 : 0.026) * this.h * (P.bushy ? 1.9 : 1), i ? light : coat)),
     };
     this.parts.chest.scale.set(0.9, 1, 1);
+    // small parts cast no shadow (fewer draws in the shadow pass)
+    for (const m of this.parts.paw) m.castShadow = false;
+    head.traverse((o) => ((o as THREE.Mesh).castShadow = false));
+    this.parts.head.children[0].castShadow = true;
   }
 
   get forward(): THREE.Vector3 {

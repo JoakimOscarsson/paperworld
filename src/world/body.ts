@@ -263,6 +263,8 @@ export class Body {
       foot: [0, 1].map(() => seg(FOOT_L, 0.03 * H, boots)),
       handBall: [0, 1].map(() => ball(0.035 * H, skin)),
     };
+    // too small for their shadows to matter: fewer draws in the shadow pass
+    for (const m of [...this.parts.handBall, nose, cap]) m.castShadow = false;
   }
 
   /** Puts him at `pos` facing `heading`, feet planted, with no blending (appearing, or after a relayout). */

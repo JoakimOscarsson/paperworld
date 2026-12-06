@@ -74,9 +74,12 @@ export class Wetness {
           '#include <color_fragment>',
           `#include <color_fragment>
 	// up-facing surfaces catch the rain; walls get some (it blows); undersides stay dry
-	wetTop = smoothstep( -0.1, 0.8, dot( normalize( vWetNormal ), uWetUp ) );
-	wetK = uWet * ( 0.15 + 0.85 * smoothstep( -0.65, 0.5, dot( normalize( vWetNormal ), uWetUp ) ) );
-	diffuseColor.rgb *= 1.0 - ${(0.55 * porosity).toFixed(3)} * wetK;`,
+	if ( uWet > 0.0 ) {
+		float wetUp = dot( normalize( vWetNormal ), uWetUp );
+		wetTop = smoothstep( -0.1, 0.8, wetUp );
+		wetK = uWet * ( 0.15 + 0.85 * smoothstep( -0.65, 0.5, wetUp ) );
+		diffuseColor.rgb *= 1.0 - ${(0.55 * porosity).toFixed(3)} * wetK;
+	}`,
         )
         .replace(
           '#include <roughnessmap_fragment>',
