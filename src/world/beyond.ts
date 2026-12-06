@@ -40,6 +40,42 @@ const AIR = { density: 0.22, height: 4, thin: 0.03, curve: 1.6 };
 const GROUND_END = FAR + 0.6;
 /** Half the plain's width (land units): wide enough to look into it at a slant through the frame. */
 const HALF = 34;
+/** The ground's grid: fine near the paper and in the middle, coarse far off and out at the sides. */
+const NX = 170, NZ = 96;
+const gridX = (j: number) => {
+  const u = (j / NX) * 2 - 1;
+  return Math.sign(u) * Math.pow(Math.abs(u), 2.1) * HALF;
+};
+const gridZ = (i: number) => -GROUND_END * Math.pow(i / NZ, 1.9);
+/**
+ * For culling, the land is cut into bands across the view (each `ROWS` of the grid's rows deep) and each
+ * band into bins side to side (`COLS` of its columns wide). Each frame a band draws only the run of bins the
+ * frame lets the eye see at its depth (one draw call a band, its draw range set to that run), and nothing
+ * if all of it is below or above what the frame shows. Most of the land is off to the sides at any time.
+ */
+const ROWS = 8, COLS = 10;
+const BANDS = NZ / ROWS, BINS = Math.ceil(NX / COLS);
+const BIN_X = Array.from({ length: BINS + 1 }, (_, b) => gridX(Math.min(NX, b * COLS)));
+/** The bin x falls in. */
+const binOf = (x: number) => {
+  let b = 0;
+  while (b < BINS - 1 && x > BIN_X[b + 1]) b++;
+  return b;
+};
+
+/** A band of the land: its depth, how high what is in it reaches, and its two meshes with where each bin starts in them. */
+interface Band {
+  z0: number;
+  z1: number;
+  y0: number;
+  y1: number;
+  ground: THREE.Mesh;
+  /** Where each bin's triangles start in the ground's index (BINS + 1 entries). */
+  gAt: number[];
+  tips: THREE.Mesh;
+  /** Where each bin's tree tips start (vertices, BINS + 1 entries). */
+  tAt: number[];
+}
 
 /**
  * Ridges across the view, one behind another (land units): `z` the crest's distance behind the paper, `h` its
@@ -198,9 +234,11 @@ export class Beyond {
   readonly far = new THREE.Group();
   /** What rises out of the plain as the world unfolds (y scaled by the rise). */
   private land = new THREE.Group();
-  private groundMesh: THREE.Mesh;
-  /** The far woods' tree tips (see `buildFarWoods`). */
-  private farWoods: THREE.Mesh;
+  /** The ground and the far woods' tree tips, band by band (see `BANDS` and `cull`). */
+  private bands: Band[] = [];
+  /** The frame's rectangle (aspect) and the zoom, for the culling. */
+  private aspect = 1.4;
+  private zoom = 1;
   private backdrop: THREE.Mesh;
   private trees: { wood: THREE.InstancedMesh; leaves: THREE.InstancedMesh; items: { x: number; z: number; s: number; w: number; rot: number }[] }[] = [];
   private view: View | null = null;
@@ -260,21 +298,33 @@ export class Beyond {
       inv.copy(this.far.matrixWorld).invert();
       this.uniforms.uViewToBeyond.value.multiplyMatrices(inv, camera.matrixWorld);
       this.uniforms.uBEye.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(inv);
+      this.cull(this.uniforms.uBEye.value);
     };
     this.object.add(sync);
 
     // ── the plain (built for each view: near the paper it follows the landscape)
     const groundMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, flatShading: true, side: THREE.DoubleSide });
-    this.groundMesh = new THREE.Mesh(new THREE.BufferGeometry(), groundMat);
-    this.groundMesh.frustumCulled = false;
-    this.land.add(this.groundMesh);
 
     // ── real trees only near the paper; further off, tree tips scattered through the woods
     this.plantTrees();
     const lineMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
-    this.farWoods = new THREE.Mesh(new THREE.BufferGeometry(), lineMat);
-    this.farWoods.frustumCulled = false;
-    this.land.add(this.farWoods);
+    for (let k = 0; k < BANDS; k++) {
+      const band: Band = {
+        z0: gridZ((k + 1) * ROWS),
+        z1: gridZ(k * ROWS),
+        y0: 0,
+        y1: 0,
+        ground: new THREE.Mesh(new THREE.BufferGeometry(), groundMat),
+        gAt: new Array(BINS + 1).fill(0),
+        tips: new THREE.Mesh(new THREE.BufferGeometry(), lineMat),
+        tAt: new Array(BINS + 1).fill(0),
+      };
+      for (const m of [band.ground, band.tips]) {
+        m.frustumCulled = false;
+        this.land.add(m);
+      }
+      this.bands.push(band);
+    }
     this.buildFarWoods();
 
     // ── the sky, where the ground is lost in the air
@@ -381,21 +431,73 @@ export class Beyond {
         tip(x, crest + (R() - 0.35) * 0.3 * r.w);
       }
     }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    // (facing the viewer, lit as the slopes they stand on are, roughly: up and towards the paper)
-    const n = new Float32Array(pos.length);
-    for (let i = 0; i < n.length; i += 3) n.set([0, 0.75, 0.66], i);
-    geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
-    this.farWoods.geometry.dispose();
-    this.farWoods.geometry = geo;
+    // into the bands, each band's tips in order of their bin (for its draw range)
+    const per = this.bands.map(() => Array.from({ length: BINS }, () => [] as number[]));
+    for (let t = 0; t < pos.length / 9; t++) {
+      const z = pos[t * 9 + 2], x = pos[t * 9 + 6];
+      let k = 0;
+      while (k < BANDS - 1 && z < this.bands[k].z0) k++;
+      per[k][binOf(x)].push(t);
+    }
+    this.bands.forEach((band, k) => {
+      const p: number[] = [], c: number[] = [];
+      band.tAt = [0];
+      for (const bin of per[k]) {
+        for (const t of bin) {
+          for (let v = 0; v < 9; v++) {
+            p.push(pos[t * 9 + v]);
+            c.push(col[t * 9 + v]);
+          }
+          band.y1 = Math.max(band.y1, pos[t * 9 + 7]);
+        }
+        band.tAt.push(p.length / 3);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+      // (facing the viewer, lit as the slopes they stand on are, roughly: up and towards the paper)
+      const n = new Float32Array(p.length);
+      for (let i = 0; i < n.length; i += 3) n.set([0, 0.75, 0.66], i);
+      geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+      band.tips.geometry.dispose();
+      band.tips.geometry = geo;
+    });
+  }
+
+  /**
+   * Each frame, for the eye (in the land's frame): what each band may draw. The frame's left and right
+   * edges, seen from the eye, sweep out planes; at a depth z behind the paper they let through x from
+   * `e.x + (left - e.x)·s` to `e.x + (right - e.x)·s`, s = (e.z - z) / e.z (and likewise for y with the top
+   * and bottom edges). A band draws the run of bins that range covers at either end of it, and nothing if
+   * what stands in it is all below or all above what the frame shows there.
+   */
+  private cull(e: THREE.Vector3): void {
+    const ax = this.aspect / 2 / this.zoom;
+    const yb = (-0.5 - HINGE_Y) / this.zoom, yt = (0.5 - HINGE_Y) / this.zoom;
+    for (const band of this.bands) {
+      let from = 0, to = 0;
+      if (e.z > 1e-3) {
+        const s0 = (e.z - band.z1) / e.z, s1 = (e.z - band.z0) / e.z;
+        const lo = Math.min(e.x + (-ax - e.x) * s0, e.x + (-ax - e.x) * s1) - 0.15;
+        const hi = Math.max(e.x + (ax - e.x) * s0, e.x + (ax - e.x) * s1) + 0.15;
+        const bot = Math.min(e.y + (yb - e.y) * s0, e.y + (yb - e.y) * s1);
+        const top = Math.max(e.y + (yt - e.y) * s0, e.y + (yt - e.y) * s1);
+        if (band.y1 >= bot && band.y0 <= top) {
+          from = binOf(lo);
+          to = binOf(hi) + 1;
+        }
+      }
+      band.ground.geometry.setDrawRange(band.gAt[from], band.gAt[to] - band.gAt[from]);
+      band.tips.geometry.setDrawRange(band.tAt[from], band.tAt[to] - band.tAt[from]);
+    }
   }
 
   /** For a rectangle of this aspect and the slab's window of the landscape. */
   layout(aspect: number, view: View): void {
     this.mask.scale.set(aspect, 1, 1);
     this.far.scale.setScalar(view.zoom);
+    this.aspect = aspect;
+    this.zoom = view.zoom;
     const v = this.view;
     if (v && v.x0 === view.x0 && v.z0 === view.z0) return;
     this.view = view;
@@ -414,17 +516,14 @@ export class Beyond {
   }
 
   private buildGround(view: View): void {
-    // a grid fine near the paper and in the middle, coarse far off and out at the sides
-    const NX = 170, NZ = 96;
     const pos = new Float32Array((NX + 1) * (NZ + 1) * 3);
     const col = new Float32Array((NX + 1) * (NZ + 1) * 3);
     const c = new THREE.Color();
     let n = 0;
     for (let i = 0; i <= NZ; i++) {
-      const z = -GROUND_END * Math.pow(i / NZ, 1.9);
+      const z = gridZ(i);
       for (let j = 0; j <= NX; j++) {
-        const u = (j / NX) * 2 - 1;
-        const x = Math.sign(u) * Math.pow(Math.abs(u), 2.1) * HALF;
+        const x = gridX(j);
         const h = this.heightAt(x, z, view);
         pos.set([x, h, z], n * 3);
         // meadow on the valley floors, woods over the ridges (the canopy's dark green, in patches)
@@ -437,19 +536,43 @@ export class Beyond {
         n++;
       }
     }
-    const idx: number[] = [];
+    // the whole grid's normals (no seams between bands), then each band its own index over the shared
+    // vertices, its triangles in order of their bin (for its draw range)
+    const all: number[] = [];
     for (let i = 0; i < NZ; i++)
       for (let j = 0; j < NX; j++) {
         const a = i * (NX + 1) + j, b = a + 1, d = a + NX + 1, e = d + 1;
-        idx.push(a, b, d, b, e, d);
+        all.push(a, b, d, b, e, d);
       }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setIndex(idx);
-    geo.computeVertexNormals();
-    this.groundMesh.geometry.dispose();
-    this.groundMesh.geometry = geo;
+    const whole = new THREE.BufferGeometry();
+    whole.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    whole.setIndex(all);
+    whole.computeVertexNormals();
+    const P = whole.attributes.position, C = new THREE.BufferAttribute(col, 3), N = whole.attributes.normal;
+    this.bands.forEach((band, k) => {
+      const idx: number[] = [];
+      band.gAt = [0];
+      band.y0 = Infinity;
+      for (let b = 0; b < BINS; b++) {
+        for (let i = k * ROWS; i < (k + 1) * ROWS; i++)
+          for (let j = b * COLS; j < Math.min(NX, (b + 1) * COLS); j++) {
+            const a = i * (NX + 1) + j, bb = a + 1, d = a + NX + 1, e = d + 1;
+            idx.push(a, bb, d, bb, e, d);
+            for (const v of [a, e]) {
+              band.y0 = Math.min(band.y0, pos[v * 3 + 1]);
+              band.y1 = Math.max(band.y1, pos[v * 3 + 1]);
+            }
+          }
+        band.gAt.push(idx.length);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', P);
+      geo.setAttribute('color', C);
+      geo.setAttribute('normal', N);
+      geo.setIndex(idx);
+      band.ground.geometry.dispose();
+      band.ground.geometry = geo;
+    });
   }
 
   private drift = new THREE.Vector2();
