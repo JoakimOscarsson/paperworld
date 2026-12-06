@@ -633,7 +633,7 @@ export function createWorld(): World {
       wetness.update(dt, wetFrom, sun, wind.strength);
       // the year's plants: berries on the bushes, leaves and petals coming down
       const st = seasons.state;
-      bushes.update(st);
+      bushes.update(st, dt, env.wind);
       field.update(seasons.t);
       const nb = leaves.sources.filter((x) => x.kind === 'birch').length;
       leaves.update(

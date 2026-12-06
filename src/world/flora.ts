@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { cyl, mat, rng } from './build';
 import type { SeasonState } from './season';
+import { bushGeometry } from './trees';
 
 const SPRING_COLORS = ['#f4f1e6', '#f7f4ea', '#f2d64b', '#f5e27a', '#e8e4f2'];
 const SUMMER_COLORS = ['#8a5cc7', '#6a7fd6', '#f2d64b', '#d9443a', '#f4f1e6', '#e07ab8', '#f29a3a'];
@@ -96,13 +97,37 @@ export class Bushes {
   private m = new THREE.Matrix4();
   private c = new THREE.Color();
   private lastSeason = 0;
+  private wind = { value: new THREE.Vector3() };
+  private time = { value: 0 };
 
   constructor() {
     Object.assign(this.leafMat.userData, { season: 'bush', leafCell: 650, porosity: 0.35, wetGloss: 0.7 });
+    this.leafMat.vertexColors = true;
+    this.leafMat.flatShading = true;
+    // stems and leaves sway in the wind, the tips most (aBranch, trees.ts)
+    for (const m of [this.leafMat, this.twigMat, this.depth]) {
+      const prev = m.onBeforeCompile;
+      m.onBeforeCompile = (shader, r) => {
+        prev.call(m, shader, r);
+        shader.uniforms.uBushWind = this.wind;
+        shader.uniforms.uBushTime = this.time;
+        shader.vertexShader = shader.vertexShader
+          .replace('void main() {', 'attribute vec2 aBranch;\nuniform vec3 uBushWind;\nuniform float uBushTime;\nvoid main() {')
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+	float bw = aBranch.y * aBranch.y;
+	float bt = uBushTime * 3.1 + aBranch.x;
+	transformed += ( uBushWind * ( 0.6 + 0.4 * sin( bt ) ) * 0.06 + vec3( 0.0, sin( bt * 1.7 ) * 0.0008, 0.0 ) * length( uBushWind ) * 8.0 ) * bw;`,
+          );
+      };
+      const key = m.customProgramCacheKey.bind(m);
+      m.customProgramCacheKey = () => key() + '|bushWind';
+    }
     Object.assign(this.depth.userData, { season: 'bush', leafCell: 650 });
     const berryMat = mat('#ffffff', { roughness: 0.35 });
     berryMat.userData.porosity = 0.1;
-    this.berryMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.0017, 6, 4), berryMat, 8 * BERRIES);
+    this.berryMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.0012, 6, 4), berryMat, 8 * BERRIES);
     this.berryMesh.count = 0;
     this.berryMesh.frustumCulled = false;
     this.berryMesh.castShadow = true;
@@ -114,26 +139,15 @@ export class Bushes {
   layout(points: THREE.Vector3[]): void {
     const R = rng(23);
     const leaves: THREE.BufferGeometry[] = [], twigs: THREE.BufferGeometry[] = [];
-    this.list = points.slice(0, 8).map((at) => {
-      const r = 0.017 + R() * 0.006, h = 0.022 + R() * 0.008;
-      // a mound of leafy lumps over a few twigs
-      for (let k = 0; k < 6; k++) {
-        const a = R() * 6.28, d = R() * r * 0.55;
-        const g = new THREE.IcosahedronGeometry(1, 1).scale(r * (0.5 + R() * 0.25), h * (0.45 + R() * 0.2), r * (0.5 + R() * 0.25));
-        g.translate(at.x + Math.cos(a) * d, at.y + h * (0.45 + R() * 0.25), at.z + Math.sin(a) * d);
-        leaves.push(g.toNonIndexed());
-      }
-      for (let k = 0; k < 7; k++) {
-        const a = R() * 6.28, len = h * (0.8 + R() * 0.4);
-        const g = cyl(0.0004, 0.0008, len, 4).translate(0, len / 2, 0).rotateZ(0.35 + R() * 0.5).rotateY(a).translate(at.x, at.y, at.z);
-        twigs.push(g.toNonIndexed());
-      }
-      const berries: THREE.Vector3[] = [];
-      for (let k = 0; k < BERRIES; k++) {
-        const a = R() * 6.28, up = 0.2 + R() * 0.55;
-        berries.push(new THREE.Vector3(at.x + Math.cos(a) * r * 0.85 * Math.cos(up * 1.2), at.y + h * (0.25 + up * 0.6), at.z + Math.sin(a) * r * 0.85 * Math.cos(up * 1.2)));
-      }
-      return { at: at.clone(), r, berries, left: BERRIES };
+    this.list = points.slice(0, 8).map((at, n) => {
+      // springy stems fanning out and arching over, leaf pads along them, berries hanging under (trees.ts)
+      const size = 0.024 + R() * 0.008;
+      const g = bushGeometry(at, size, 301 + n * 17);
+      leaves.push(g.leaves);
+      twigs.push(g.wood);
+      const berries = g.berries.slice(0, BERRIES);
+      while (berries.length < BERRIES) berries.push(berries[berries.length % Math.max(1, g.berries.length)]?.clone().add(new THREE.Vector3((R() - 0.5) * 0.004, 0, (R() - 0.5) * 0.004)) ?? at.clone());
+      return { at: at.clone(), r: size * 0.9, berries, left: BERRIES };
     });
     for (const mesh of [this.leafMesh, this.twigMesh]) if (mesh) (this.object.remove(mesh), mesh.geometry.dispose());
     this.leafMesh = this.twigMesh = null;
@@ -154,7 +168,9 @@ export class Bushes {
   }
 
   /** Berries (and before them, flowers) as the season has them, less those picked. */
-  update(s: SeasonState): void {
+  update(s: SeasonState, dt = 0, wind?: THREE.Vector3): void {
+    this.time.value += dt;
+    if (wind) this.wind.value.copy(wind);
     // a new year: the bushes bear again
     if (s.berries < 0.01 && this.lastSeason >= 0.01) for (const b of this.list) b.left = BERRIES;
     this.lastSeason = s.berries;

@@ -229,24 +229,27 @@ export function birchTree(seed: number): TreeGeo {
 export function bushGeometry(at: THREE.Vector3, size: number, seed: number): { wood: THREE.BufferGeometry; leaves: THREE.BufferGeometry; berries: THREE.Vector3[] } {
   const R = rng(seed);
   const wood: THREE.BufferGeometry[] = [], leaves: THREE.BufferGeometry[] = [], berries: THREE.Vector3[] = [];
-  const n = 10 + Math.floor(R() * 4);
+  const n = 11 + Math.floor(R() * 4);
   for (let i = 0; i < n; i++) {
     const a = (i / n) * 6.28 + R() * 0.5;
-    const lean = 0.25 + R() * 0.55;
-    const len = size * (0.9 + R() * 0.5);
-    const root = at.clone().add(new THREE.Vector3(Math.cos(a) * size * 0.08, 0, Math.sin(a) * size * 0.08));
+    // a dome: stems rise steeply, then arch out and over
+    const lean = 0.15 + R() * 0.45;
+    const height = size * (1.1 + R() * 0.5) * (1 - 0.4 * lean);
+    const root = at.clone().add(new THREE.Vector3(Math.cos(a) * size * 0.1, 0, Math.sin(a) * size * 0.1));
     const out = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
-    const p1 = root.clone().addScaledVector(out, len * Math.sin(lean) * 0.5).add(new THREE.Vector3(0, len * Math.cos(lean) * 0.6, 0));
-    const p2 = p1.clone().addScaledVector(out, len * 0.45).add(new THREE.Vector3(0, len * 0.05, 0));
+    const p1 = root.clone().addScaledVector(out, height * Math.sin(lean) * 0.6).add(new THREE.Vector3(0, height, 0));
+    const p2 = p1.clone().addScaledVector(out, size * (0.35 + R() * 0.2)).add(new THREE.Vector3(0, -size * 0.25, 0));
+    const len = height + size * 0.5;
     const ph = R() * 6.28;
-    wood.push(tag(limb(root, p1, size * 0.03, size * 0.02, 3), root, len, ph));
-    wood.push(tag(limb(p1, p2, size * 0.02, size * 0.01, 3), root, len, ph));
+    wood.push(tag(limb(root, p1, size * 0.03, size * 0.018, 3), root, len, ph));
+    wood.push(tag(limb(p1, p2, size * 0.018, size * 0.008, 3), root, len, ph));
     for (let j = 0; j < 4; j++) {
-      const u = 0.35 + j * 0.2;
-      const pt = new THREE.Vector3().lerpVectors(root, p1, Math.min(1, u * 1.6)).lerp(p2, Math.max(0, u * 1.6 - 1) * 0.6);
-      pt.add(new THREE.Vector3((R() - 0.5) * size * 0.25, (R() - 0.2) * size * 0.15, (R() - 0.5) * size * 0.25));
-      leaves.push(tag(pad(pt, size * (0.22 + R() * 0.12), size * 0.12, 0.75 + R() * 0.35, new THREE.Vector3(-out.z, 0, out.x), (R() - 0.5) * 0.8, R, 5), root, len, ph, 0.2));
-      if (j >= 1 && berries.length < 16) berries.push(pt.clone().add(new THREE.Vector3(0, -size * 0.09, 0)));
+      const u = 0.45 + j * 0.2;
+      const pt = u <= 1 ? new THREE.Vector3().lerpVectors(root, p1, u) : new THREE.Vector3().lerpVectors(p1, p2, (u - 1) / 0.6);
+      pt.add(new THREE.Vector3((R() - 0.5) * size * 0.2, (R() - 0.3) * size * 0.12, (R() - 0.5) * size * 0.2)).addScaledVector(out, size * 0.12);
+      leaves.push(tag(pad(pt, size * (0.2 + R() * 0.1), size * 0.11, 0.75 + R() * 0.35, new THREE.Vector3(-out.z, 0, out.x), (R() - 0.5) * 0.9, R, 5), root, len, ph, 0.2));
+      // berries hang on the outside, under the leaves
+      if (j >= 1 && berries.length < 24) berries.push(pt.clone().addScaledVector(out, size * 0.2).add(new THREE.Vector3(0, -size * 0.06, 0)));
     }
   }
   return { wood: mergeGeometries(wood)!, leaves: mergeGeometries(leaves)!, berries };
