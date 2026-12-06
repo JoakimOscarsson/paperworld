@@ -796,7 +796,10 @@ export function createWorld(): World {
     // (the sky light is pale: overhead it is drawn deeper, away from the haze, less so under cloud)
     beyondZenith.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b).lerp(beyondHorizon, -1.4 * (1 - Math.max(sky.cover, clouds.overcast)));
     beyondZenith.setRGB(Math.max(0, beyondZenith.r), Math.max(0, beyondZenith.g), Math.min(1, beyondZenith.b));
-    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w });
+    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night, start: paper.haze.w,
+      season: seasons.state, snow: Math.min(1, snow.mean / 0.005), wet: wetness.ground.value,
+      cover: clouds.shown, overcast: clouds.overcast, rain: rainFelt, snowing: rain.snow,
+    });
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;

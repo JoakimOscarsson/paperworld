@@ -25,6 +25,7 @@ import * as THREE from 'three';
 import { rng } from './build';
 import { fbm, ground, INSET, PALETTE, smooth, type View } from './terrain';
 import { birchTreeLite, pineTreeLite, spruceTreeLite, type TreeGeo } from './trees';
+import type { SeasonState } from './season';
 
 /** Where the soil's top meets the paper (card units): the slab's hinge. */
 const HINGE_Y = -0.5 + INSET;
@@ -120,6 +121,10 @@ function plain(x: number, z: number): number {
 
 /** The woods' colour seen from afar (as the trees' own greens, two shades). */
 const CANOPY = [new THREE.Color('#3a5433'), new THREE.Color('#44603a')];
+/** The seasons out here: conifers in hard cold, birch crowns in leaf and bare (linear). */
+const WINTER_WOODS = new THREE.Color(0.86, 0.9, 0.94);
+const BIRCH_GREEN = new THREE.Color('#8ca552');
+const BIRCH_BARE = new THREE.Color('#8a7f74');
 
 /**
  * Where the woods are (0 meadow .. 1 woods): big patches of forest and open meadow from low-frequency noise,
@@ -178,6 +183,44 @@ function noiseTexture(size = 256): THREE.DataTexture {
   return t;
 }
 
+/** What a material out here is, for what the seasons do to it (`patch`). */
+type Kind = 'ground' | 'tips' | 'leaves' | 'birch' | 'wood' | 'sky';
+/** How a kind says what it is to the shader: woods (0..1) and birch (0..1), or its own attribute. */
+const KIND_VERTEX: Record<Kind, string> = {
+  ground: 'vKind = aKind;',
+  tips: 'vKind = aKind;',
+  leaves: 'vKind = vec2( 1.0, 0.0 );',
+  birch: 'vKind = vec2( 1.0, 1.0 );',
+  wood: 'vKind = vec2( 0.0, 0.0 );',
+  sky: 'vKind = vec2( 0.0 );',
+};
+
+/**
+ * The time of year, snow, wet and the clouds' shade, per vertex (the facets are big enough that nobody sees
+ * the difference, and it is a fraction of the work per pixel): meadows take the grass's seasonal tint, woods
+ * theirs; birches among them leaf, turn and go bare; snow lies on what faces up (a little on the trees);
+ * wet darkens; the clouds' shade drifts over.
+ */
+const SEASON_VERTEX = /* glsl */ `
+uniform sampler2D uBNoise;
+uniform vec3 uBMeadow;
+uniform vec3 uBWoods;
+uniform vec4 uBBirch;
+uniform float uBSnow;
+uniform float uBWet;
+uniform float uBShade;
+uniform vec2 uBCloudDrift;
+varying vec4 vSeason;
+varying vec2 vSnowBirch;
+void beyondSeasonV( vec3 at, float up ) {
+	float n = texture2D( uBNoise, at.xz * 0.8 ).r;
+	float snow = uBSnow * max( smoothstep( 0.55, 0.85, up + ( n - 0.5 ) * 0.5 ) * mix( 1.0, 0.7, vKind.x ), 0.4 * vKind.x * step( 0.45, n ) );
+	float shade = smoothstep( 0.5, 0.66, texture2D( uBNoise, at.xz * 0.045 + uBCloudDrift * 1.7 ).r );
+	vSeason = vec4( mix( uBMeadow, uBWoods, vKind.x ), ( 1.0 - 0.2 * uBWet * ( 1.0 - snow ) ) * ( 1.0 - uBShade * shade ) );
+	vSnowBirch = vec2( snow, vKind.x * vKind.y * uBBirch.a );
+}
+`;
+
 const GLSL_COMMON = /* glsl */ `
 uniform vec3 uBEye;
 uniform vec4 uBAirK;
@@ -190,15 +233,46 @@ uniform vec2 uBDrift;
 uniform float uBAir;
 uniform float uBStart;
 uniform sampler2D uBNoise;
+uniform vec3 uBMeadow;
+uniform vec3 uBWoods;
+uniform vec4 uBBirch;
+uniform float uBSnow;
+uniform float uBWet;
+uniform float uBShade;
+uniform vec4 uBClouds;
+uniform vec2 uBCloudDrift;
 varying vec3 vBeyond;
+varying vec2 vKind;
 // the sky in a direction (as on screen, sRGB): haze at the horizon, the sky's colour overhead, a glow round the sun
 vec3 beyondSky( vec3 dir ) {
 	float e = dot( dir, uBUp );
 	vec3 c = mix( uBHorizon, uBZenith, smoothstep( -0.02, 0.6, e ) );
 	float s = max( dot( dir, uBSun ), 0.0 );
-	return c + uBSunCol * ( 0.55 * pow( s, 60.0 ) + 0.18 * pow( s, 7.0 ) );
+	c += uBSunCol * ( 0.55 * pow( s, 60.0 ) + 0.18 * pow( s, 7.0 ) ) * ( 1.0 - uBClouds.y );
+	// stars on clear nights (a hash of the direction: no texture)
+	vec3 sd = floor( dir * 320.0 );
+	float star = step( 0.9986, fract( sin( dot( sd, vec3( 12.9898, 78.233, 37.719 ) ) ) * 43758.5453 ) );
+	c += star * uBClouds.w * smoothstep( 0.04, 0.3, e ) * ( 1.0 - uBClouds.y ) * 0.85;
+	// clouds painted on the sky: the noise seen on a layer overhead (thinning to the horizon), as many as the
+	// cover asks for, lit grey by the sky's own light, whiter towards the sun, darker for rain; overcast closes
+	// them into one grey deck
+	vec2 q = dir.xz / max( e, 0.06 ) * 0.22 + uBCloudDrift;
+	float n = 0.65 * texture2D( uBNoise, q ).r + 0.35 * texture2D( uBNoise, q * 2.7 + 0.4 ).g;
+	float k = smoothstep( 0.78 - 0.6 * uBClouds.x, 0.9 - 0.6 * uBClouds.x, n ) * smoothstep( 0.0, 0.2, e );
+	k = max( k, uBClouds.y * smoothstep( - 0.1, 0.08, e ) );
+	float lum = dot( uBHorizon, vec3( 0.3333 ) );
+	vec3 cloud = vec3( lum * 1.06 ) * mix( 1.0, 0.55, uBClouds.z ) * mix( 0.92, 1.0, n ) + uBSunCol * 0.45 * pow( s, 4.0 );
+	return mix( c, cloud, k * 0.92 );
 }
-// the air between the paper and this point, over its colour (as on screen)
+// the time of year, snow and wet on its colour (worked out per vertex: SEASON_VERTEX)
+varying vec4 vSeason;
+varying vec2 vSnowBirch;
+void beyondSeason( inout vec3 c ) {
+	c *= vSeason.rgb;
+	c = mix( c, uBBirch.rgb, vSnowBirch.y );
+	c = mix( c, vec3( 0.86, 0.88, 0.92 ), vSnowBirch.x );
+	c *= vSeason.a;
+}// the air between the paper and this point, over its colour (as on screen)
 vec3 beyondAir( vec3 col ) {
 	vec3 ray = vBeyond - uBEye;
 	float len = length( ray );
@@ -257,13 +331,26 @@ export class Beyond {
     /** How thick the air is over all (dev: 0 clear .. 1 as designed .. more). */
     uBAir: { value: 1 },
     uBNoise: { value: noiseTexture() },
+    /** The time of year's tint on meadows and on woods (linear, multiplied in). */
+    uBMeadow: { value: new THREE.Color(1, 1, 1) },
+    uBWoods: { value: new THREE.Color(1, 1, 1) },
+    /** The birches' crowns now (linear) and how much of them shows. */
+    uBBirch: { value: new THREE.Vector4(0.5, 0.6, 0.3, 0.85) },
+    /** How much snow lies (0..1), how wet the ground is. */
+    uBSnow: { value: 0 },
+    uBWet: { value: 0 },
+    /** How dark the clouds' shade is where it falls. */
+    uBShade: { value: 0 },
+    /** The sky: cloud cover, overcast, how rainy (dark) the clouds are, how much of the night's stars show. */
+    uBClouds: { value: new THREE.Vector4() },
+    uBCloudDrift: { value: new THREE.Vector2() },
   };
   /** How thick the haze is (1 = as designed). */
   get air(): number {
-    return this.uniforms.uBAir.value;
+    return this.airDev;
   }
   set air(v: number) {
-    this.uniforms.uBAir.value = v;
+    this.airDev = v;
   }
 
   constructor() {
@@ -334,9 +421,10 @@ export class Beyond {
     this.backdrop.frustumCulled = false;
     this.far.add(this.backdrop);
 
-    for (const m of [groundMat, lineMat, sky, ...this.trees.flatMap((t) => [t.wood.material as THREE.Material, t.leaves.material as THREE.Material])]) {
-      this.patch(m, m === sky ? 'sky' : 'solid');
-    }
+    this.patch(groundMat, 'ground');
+    this.patch(lineMat, 'tips');
+    this.patch(sky, 'sky');
+    for (const t of this.trees) for (const m of [t.wood.material, t.leaves.material] as THREE.Material[]) this.patch(m, m.userData.beyond as Kind);
     // (drawn after the slab and everything else in front of the paper: what they hide is never shaded)
     this.far.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) o.renderOrder = 500;
@@ -380,6 +468,8 @@ export class Beyond {
       const list = items[sp];
       const wood = new THREE.InstancedMesh(geos[sp].wood, new THREE.MeshStandardMaterial({ color: bark[sp], roughness: 0.9, flatShading: true }), list.length);
       const leaves = new THREE.InstancedMesh(geos[sp].leaves, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.95, flatShading: true }), list.length);
+      (wood.material as THREE.Material).userData.beyond = 'wood';
+      (leaves.material as THREE.Material).userData.beyond = sp === 'birch' ? 'birch' : 'leaves';
       list.forEach((it, i) => leaves.setColorAt(i, it.c));
       for (const m of [wood, leaves]) {
         m.frustumCulled = false;
@@ -406,7 +496,7 @@ export class Beyond {
    */
   private buildFarWoods(): void {
     const R = rng(907);
-    const pos: number[] = [], col: number[] = [];
+    const pos: number[] = [], col: number[] = [], birch: number[] = [];
     const c = new THREE.Color();
     const reach = (z: number) => 0.9 + 1.6 * -z;
     const tip = (x: number, z: number) => {
@@ -418,6 +508,8 @@ export class Beyond {
       pos.push(x - tw / 2, y, z, x + tw / 2, y, z, x + lean, y + th, z);
       c.copy(CANOPY[R() < 0.5 ? 0 : 1]).offsetHSL((R() - 0.5) * 0.02, (R() - 0.5) * 0.12, (R() - 0.5) * 0.08);
       for (let v = 0; v < 3; v++) col.push(c.r, c.g, c.b);
+      // (one in five a birch: rounder, the season's colours)
+      birch.push(R() < 0.2 ? 1 : 0);
     };
     for (let i = 0; i < 42000; i++) {
       const z = -1.2 - (FAR - 1.2) * R();
@@ -440,7 +532,7 @@ export class Beyond {
       per[k][binOf(x)].push(t);
     }
     this.bands.forEach((band, k) => {
-      const p: number[] = [], c: number[] = [];
+      const p: number[] = [], c: number[] = [], kd: number[] = [];
       band.tAt = [0];
       for (const bin of per[k]) {
         for (const t of bin) {
@@ -448,6 +540,7 @@ export class Beyond {
             p.push(pos[t * 9 + v]);
             c.push(col[t * 9 + v]);
           }
+          for (let v = 0; v < 3; v++) kd.push(1, birch[t]);
           band.y1 = Math.max(band.y1, pos[t * 9 + 7]);
         }
         band.tAt.push(p.length / 3);
@@ -455,6 +548,7 @@ export class Beyond {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(p, 3));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(c, 3));
+      geo.setAttribute('aKind', new THREE.Float32BufferAttribute(kd, 2));
       // (facing the viewer, lit as the slopes they stand on are, roughly: up and towards the paper)
       const n = new Float32Array(p.length);
       for (let i = 0; i < n.length; i += 3) n.set([0, 0.75, 0.66], i);
@@ -518,6 +612,7 @@ export class Beyond {
   private buildGround(view: View): void {
     const pos = new Float32Array((NX + 1) * (NZ + 1) * 3);
     const col = new Float32Array((NX + 1) * (NZ + 1) * 3);
+    const kind = new Float32Array((NX + 1) * (NZ + 1) * 2);
     const c = new THREE.Color();
     let n = 0;
     for (let i = 0; i <= NZ; i++) {
@@ -533,6 +628,8 @@ export class Beyond {
         const wood = woodsAt(x, z);
         c.lerp(g > 0.5 ? CANOPY[0] : CANOPY[1], wood * 0.9);
         col.set([c.r, c.g, c.b], n * 3);
+        // (woods, and whether there are birches among them here: patches of them)
+        kind.set([wood, smooth(0.25, 0.4, fbm(x * 2.1 + 3, z * 2.1 - 5))], n * 2);
         n++;
       }
     }
@@ -548,7 +645,7 @@ export class Beyond {
     whole.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     whole.setIndex(all);
     whole.computeVertexNormals();
-    const P = whole.attributes.position, C = new THREE.BufferAttribute(col, 3), N = whole.attributes.normal;
+    const P = whole.attributes.position, C = new THREE.BufferAttribute(col, 3), N = whole.attributes.normal, K = new THREE.BufferAttribute(kind, 2);
     this.bands.forEach((band, k) => {
       const idx: number[] = [];
       band.gAt = [0];
@@ -569,6 +666,7 @@ export class Beyond {
       geo.setAttribute('position', P);
       geo.setAttribute('color', C);
       geo.setAttribute('normal', N);
+      geo.setAttribute('aKind', K);
       geo.setIndex(idx);
       band.ground.geometry.dispose();
       band.ground.geometry = geo;
@@ -576,6 +674,9 @@ export class Beyond {
   }
 
   private drift = new THREE.Vector2();
+  private cloudDrift = new THREE.Vector2();
+  /** The dev slider's thickness of the air (the weather's comes on top). */
+  private airDev = 1;
   private tmpC = new THREE.Color();
 
   /**
@@ -584,7 +685,7 @@ export class Beyond {
    * direct light (linear); `wind` the wind in card space; `night` 0..1; `start` how thick the slab's haze is
    * at its back edge (paper.ts), where the air out here takes over.
    */
-  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number }): void {
+  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; season: SeasonState; snow: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
     this.land.scale.y = Math.max(1e-3, o.rise);
     const u = this.uniforms;
     u.uBHorizon.value.set(o.horizon.r, o.horizon.g, o.horizon.b);
@@ -600,13 +701,33 @@ export class Beyond {
     this.drift.y -= o.wind.z * 0.02 * dt;
     u.uBDrift.value.copy(this.drift);
     u.uBStart.value = o.start;
+    // the time of year: the grass's own tint on the meadows; the conifers a little duller in the cold; the
+    // birches' crowns from green through their autumn colour to bare twigs
+    const st = o.season;
+    u.uBMeadow.value.copy(st.grassTint);
+    u.uBWoods.value.setRGB(1, 1, 1).lerp(WINTER_WOODS, st.cold);
+    this.tmpC.copy(BIRCH_GREEN).lerp(st.birchTurnColor, st.birchTurn);
+    const b = this.tmpC.lerp(BIRCH_BARE, 1 - st.birchLeaf);
+    u.uBBirch.value.set(b.r, b.g, b.b, 0.85);
+    u.uBSnow.value = o.snow;
+    u.uBWet.value = o.wet;
+    // the sky's clouds as the world's own (cover, overcast, how rainy); clear nights show their stars
+    u.uBClouds.value.set(o.cover, o.overcast, o.rain, smooth(0.5, 0.9, o.night) * (1 - smooth(0.3, 0.7, o.cover)));
+    this.cloudDrift.x -= (o.wind.x * 0.012 + 0.0015) * dt;
+    this.cloudDrift.y -= o.wind.z * 0.012 * dt;
+    u.uBCloudDrift.value.copy(this.cloudDrift);
+    // the clouds' shade drifting over the land, by day under broken cloud (not overcast: all is shade then)
+    u.uBShade.value = 0.32 * smooth(0.1, 0.5, o.cover) * (1 - o.overcast) * (1 - o.night);
+    // the air thickens in rain and snow and under a closed sky: the far ridges go first
+    u.uBAir.value = this.airDev * (1 + 1.6 * o.rain * (1 + 0.6 * o.snowing) + 0.5 * o.overcast);
   }
 
   /**
-   * The air into a material, before the world's own last step (paper.ts): `solid` things out here are seen
-   * through it; the `sky` is the backdrop's colour, seen through it the same way.
+   * The air into a material, before the world's own last step (paper.ts): what stands out here is seen
+   * through it, the `sky` is the backdrop's colour (with its clouds and stars) seen through it the same way;
+   * all but the sky take the time of year, snow and wet first (`beyondSeason`, on the colour before lighting).
    */
-  private patch(m: THREE.Material, kind: 'solid' | 'sky'): void {
+  private patch(m: THREE.Material, kind: Kind): void {
     // only through the window
     m.stencilWrite = true;
     m.stencilRef = 1;
@@ -614,15 +735,25 @@ export class Beyond {
     m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp;
     // (the slab's haze towards the paper is for the slab; out here this air takes over)
     m.userData.noHaze = true;
+    const attr = kind === 'ground' || kind === 'tips';
     m.onBeforeCompile = (shader) => {
       Object.assign(shader.uniforms, this.uniforms);
       shader.vertexShader = shader.vertexShader
-        .replace('void main() {', 'uniform mat4 uViewToBeyond;\nvarying vec3 vBeyond;\nvoid main() {')
-        .replace('#include <fog_vertex>', '#include <fog_vertex>\n\tvBeyond = ( uViewToBeyond * vec4( mvPosition.xyz, 1.0 ) ).xyz;');
+        .replace(
+          'void main() {',
+          'uniform mat4 uViewToBeyond;\nvarying vec3 vBeyond;\nvarying vec2 vKind;\n' + (attr ? 'attribute vec2 aKind;\n' : '') + (kind === 'sky' ? 'varying vec4 vSeason;\nvarying vec2 vSnowBirch;\n' : SEASON_VERTEX) + 'void main() {\n\t' + KIND_VERTEX[kind],
+        )
+        .replace(
+          '#include <fog_vertex>',
+          '#include <fog_vertex>\n\tvBeyond = ( uViewToBeyond * vec4( mvPosition.xyz, 1.0 ) ).xyz;' +
+            // (which way the surface faces, in the land's frame: up is y; a tree tip faces the paper)
+            (kind === 'sky' ? '' : '\n\tbeyondSeasonV( vBeyond, ' + (kind === 'tips' ? '0.0' : 'abs( normalize( mat3( uViewToBeyond ) * transformedNormal ).y )') + ' );'),
+        );
       const body = (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') + '\tgl_FragColor.rgb = beyondAir( gl_FragColor.rgb );\n';
       shader.fragmentShader = shader.fragmentShader
         .replace('void main() {', GLSL_COMMON + '\nvoid main() {')
         .replace('#include <dithering_fragment>', body + '#include <dithering_fragment>');
+      if (kind !== 'sky') shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n\tbeyondSeason( diffuseColor.rgb );');
     };
     m.customProgramCacheKey = () => 'beyond-' + kind;
   }
