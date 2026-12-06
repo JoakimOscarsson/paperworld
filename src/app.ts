@@ -14,9 +14,10 @@ interface AppSettings {
   camRes: string;
   capture: CaptureMode;
   procW: number;
+  mirror: boolean;
 }
 const SETTINGS_KEY = 'app-settings';
-const defaults: AppSettings = { deviceId: '', camRes: '1280x720', capture: 'gpu', procW: 640 };
+const defaults: AppSettings = { deviceId: '', camRes: '1280x720', capture: 'gpu', procW: 640, mirror: true };
 const settings: AppSettings = { ...defaults };
 try {
   Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}'));
@@ -234,6 +235,14 @@ for (const key of ['deviceId', 'camRes', 'capture', 'procW'] as const) {
     else pipe.reset();
   });
 }
+const mirrorEl = $<HTMLInputElement>('s-mirror');
+mirrorEl.checked = settings.mirror;
+stage.classList.toggle('mirror', settings.mirror);
+mirrorEl.addEventListener('change', () => {
+  settings.mirror = mirrorEl.checked;
+  stage.classList.toggle('mirror', settings.mirror);
+  save();
+});
 $('calibrate').addEventListener('click', () => {
   close(settingsPanel);
   startCalibration();
