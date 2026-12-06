@@ -87,6 +87,8 @@ export class Sky {
   hours = 14;
   /** Time of year (season.ts), for the sun's path. */
   year = 0.3;
+  /** How much snow lies about (0..1): a snowy night is bright under the moon and the sky. */
+  snowGlow = 0;
   /** 0..1: rain clouds dim the sun and its bounce and grey the sky (set by the world from the rain). */
   overcast = 0;
   /** For things lit by the sky without lights of their own (clouds): direct light colour × intensity, and the
@@ -185,7 +187,18 @@ export class Sky {
     this.fill.intensity = 0.65 * smooth(-0.12, 0.14, e);
 
     // the grade is applied to final (sRGB) colours: keep its factors in sRGB terms, softened by overcast
-    sample(GRADE, e, tmpC).lerp(WHITE, this.overcast * 0.6);
+    // snow on the ground throws the moonlight and the night sky's light back up: everything shadowed is lit
+    // from below, the night grade is less deep and a little cooler-blue
+    const glow = this.snowGlow * this.night;
+    if (glow > 0) {
+      h.intensity += 0.55 * glow;
+      h.groundColor.lerp(tmpC.set('#9fb0d8'), 0.6 * glow);
+      if (!sunUp) l.intensity *= 1 + 0.6 * this.snowGlow;
+      this.bounce.color.set('#a9b8e0');
+      this.bounce.intensity = Math.max(this.bounce.intensity, (sunUp ? 0 : strength) * 0.5 * glow + 0.18 * glow);
+      this.fill.intensity += 0.12 * glow;
+    }
+    sample(GRADE, e, tmpC).lerp(WHITE, this.overcast * 0.6 + 0.35 * glow);
     tmpC.getRGB(tmpRGB, THREE.SRGBColorSpace);
     this.grade.setRGB(tmpRGB.r, tmpRGB.g, tmpRGB.b, THREE.LinearSRGBColorSpace);
     this.directLight.copy(l.color).multiplyScalar(l.intensity);

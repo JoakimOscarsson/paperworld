@@ -41,7 +41,61 @@ export interface Agent {
   shape(): SolidShape | null;
 }
 
+/**
+ * Something that happens now and then, not all the time: checked every few seconds while `when` holds, it
+ * starts with `chance` per check, lasts `span` seconds (or until ended) and can not come back for `rest`.
+ */
+interface EventDef {
+  name: string;
+  chance: number;
+  span: number;
+  rest: number;
+  when: (v: Village) => boolean;
+}
+
 export class Village {
+  /** Seconds since the village was laid out. */
+  clock = 0;
+  private events = new Map<string, { until: number; next: number }>();
+  private eventDefs: EventDef[] = [];
+  private eventCheck = 0;
+  /** Conditions the world knows (set each frame): daylight, snow, rain, night. */
+  readonly world = { day: 1, night: 0, rain: 0, snow: 0, overcast: 0 };
+
+  /** Registers something that happens now and then. */
+  addEvent(def: EventDef): void {
+    this.eventDefs.push(def);
+  }
+  /** Whether an event is on now. */
+  event(name: string): boolean {
+    const e = this.events.get(name);
+    return !!e && this.clock < e.until;
+  }
+  /** Starts an event now (debug, or when something else sets it off). */
+  startEvent(name: string, span?: number): void {
+    const d = this.eventDefs.find((x) => x.name === name);
+    this.events.set(name, { until: this.clock + (span ?? d?.span ?? 60), next: this.clock + (span ?? d?.span ?? 60) + (d?.rest ?? 60) });
+  }
+  endEvent(name: string): void {
+    const e = this.events.get(name);
+    if (e && this.clock < e.until) e.until = this.clock;
+  }
+  /** Events on now, for the debug view. */
+  get activeEvents(): string[] {
+    return [...this.events].filter(([, e]) => this.clock < e.until).map(([n]) => n);
+  }
+  private rollEvents(dt: number): void {
+    this.eventCheck -= dt;
+    if (this.eventCheck > 0) return;
+    this.eventCheck = 5;
+    for (const d of this.eventDefs) {
+      const e = this.events.get(d.name);
+      if (e && (this.clock < e.until || this.clock < e.next)) continue;
+      if (!d.when(this) || Math.random() > d.chance) continue;
+      this.startEvent(d.name);
+    }
+  }
+
   readonly nav = new NavGrid();
   readonly people: Character[];
   readonly dog: Dog;
@@ -74,6 +128,8 @@ export class Village {
 
   constructor() {
     this.people = [new Character(this, 'Tor', LOOKS[0]), new Character(this, 'Ylva', LOOKS[1])];
+    // skiing is an outing they take now and then when there is snow, not every time they go out
+    this.addEvent({ name: 'ski', chance: 0.08, span: 120, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.day > 0.6 && v.world.rain < 0.2 });
     this.dog = new Dog(this);
     this.stick.state = 'block';
     // prints in the snow: boots and paws
@@ -174,7 +230,11 @@ export class Village {
       if (a instanceof Character) a.solids.moving = moving;
       else this.dog.solids.moving = moving;
     }
-    if (active) this.fuel = Math.max(0, this.fuel - (dt / 240) * (1 + 2.5 * env.rain));
+    if (active) {
+      this.clock += dt;
+      this.fuel = Math.max(0, this.fuel - (dt / 240) * (1 + 2.5 * env.rain));
+      this.rollEvents(dt);
+    }
     for (const p of this.people) {
       p.update(dt, env, active, rise);
       // someone down in the snow leaves the shape of a body

@@ -496,7 +496,7 @@ export class Character implements Agent {
       talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * day * dry : 0,
       pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
       // with snow on the ground, getting out means skiing rather than strolling
-      ski: cur === 'ski' ? 1.1 : (V.snow?.mean ?? 0) > 0.005 ? (0.3 + 0.75 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
+      ski: cur === 'ski' ? 1.1 : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 ? (0.7 + 0.6 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
       // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
       // bothers; in the evening, at night and in the cold they do
       tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,

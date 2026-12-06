@@ -543,6 +543,7 @@ export function createWorld(): World {
       if (open) progress = Math.min(1, progress + dt / OPEN_S);
       else progress = Math.max(0, progress - dt / CLOSE_S);
       seasons.update(sky.hours);
+      sky.snowGlow = Math.min(1, snow.mean / 0.006) * 0.8 + 0.2 * snow.props.value;
       sky.year = seasons.t;
       sky.update(dt);
       updateEnv(dt);
@@ -571,6 +572,7 @@ export function createWorld(): World {
       // snow does not send them running for cover the way rain does
       const snowing = smooth(0.42, 0.55, seasons.state.cold + 0.12 * sky.night - 0.1 * (1 - sky.night) * (1 - clouds.overcast));
       env.fire = village.fireLevel;
+      Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast });
       village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt * (1 - 0.75 * snowing) : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
       const sun = (1 - sky.night) * (1 - clouds.overcast);

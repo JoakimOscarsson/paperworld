@@ -190,7 +190,8 @@ export class CharMap {
       return h ? `${k}:${h.name}` : '';
     }).filter(Boolean).join(' ');
     g.fillStyle = '#9aa0a6';
-    g.fillText(claims ? 'claims ' + claims : 'no claims', 6, mh + 133);
+    const ev = this.village.activeEvents.join(' ');
+    g.fillText((claims ? 'claims ' + claims : 'no claims') + (ev ? '  events: ' + ev : ''), 6, mh + 133);
     // the ground's tilt: an arrow downhill from his position, and his balance
     const ch = this.ch;
     const deg = (ch.tilt * 180) / Math.PI;
