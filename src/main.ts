@@ -35,8 +35,9 @@ interface Settings {
   /** Time of day for the 3D world, hours. */
   timeOfDay: number;
   dayCycle: boolean;
-  /** Wind for the 3D world, 0..1. */
+  /** Wind for the 3D world, 0..1, and where it blows to (degrees). */
   wind: number;
+  windDir: number;
   /** Rain for the 3D world, 0..1. */
   rain: number;
   /** Fair-weather cloud cover for the 3D world, 0..1. */
@@ -46,7 +47,7 @@ const defaults: Settings = {
   source: 'camera', deviceId: '', camRes: '640x480', capture: 'gpu', procW: 640,
   synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true,
   mirror: true, smooth: true, syncView: true, debug: true, binary: false, content: true,
-  timeOfDay: 14, dayCycle: false, wind: 0.3, rain: 0, clouds: 0.3,
+  timeOfDay: 14, dayCycle: false, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3,
 };
 const settings: Settings = { ...defaults };
 try {
@@ -215,6 +216,7 @@ function applySettings(key?: keyof Settings): void {
   content.setVisible(settings.content);
   content.setTimeOfDay(settings.timeOfDay, settings.dayCycle);
   content.setWind(settings.wind);
+  content.setWindDirection(settings.windDir);
   content.setRain(settings.rain);
   content.setClouds(settings.clouds);
   $('timeOut').textContent = clock(settings.timeOfDay);

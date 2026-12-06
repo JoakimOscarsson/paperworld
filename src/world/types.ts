@@ -48,6 +48,9 @@ export interface World {
    * it bends the trees and grass, carries the smoke and leans the flames.
    */
   setWind(strength: number): void;
+  /** Where the wind blows towards, degrees around real up (0: to the viewer's right, 90: towards the viewer). */
+  readonly windDirection: number;
+  setWindDirection(degrees: number): void;
   readonly rainAmount: number;
   /**
    * How rainy the clouds are, 0 (dry, white) .. 1 (dark, raining hard). Rain falls from the clouds along real

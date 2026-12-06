@@ -113,6 +113,12 @@ world.setSeason(parseFloat(season.value));
 const windIn = $<HTMLInputElement>('wind');
 windIn.oninput = () => {
   world.setWind(parseFloat(windIn.value));
+const windDir = $<HTMLInputElement>('windDir');
+windDir.oninput = () => {
+  world.setWindDirection(parseFloat(windDir.value));
+  $('windDirOut').textContent = windDir.value + '°';
+};
+world.setWindDirection(parseFloat(windDir.value));
   $('windOut').textContent = parseFloat(windIn.value).toFixed(2);
 };
 world.setWind(parseFloat(windIn.value));

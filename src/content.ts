@@ -40,6 +40,7 @@ export class ContentHost {
   private visible = true;
   private hours = 14;
   private wind = 0.3;
+  private windDir = 20;
   private rain = 0;
   private clouds = 0.3;
   private cycle = false;
@@ -63,6 +64,7 @@ export class ContentHost {
     }
     this.layer.world.setTimeOfDay(this.hours);
     this.layer.world.setWind(this.wind);
+    if (this.layer.world.windDirection !== this.windDir) this.layer.world.setWindDirection(this.windDir);
     this.layer.world.setRain(this.rain);
     this.layer.world.setClouds(this.clouds);
     this.layer.update(target, time);
@@ -81,6 +83,11 @@ export class ContentHost {
   /** Wind, 0 (still) .. 1 (a stiff breeze). */
   setWind(strength: number): void {
     this.wind = strength;
+  }
+
+  /** Wind direction, degrees (0: to the viewer's right, 90: towards the viewer). */
+  setWindDirection(deg: number): void {
+    this.windDir = deg;
   }
 
   /** Time of day in hours (0..24); with `cycle` the day runs on by itself, a full day in DAY_S seconds. */

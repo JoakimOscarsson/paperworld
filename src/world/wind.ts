@@ -21,6 +21,8 @@ export class Wind {
   strength = 0;
   /** Mean direction (radians around real up; 0 = towards the viewer's right). */
   heading = 0.35;
+  /** How much the direction wanders around `heading` (1: ±~35°, 0: steady). */
+  wander = 1;
   /** Seconds. */
   t = 0;
   /** Current mean wind velocity in the real-world frame (y up, z towards the viewer). */
@@ -33,7 +35,7 @@ export class Wind {
     this.t += dt;
     const t = this.t;
     // direction wanders ±~25° over tens of seconds; the overall level breathes slowly
-    const h = this.heading + 0.45 * Math.sin(t * 0.07) + 0.2 * Math.sin(t * 0.23 + 1.3);
+    const h = this.heading + this.wander * (0.45 * Math.sin(t * 0.07) + 0.2 * Math.sin(t * 0.23 + 1.3));
     const level = 0.85 + 0.15 * Math.sin(t * 0.31) * Math.sin(t * 0.13 + 2);
     const speed = MAX_SPEED * this.strength * level;
     this.velocity.set(Math.cos(h) * speed, 0, Math.sin(h) * speed);

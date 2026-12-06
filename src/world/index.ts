@@ -501,6 +501,14 @@ export function createWorld(): World {
     setWind(strength) {
       wind.strength = Math.min(1, Math.max(0, strength));
     },
+    get windDirection() {
+      return THREE.MathUtils.radToDeg(wind.heading);
+    },
+    setWindDirection(deg) {
+      // set by hand, it holds steadier
+      wind.heading = THREE.MathUtils.degToRad(deg);
+      wind.wander = 0.35;
+    },
     get rainAmount() {
       return rainAmount;
     },
