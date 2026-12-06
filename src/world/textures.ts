@@ -229,13 +229,6 @@ function build() {
       const l = 0.9 - 0.16 * ring - 0.35 * crack - 0.3 * rim + 0.08 * (tileFbm(u, v, 24, 24, 93, 2) - 0.5);
       return grey(l, 0.5 + 0.3 * ring - 0.5 * crack);
     }, 1.2),
-    /** Foliage (the soft look): leaves in overlapping clumps, lit on their tops. */
-    leaf: make(128, (u, v) => {
-      const [d1, , id] = tileWorley(u + (tileNoise(u, v, 12, 12, 97) - 0.5) * 0.06, v, 9, 9, 95);
-      const dome = 1 - sstep(0.05, 0.75, d1);
-      const fine = tileFbm(u, v, 32, 32, 99, 2);
-      return grey(0.7 + 0.22 * dome + 0.1 * (fine - 0.5) + 0.08 * (id - 0.5), 0.7 * dome + 0.3 * fine);
-    }, 1.6),
     /** Bark: plates between dark fissures running along u. */
     bark: make(256, (u, v) => {
       const warp = tileFbm(u, v, 4, 6, 7, 2) * 0.08;

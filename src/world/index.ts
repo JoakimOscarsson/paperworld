@@ -27,14 +27,14 @@ import { Sky, sunDirection } from './sky';
 import { PaperTint } from './paper';
 import { Smoke, type SmokeSource } from './smoke';
 import { WorldSolids } from './solids';
-import { BIRCH_SWAY, GRASS_SWAY, Sway, TREE_SWAY } from './sway';
+import { BIRCH_SWAY, GRASS_SWAY, GrassField, Sway, TREE_SWAY } from './sway';
 import { Wind } from './wind';
 import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
 import { GroundBlend, sunAndShade } from './groundBlend';
-import { BOUNCE, GRASS, GROUND, LIGHT, STYLE, UNIFIED, lively } from './style';
+import { BOUNCE, GRASS, GROUND, STYLE, UNIFIED, lively } from './style';
 import { groundColour, groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -47,20 +47,6 @@ const CLOSE_S = 0.8;
 export function setupRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  if (LIGHT >= 2) {
-    // (mock-up, style.ts) shadows with soft edges, deepest by what casts them and fading with the distance
-    // from it: the variance map knows how far in front of a surface its caster is
-    renderer.shadowMap.type = THREE.VSMShadowMap;
-    const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
-    if (!chunk.includes('casterGap'))
-      THREE.ShaderChunk.shadowmap_pars_fragment = chunk
-        .replace(
-          'shadow = max( hard_shadow, p_max );',
-          'shadow = max( hard_shadow, p_max );\n\t\t\t\t\tfloat casterGap = max( 0.0, abs( d ) - 0.004 );\n\t\t\t\t\tshadow = mix( 1.0, shadow, 0.4 + 0.6 * exp( - casterGap * 9.0 ) );',
-        )
-        // (less of the variance map's own greying of lit surfaces)
-        .replace('p_max = clamp( ( p_max - 0.3 ) / 0.65, 0.0, 1.0 );', 'p_max = clamp( ( p_max - 0.12 ) / 0.5, 0.0, 1.0 );');
-  }
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
@@ -172,7 +158,8 @@ export function createWorld(): World {
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
   const treeSway = new Sway(TREE_SWAY);
   const birchSway = new Sway(BIRCH_SWAY);
-  const grassSway = new Sway(GRASS_SWAY);
+  // all the grass bends as one field (sway.ts `GrassField`): no spring a blade
+  const grassSway = new GrassField(GRASS_SWAY, groundRect);
   trees.forEach((t, i) => (t.kind === 'birch' ? birchSway : treeSway).apply(t, 11 + i));
   // the year (season.ts): birch crowns thin out and fill in, shadows too
   const seasons = new Seasons();
@@ -183,7 +170,8 @@ export function createWorld(): World {
     seasons.patchLeaves(depth, 'birch');
     crown.customDepthMaterial = depth;
   }
-  grassSway.apply(grass, 5);
+  grassSway.apply(grass);
+  if (lawn) grassSway.apply(lawn);
   const wind = new Wind();
   /** Gravity, wind and light as seen from the bridge surface, where the props and plants live. */
   const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3(), season: seasons.state, fire: 1 };
@@ -204,7 +192,7 @@ export function createWorld(): World {
     down.copy(env.up).negate();
     treeSway.update(dt, down, windOnSurface, env.wind, time);
     birchSway.update(dt, down, windOnSurface, env.wind, time);
-    grassSway.update(dt, down, windOnSurface, env.wind, time);
+    grassSway.update(dt, down, windOnSurface, env.wind, time, view.width, view.depth);
   }
 
   // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts); it is the land's

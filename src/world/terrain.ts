@@ -13,7 +13,7 @@
  * block, the frame, the chains, the clouds and rain) are in card units.
  */
 import * as THREE from 'three';
-import { GRASS, GROUND, STYLE, UNIFIED } from './style';
+import { GROUND, STYLE, UNIFIED } from './style';
 import { clamp01 } from './anim';
 import { textures } from './textures';
 
@@ -437,44 +437,6 @@ class Walls {
   }
 }
 
-const SHELLS = 6;
-const IDENTITY = new THREE.Matrix4();
-/**
- * (Mock-up `&grass=lawn`.) The layered lawn's material: layer k of `SHELLS` is raised by its share of the
- * lawn's height and keeps only the pixels inside a blade there (each cell of a fine grid has one blade, at its
- * own place in the cell and its own height, narrowing to its tip). No grass where the ground is bare or water.
- */
-function shellMaterial(): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: textures().ground.pack });
-  Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.6, season: 'ground' });
-  m.onBeforeCompile = (shader) => {
-    shader.vertexShader = shader.vertexShader
-      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nvarying vec3 vGrass;\nvarying float vBareA;\nvarying float vShellT;\nvarying float vShade;\nvoid main() {\n\tvGrass = aGrass;\n\tvBareA = max( aBare.a, aWater );\n\tvShade = aShade;\n\tvShellT = ( float( gl_InstanceID ) + 1.0 ) / ' + SHELLS.toFixed(1) + ';')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed.y += 0.0115 * vShellT;');
-    shader.fragmentShader = shader.fragmentShader
-      .replace('void main() {', 'varying vec3 vGrass;\nvarying float vBareA;\nvarying float vShellT;\nvarying float vShade;\nfloat shHash( vec2 p ) { vec3 q = fract( vec3( p.xyx ) * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }\nvoid main() {')
-      .replace(
-        '#include <map_fragment>',
-        /* glsl */ `
-	{
-		vec2 cell = vMapUv * 78.0;
-		vec2 id = floor( cell );
-		vec2 at = fract( cell ) - 0.5 - 0.3 * ( vec2( shHash( id ), shHash( id + 7.3 ) ) - 0.5 );
-		float tall = 0.35 + 0.65 * shHash( id + 3.1 );
-		// thinner where the ground is going bare; none on it
-		tall *= 1.0 - smoothstep( 0.1, 0.42, vBareA + ( texture2D( map, vMapUv * 0.83 + 0.37 ).b - 0.5 ) * 0.4 );
-		if ( vShellT > tall || length( at ) > 0.46 * ( 1.0 - vShellT / tall ) + 0.05 ) discard;
-		vec3 c = vGrass * ( 0.62 + 0.55 * vShellT ) * ( 0.85 + 0.3 * shHash( id + 1.7 ) );
-		${UNIFIED ? 'c = mix( vec3( dot( c, vec3( 0.3, 0.59, 0.11 ) ) ), c, 0.72 ) * 0.74;' : ''}
-		diffuseColor.rgb *= c;
-	}`,
-      )
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\treflectedLight.indirectDiffuse *= vShade;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * vShade;');
-  };
-  m.customProgramCacheKey = () => 'groundShells';
-  return m;
-}
-
 /** What `Land.dress` lays on the ground, and where (slab space). */
 export type Dress = { x: number; z: number; kind: 'litter' | 'leaf' | 'moss' | 'wear' | 'chips' | 'strip' } & ({ r: number } | { hx: number; hz: number; rot?: number });
 
@@ -607,7 +569,6 @@ export class Land {
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
   private topMat = groundMaterial();
   private top: THREE.Mesh | null = null;
-  private shellMat: THREE.MeshStandardMaterial | null = null;
   private sideMat = sideMaterial();
 
   /** Terrain height at slab (x, z), before the rise animation. */
@@ -696,14 +657,6 @@ export class Land {
     this.top = top;
     top.castShadow = top.receiveShadow = true;
     this.group.add(top);
-    if (GROUND && GRASS === 'lawn') {
-      // the layered lawn: the same surface again, a little higher each time, a blade pattern cut out of each
-      const shells = new THREE.InstancedMesh(topGeo, (this.shellMat ??= shellMaterial()), SHELLS);
-      for (let i = 0; i < SHELLS; i++) shells.setMatrixAt(i, IDENTITY);
-      shells.receiveShadow = true;
-      shells.frustumCulled = false;
-      this.group.add(shells);
-    }
 
     // the four cut sides, each as a strip that follows the terrain's profile
     const H = (i: number, j: number) => hs[j * (nx + 1) + i];
