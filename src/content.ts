@@ -167,7 +167,7 @@ export class ContentHost {
     return this.layer?.world ?? null;
   }
 
-  /** Dev readout: the card's distance (card-widths) as measured when it was found, the zoom for that, the zoom the world has, and the circle read in the rectangle with the pan the world has (see arLayer.ts). */
+  /** Dev readout: the card's distance (card-sizes, √area) as measured when it was found, the zoom for that, the zoom the world has, and the circle read in the rectangle with the pan the world has (see arLayer.ts). */
   get zoomInfo(): { distance: number; wanted: number; zoom: number; min: number; max: number; circle: { found: number; none: number; at: number | null; confidence: number }; pan: number } | null {
     const L = this.layer, z = L?.zoomInfo;
     return L && z ? { distance: z.distance, wanted: z.zoom, zoom: L.world.zoom, min: L.world.minZoom(), max: L.world.maxZoom(), circle: { ...L.circleInfo }, pan: L.world.pan } : null;

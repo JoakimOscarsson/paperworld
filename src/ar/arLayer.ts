@@ -19,32 +19,34 @@ const ASPECT_LOCK_AT = 0.3;
 const RELAYOUT_OVER = 0.025;
 const RELAYOUT_SAMPLES = 5;
 /**
- * The world's zoom is chosen once per card, as it is found, from how far away it is held: the card's distance
- * from the camera in card-widths (from the pose, so it does not depend on the camera's resolution or lens:
- * a card twice as wide held twice as far away counts the same).
+ * The world's zoom is chosen once per card, as it is found, from how far away it is held. A camera alone
+ * cannot tell a big card far away from a small one near, so every card is taken to be the same size: the same
+ * area, whatever its proportions. The distance is measured in units of that size (the square root of the
+ * card's area), from the pose, so it depends neither on the camera's resolution and lens nor on the card's
+ * shape: a square card and a long one of the same area, held as far away, count the same. (A card that really
+ * is bigger counts as nearer.)
  *
- * Held as cards are usually held, `ZOOM_TYPICAL` card-widths away, the world gets about its closest look:
- * `TYPICAL_SHARE` of `World.maxZoom`, the cabin nearly filling the slab. (2.7 is the median over the tracked
- * frames of the four debug recordings of 2026-12-05, 4636 frames; a tenth of them were nearer than 2.2,
- * a tenth beyond 3.2.) Nearer than that it goes the little further in that is left, to `maxZoom` (the cabin
- * still whole) at `ZOOM_NEAR` or nearer. Farther away the view widens, down to `World.minZoom` (three fifths
- * of the landscape's width) at `ZOOM_FAR` or beyond: an arm's length. On both stretches the zoom goes evenly
- * with the distance's ratio (log-linear: each step by the same factor in distance changes the zoom by the
- * same factor). Outside the range the distance is clamped, not refused: whatever card the tracker holds gets
- * a world.
- *
- * For a hand-held card in front of a webcam (~65° wide): a 12 cm rectangle at 32 cm is 2.7 widths (it spans
- * ~30 % of the picture's width), at 66 cm 5.5 widths (~15 % of it).
+ * Calibrated on the user's recordings of 2026-12-06 (two cards, aspect ~1.15 and ~1.4, at each of three
+ * distances, measured over the frames before the unfold):
+ *  - as close as can be (the card all but filling the picture): 1.1-1.3 → `ZOOM_NEAR`: `World.maxZoom`, the
+ *    cabin as large as it can be and still whole
+ *  - held as usual: 2.6 and 1.9 → `ZOOM_TYPICAL` (between them, by ratio): zoom 1, the world as it was before
+ *    there were zoom levels
+ *  - far away: 7.7 and 4.1 → `ZOOM_FAR` or beyond: `World.minZoom`, three fifths of the landscape's width
+ * Between, the zoom goes evenly with the distance's ratio (log-linear: each step by the same factor in
+ * distance changes the zoom by the same factor). Outside the range the distance is clamped, not refused:
+ * whatever card the tracker holds gets a world.
  */
-export const ZOOM_NEAR = 2;
-export const ZOOM_TYPICAL = 2.7;
+export const ZOOM_NEAR = 1.3;
+export const ZOOM_TYPICAL = 2.2;
 export const ZOOM_FAR = 5.5;
-const TYPICAL_SHARE = 0.85;
+/** The zoom at the usual distance: the world as it was before zoom levels. */
+const TYPICAL_ZOOM = 1;
 /**
  * Like `RELAYOUT_OVER`, for the zoom: the world is laid out anew only when the zoom for this card's distance
  * differs from the one it has by more than this, so the same card held about as far away keeps its world
- * untouched. Beyond the typical distance the zoom changes by distance^-2.4 (it has a five-fold range to
- * cover between 2.7 and 5.5 widths), so 18 % of zoom is ~7 % of distance there; nearer, it is far more.
+ * untouched. The zoom changes about as distance^-1.2 beyond the usual distance and distance^-1.4 nearer, so
+ * 18 % of zoom is ~13-15 % of distance.
  */
 const RELAYOUT_ZOOM_OVER = 0.18;
 /**
@@ -54,9 +56,9 @@ const RELAYOUT_ZOOM_OVER = 0.18;
 const DISTANCE_SETTLE = 5;
 const ZOOM_SAMPLES = 6;
 
-/** The zoom for a card `distance` card-widths away, in a world that allows `minZoom` .. `maxZoom`. */
+/** The zoom for a card `distance` card-sizes (√area) away, in a world that allows `minZoom` .. `maxZoom`. */
 export function zoomForDistance(distance: number, minZoom: number, maxZoom: number): number {
-  const typical = Math.max(minZoom, maxZoom * TYPICAL_SHARE);
+  const typical = Math.min(maxZoom, Math.max(minZoom, TYPICAL_ZOOM));
   const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
   if (distance <= ZOOM_TYPICAL) return typical * Math.pow(maxZoom / typical, clamp01(Math.log(ZOOM_TYPICAL / distance) / Math.log(ZOOM_TYPICAL / ZOOM_NEAR)));
   return typical * Math.pow(minZoom / typical, clamp01(Math.log(distance / ZOOM_TYPICAL) / Math.log(ZOOM_FAR / ZOOM_TYPICAL)));
@@ -108,9 +110,9 @@ export class ArLayer {
   private lastTime: number | null = null;
   private haveAspect = false;
   private aspectSamples: number[] = [];
-  /** The card's distance from the camera in card-widths, frame by frame while it is being measured. */
+  /** The card's distance from the camera in card-sizes (√area), frame by frame while it is being measured. */
   private distanceSamples: number[] = [];
-  /** Dev readout: the card's measured distance (card-widths) and the zoom that is for; null before any card. */
+  /** Dev readout: the card's measured distance (card-sizes, √area) and the zoom that is for; null before any card. */
   zoomInfo: { distance: number; zoom: number } | null = null;
   /** The circle readings of the frames while the card is being measured: where it was found, and how often not. */
   private circleAt: number[] = [];
@@ -242,11 +244,12 @@ export class ArLayer {
         this.anchor.matrix.fromArray(fit?.matrix ?? pose.matrix);
         if (measuring) {
           // The zoom is chosen in the same breath, from how far away the card is held: the pose's distance
-          // (in card heights, the pose's unit) in card-widths. Also a median over these first frames, also
-          // held from then on: the world never zooms while it is open.
+          // (in card heights, the pose's unit) in card-sizes, the square root of the card's area (height ×
+          // √aspect). Also a median over these first frames, also held from then on: the world never zooms
+          // while it is open.
           const e = this.anchor.matrix.elements;
           const a = median(this.aspectSamples);
-          const d = Math.hypot(e[12], e[13], e[14]) / a;
+          const d = Math.hypot(e[12], e[13], e[14]) / Math.sqrt(a);
           if (d > 0 && Number.isFinite(d) && this.aspectSamples.length > DISTANCE_SETTLE) this.distanceSamples.push(d);
           const have = this.world.aspect, haveZoom = this.world.zoom;
           const enough = this.aspectSamples.length >= RELAYOUT_SAMPLES;
