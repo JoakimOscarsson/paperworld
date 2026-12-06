@@ -21,23 +21,47 @@ export type SolidShape =
 /** How far (xz) a shape can be from the body's centre and still matter. */
 const FOCUS = 0.16;
 
+/** Side of the squares the fixed shapes are sorted into (land units): a few of them are near any one body. */
+const BUCKET = 0.3;
+
+const reachOf = (s: SolidShape) => (s.kind === 'box' ? Math.hypot(s.hx, s.hz) : s.kind === 'cyl' ? s.r : Math.max(s.rx, s.rz));
+
 export class BodySolids {
-  shapes: SolidShape[] = [];
   /** Shapes that move (the other villagers and the dog), refreshed every frame. */
   moving: SolidShape[] = [];
+  private fixed: SolidShape[] = [];
+  /** The fixed shapes by the squares they can matter in (a wide view holds a thousand trees). */
+  private buckets = new Map<number, SolidShape[]>();
   private near: SolidShape[] = [];
   private e = new THREE.Vector3();
 
   constructor(public ground: (x: number, z: number) => number = () => 0) {}
 
+  /** The shapes that stay where they are (set at layout). */
+  get shapes(): SolidShape[] {
+    return this.fixed;
+  }
+  set shapes(list: SolidShape[]) {
+    this.fixed = list;
+    this.buckets.clear();
+    for (const s of list) {
+      const reach = FOCUS + reachOf(s);
+      for (let j = Math.floor((s.z - reach) / BUCKET); j <= Math.floor((s.z + reach) / BUCKET); j++)
+        for (let i = Math.floor((s.x - reach) / BUCKET); i <= Math.floor((s.x + reach) / BUCKET); i++) {
+          const k = j * 4096 + i, b = this.buckets.get(k);
+          if (b) b.push(s);
+          else this.buckets.set(k, [s]);
+        }
+    }
+  }
+
   /** Picks the shapes near (x, z) for the following queries. */
   focus(x: number, z: number): void {
-    const near = (s: SolidShape) => {
-      const reach = s.kind === 'box' ? Math.hypot(s.hx, s.hz) : s.kind === 'cyl' ? s.r : Math.max(s.rx, s.rz);
-      return Math.hypot(s.x - x, s.z - z) < FOCUS + reach;
-    };
-    this.near = this.shapes.filter(near);
-    for (const s of this.moving) if (near(s)) this.near.push(s);
+    const near = this.near;
+    near.length = 0;
+    const b = this.buckets.get(Math.floor(z / BUCKET) * 4096 + Math.floor(x / BUCKET));
+    if (b) for (let i = 0; i < b.length; i++) if (Math.hypot(b[i].x - x, b[i].z - z) < FOCUS + reachOf(b[i])) near.push(b[i]);
+    for (const s of this.moving) if (Math.hypot(s.x - x, s.z - z) < FOCUS + reachOf(s)) near.push(s);
   }
 
   /** Distance from p to the nearest solid surface (negative inside); `ground` false leaves the ground out. */

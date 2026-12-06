@@ -36,7 +36,7 @@ export interface View {
   depth: number;
   /** card units per land unit: under 1 shows more land than the slab is wide, over 1 magnifies a smaller piece of it */
   zoom: number;
-  /** which way the window is slid off the cabin: -1 to the left (the cabin by its right edge), 0 centred, 1 to the right */
+  /** how far the window is slid off the cabin, -1 .. 1: -1 all the way to the left (the cabin by its right edge), 0 centred, 1 to the right (the cabin by its left edge), anything in between */
   pan: number;
 }
 /** The landscape point the unzoomed view centres on, and where on the slab (z, as a share of its depth) it lands: a bit behind the middle, leaving a foreground. */
@@ -84,21 +84,23 @@ const PAN_EDGE = 0.05;
 /**
  * The view at a zoom: around the same centre as the unzoomed one, slid just far enough that `keep` (the
  * cabin and a margin) stays on the slab. At `maxZoom` that leaves `keep` filling the slab's depth or width.
- * Panned (`pan` -1 or 1), the window is slid sideways until the cabin sits by its edge instead (the right
- * edge for a look to the left), as far as the landscape goes.
+ * Panned (`pan` -1 .. 1), the window is slid sideways, at -1 or 1 until the cabin sits by its edge instead
+ * (the right edge for a look to the left), never past the landscape's ends.
  */
 export function viewFor(cardWidth: number, zoom: number, keep: LandBox, pan = 0): View {
   const width = cardWidth / zoom, depth = DEPTH / zoom;
   let x0 = CENTRE.x, z0 = CENTRE.z - ZC * depth;
+  // panned: between the centred window and the one with the cabin's ground by the slab's side edge
   const m = PAN_EDGE / zoom;
-  if (pan < 0) x0 = Math.min(x0, keep.x1 + m - width / 2);
-  else if (pan > 0) x0 = Math.max(x0, keep.x0 - m + width / 2);
+  pan = Math.min(1, Math.max(-1, pan));
+  if (pan < 0) x0 += (Math.min(x0, keep.x1 + m - width / 2) - x0) * -pan;
+  else if (pan > 0) x0 += (Math.max(x0, keep.x0 - m + width / 2) - x0) * pan;
   // never off the landscape
   if (width <= LAND.x1 - LAND.x0) x0 = Math.min(LAND.x1 - width / 2, Math.max(LAND.x0 + width / 2, x0));
   if (depth <= LAND.z1 - LAND.z0) z0 = Math.min(LAND.z1 - depth, Math.max(LAND.z0, z0));
   if (keep.x1 - keep.x0 <= width) x0 = Math.min(keep.x0 + width / 2, Math.max(keep.x1 - width / 2, x0));
   if (keep.z1 - keep.z0 <= depth) z0 = Math.min(keep.z0, Math.max(keep.z1 - depth, z0));
-  return { x0, z0, width, depth, zoom, pan: Math.sign(pan) };
+  return { x0, z0, width, depth, zoom, pan };
 }
 
 /**

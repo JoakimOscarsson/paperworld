@@ -107,10 +107,11 @@ export interface World {
   /** Lays the world out for a new zoom at once (the sandbox's slider); what is going on is kept. */
   setZoom(zoom: number): void;
   /**
-   * Which way the view is slid off the cabin: 0 centred on it; -1 to the left, so the cabin sits by the slab's
-   * right edge and the land to its left shows (at the widest zoom, as far as the bluff); 1 to the right
-   * likewise. Like the zoom it is for a card as it is found (the AR layer reads it off an arrow drawn in the
-   * rectangle) and held while the world is open.
+   * How far the view is slid off the cabin, -1 .. 1, any value: 0 centred on it; -1 all the way to the left,
+   * so the cabin sits by the slab's right edge and the land to its left shows (at the widest zoom, as far as
+   * the bluff); 1 to the right likewise; never past the landscape's ends. Like the zoom it is for a card as it
+   * is found (the AR layer reads it off a filled circle drawn in the rectangle: where the circle is across
+   * the rectangle, the cabin is across the slab) and held while the world is open.
    */
   readonly pan: number;
   /** Lays the world out for a new pan at once (the sandbox's control); what is going on is kept. */
@@ -149,7 +150,7 @@ export interface WorldState {
   aspect: number;
   /** The zoom it was laid out at (saves from before there was one: 1). Places in it are landscape coordinates. */
   zoom?: number;
-  /** The pan it was laid out at (saves from before there was one: 0, centred). */
+  /** The pan it was laid out at, -1 .. 1 (saves from before there was one: 0, centred). */
   pan?: number;
   season: number;
   wet: { ground: number; things: number };

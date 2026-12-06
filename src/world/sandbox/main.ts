@@ -177,7 +177,7 @@ function setAspect(): void {
   const a = parseFloat(aspect.value);
   $('aspectOut').textContent = a.toFixed(2);
   // (with the zoom the slider asks for: a narrower card may have allowed less of it)
-  const steps = world.layoutSteps(a, parseFloat(zoom.value), parseFloat(pan.value));
+  const steps = world.layoutSteps(a, parseFloat(zoom.value), panOf());
   while (!steps.next().done);
   drawPaper(a);
   showZoom();
@@ -186,8 +186,13 @@ zoom.oninput = () => {
   world.setZoom(parseFloat(zoom.value));
   showZoom();
 };
-const pan = $<HTMLSelectElement>('pan');
-pan.onchange = () => world.setPan(parseFloat(pan.value));
+// where the cabin is across the slab (0 left .. 1 right): the world's pan is the other way round, -1 .. 1
+const pan = $<HTMLInputElement>('pan');
+const panOf = () => 1 - 2 * parseFloat(pan.value);
+pan.oninput = () => {
+  world.setPan(panOf());
+  $('panOut').textContent = parseFloat(pan.value).toFixed(2);
+};
 function arView(): void {
   camera.position.set(0.35, 0.55, 2.6);
   controls.target.set(0, -0.35, 0.35);

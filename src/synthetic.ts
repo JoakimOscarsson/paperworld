@@ -42,8 +42,14 @@ export class SyntheticScene {
   camera = { noise: 0.07, contrast: 1, light: 1 };
   occlusion = true;
   blips = true;
-  /** An arrow drawn inside the rectangle, pointing left (-1) or right (1); 0: none. `distance` scales how far the paper is held (1: 0.6 m, the rectangle 1/3 of the picture's width). */
-  arrow: -1 | 0 | 1 = 0;
+  /**
+   * Something drawn inside the rectangle, its centre `markAt` across it (0 the left edge .. 1 the right):
+   * 'dot' a filled circle (it places the cabin across the 3D world's slab), and things that must not be
+   * taken for one: 'ring' a hollow circle, 'arrow', 'scribble' a zigzag, 'square' a filled square.
+   */
+  mark: 'none' | 'dot' | 'ring' | 'arrow' | 'scribble' | 'square' = 'none';
+  markAt = 0.5;
+  /** How far the paper is held (1: 0.6 m, the rectangle 1/3 of the picture's width). */
   distance = 1;
   private arrowStrokes: number[][] = [];
 
@@ -215,16 +221,33 @@ export class SyntheticScene {
       }
       ctx.stroke();
     }
-    // …and the arrow in it, with a thinner pen
-    if (this.arrow) {
-      ctx.lineWidth = (f * STROKE * 0.7) / depth(0, 0);
-      for (const st of this.arrowStrokes) {
+    // …and what is drawn in it
+    if (this.mark !== 'none') {
+      const mx = (this.markAt - 0.5) * 2 * RW, my = 0.008, r = 0.012;
+      const path = (pts: number[], ox = 0) => {
         ctx.beginPath();
-        for (let k = 0; k < st.length; k += 2) {
-          const [x, y] = proj(st[k] * this.arrow, st[k + 1]);
+        for (let k = 0; k < pts.length; k += 2) {
+          const [x, y] = proj(pts[k] + ox, pts[k + 1]);
           if (k) ctx.lineTo(x, y);
           else ctx.moveTo(x, y);
         }
+      };
+      // a hand-drawn circle: not quite round, not quite closed up evenly
+      const loop: number[] = [];
+      for (let k = 0; k <= 40; k++) {
+        const a = (k / 40) * Math.PI * 2, rr = r * (1 + 0.07 * Math.sin(2 * a + 0.7) + 0.04 * Math.sin(5 * a));
+        loop.push(mx + Math.cos(a) * rr, my + Math.sin(a) * rr);
+      }
+      ctx.fillStyle = '#1d1f24';
+      ctx.lineWidth = (f * STROKE * 0.7) / depth(0, 0);
+      if (this.mark === 'dot') (path(loop), ctx.fill(), ctx.stroke());
+      else if (this.mark === 'ring') (path(loop), ctx.stroke());
+      else if (this.mark === 'square') (path([mx - r, my - r, mx + r, my - r, mx + r, my + r, mx - r, my + r, mx - r, my - r]), ctx.fill());
+      else if (this.mark === 'arrow') for (const st of this.arrowStrokes) (path(st, mx), ctx.stroke());
+      else {
+        const zig: number[] = [];
+        for (let k = 0; k <= 9; k++) zig.push(mx - 0.03 + k * 0.0066, my + (k % 2 ? 0.012 : -0.012));
+        path(zig);
         ctx.stroke();
       }
     }

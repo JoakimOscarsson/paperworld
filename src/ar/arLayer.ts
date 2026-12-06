@@ -47,6 +47,12 @@ const TYPICAL_SHARE = 0.85;
  * cover between 2.7 and 5.5 widths), so 18 % of zoom is ~7 % of distance there; nearer, it is far more.
  */
 const RELAYOUT_ZOOM_OVER = 0.18;
+/**
+ * The pose of the first few frames after a card is found is still settling (it reads near), and the zoom is
+ * steep in the distance: those frames' distances are left out, and the zoom waits for this many after them.
+ */
+const DISTANCE_SETTLE = 5;
+const ZOOM_SAMPLES = 6;
 
 /** The zoom for a card `distance` card-widths away, in a world that allows `minZoom` .. `maxZoom`. */
 export function zoomForDistance(distance: number, minZoom: number, maxZoom: number): number {
@@ -57,12 +63,27 @@ export function zoomForDistance(distance: number, minZoom: number, maxZoom: numb
 }
 
 /**
- * An arrow drawn in the rectangle pans the view (World.setPan). It is read frame by frame while the card is
- * taken in (arrow.ts, a vote a frame) and decided like the aspect and the zoom: once a few frames are in,
- * the reading most of them agree on (this share at least) is the card's; without such agreement the world
- * keeps the pan it has, so a card whose arrow is hard to read does not flip the world back and forth.
+ * A filled circle drawn in the rectangle places the cabin across the slab (World.setPan): where the circle is
+ * across the rectangle, 0 (the left edge) .. 1 (the right), the cabin is across the window, so a circle on
+ * the left leaves the land to the cabin's right in view and one on the right the land to its left. It is
+ * read frame by frame while the card is taken in (circle.ts) and decided like the aspect and the zoom: once a
+ * few frames are in, if this share of them at least found a circle, the median of where they found it is the
+ * card's; if as many found none, the cabin is centred; without such agreement the world keeps the pan it
+ * has, so a card that is hard to read does not flip the world back and forth.
+ *
+ * A circle cannot sit on the drawn line: one `CIRCLE_EDGE` of the rectangle's width from a side edge already
+ * puts the cabin all the way at that side.
  */
-const ARROW_AGREE = 0.6;
+const CIRCLE_AGREE = 0.6;
+const CIRCLE_EDGE = 0.2;
+/** The world's pan (-1 .. 1) for a circle at `at` across the rectangle. */
+export const panForCircle = (at: number): number => Math.min(1, Math.max(-1, (0.5 - at) / (0.5 - CIRCLE_EDGE)));
+/**
+ * Like `RELAYOUT_ZOOM_OVER`, for the pan: the world is laid out anew only when the pan for this card's circle
+ * differs from the one it has by more than this (of the pan's range of 2: 4.5 % of the rectangle's width in
+ * where the circle is; the reading itself is steady to well under 1 %).
+ */
+const RELAYOUT_PAN_OVER = 0.15;
 
 const median = (v: number[]): number => [...v].sort((a, b) => a - b)[v.length >> 1];
 /**
@@ -91,10 +112,11 @@ export class ArLayer {
   private distanceSamples: number[] = [];
   /** Dev readout: the card's measured distance (card-widths) and the zoom that is for; null before any card. */
   zoomInfo: { distance: number; zoom: number } | null = null;
-  /** The arrow readings of the frames while the card is being measured: how many said left, none, right. */
-  private arrowVotes: [number, number, number] = [0, 0, 0];
-  /** Dev readout: those votes, and the arrow they add up to (0 while they do not agree). */
-  arrowInfo: { arrow: number; votes: [number, number, number] } = { arrow: 0, votes: [0, 0, 0] };
+  /** The circle readings of the frames while the card is being measured: where it was found, and how often not. */
+  private circleAt: number[] = [];
+  private circleNone = 0;
+  /** Dev readout: how many of those frames found a circle and how many none, where (their median; null without one) and how sure the last reading was. */
+  circleInfo: { found: number; none: number; at: number | null; confidence: number } = { found: 0, none: 0, at: null, confidence: 0 };
 
   /** Whether a card is being measured now (or none is held): its aspect, distance and arrow are still open. */
   get measuring(): boolean {
@@ -206,7 +228,7 @@ export class ArLayer {
         // The same card again (the usual case) keeps its layout and everything going on in it.
         const measuring = !this.haveAspect || this.world.progress < ASPECT_LOCK_AT;
         if (measuring) {
-          if (!this.haveAspect) (this.aspectSamples.length = 0), (this.distanceSamples.length = 0), this.arrowVotes.fill(0);
+          if (!this.haveAspect) (this.aspectSamples.length = 0), (this.distanceSamples.length = 0), (this.circleAt.length = 0), (this.circleNone = 0);
           this.aspectSamples.push(pose.aspect);
           this.haveAspect = true;
           this.aspect = this.world.aspect;
@@ -225,9 +247,12 @@ export class ArLayer {
           const e = this.anchor.matrix.elements;
           const a = median(this.aspectSamples);
           const d = Math.hypot(e[12], e[13], e[14]) / a;
-          if (d > 0 && Number.isFinite(d)) this.distanceSamples.push(d);
+          if (d > 0 && Number.isFinite(d) && this.aspectSamples.length > DISTANCE_SETTLE) this.distanceSamples.push(d);
           const have = this.world.aspect, haveZoom = this.world.zoom;
           const enough = this.aspectSamples.length >= RELAYOUT_SAMPLES;
+          // one layout for all that is new about this card (its aspect, distance and circle), once the
+          // distance has its frames, or the flap is two thirds through its paper-coloured time (a slow camera)
+          const settled = this.distanceSamples.length >= ZOOM_SAMPLES || this.world.progress > 0.2;
           // a different card, not a new estimate of the same one
           const aspect = !(have > 0) || (enough && Math.abs(a / have - 1) > RELAYOUT_OVER) ? a : have;
           let zoom = haveZoom;
@@ -235,20 +260,28 @@ export class ArLayer {
             const distance = median(this.distanceSamples);
             const wanted = zoomForDistance(distance, this.world.minZoom(aspect), this.world.maxZoom(aspect));
             // …or the same card held nearer or farther than the world was laid out for
-            if (this.distanceSamples.length >= RELAYOUT_SAMPLES && Math.abs(wanted / haveZoom - 1) > RELAYOUT_ZOOM_OVER) zoom = wanted;
+            if (settled && Math.abs(wanted / haveZoom - 1) > RELAYOUT_ZOOM_OVER) zoom = wanted;
             this.zoomInfo = { distance, zoom: wanted };
           }
-          // …or with another arrow in it (or none now): the reading most of these frames agree on
+          // …or with its circle somewhere else (or gone, or new): what most of these frames agree on
           const havePan = this.world.pan;
           let pan = havePan;
-          if (target.arrow === -1 || target.arrow === 0 || target.arrow === 1) this.arrowVotes[target.arrow + 1]++;
-          const votes = this.arrowVotes, cast = votes[0] + votes[1] + votes[2];
-          let arrow = 0, agreed = false;
-          for (let k = 0; k < 3; k++) if (cast > 0 && votes[k] >= ARROW_AGREE * cast) (arrow = k - 1), (agreed = true);
-          if (agreed && cast >= RELAYOUT_SAMPLES) pan = arrow;
-          this.arrowInfo.arrow = agreed ? arrow : 0;
-          this.arrowInfo.votes = [votes[0], votes[1], votes[2]];
-          if (!this.relayout && (aspect !== have || zoom !== haveZoom || pan !== havePan)) this.relayout = this.world.layoutSteps(aspect, zoom, pan);
+          const circle = target.circle;
+          if (circle) {
+            if (circle.found) this.circleAt.push(circle.at);
+            else this.circleNone++;
+            this.circleInfo.confidence = circle.confidence;
+          }
+          const found = this.circleAt.length, cast = found + this.circleNone;
+          const at = found >= CIRCLE_AGREE * cast && found > 0 ? median(this.circleAt) : null;
+          if (cast >= RELAYOUT_SAMPLES) {
+            const wantedPan = at !== null ? panForCircle(at) : this.circleNone >= CIRCLE_AGREE * cast ? 0 : havePan;
+            if (Math.abs(wantedPan - havePan) > RELAYOUT_PAN_OVER) pan = wantedPan;
+          }
+          this.circleInfo.found = found;
+          this.circleInfo.none = this.circleNone;
+          this.circleInfo.at = at;
+          if (!this.relayout && (settled || !(have > 0)) && (aspect !== have || zoom !== haveZoom || pan !== havePan)) this.relayout = this.world.layoutSteps(aspect, zoom, pan);
         }
         this.lastDebug = {
           decomposed: { matrix: pose.matrix, aspect: pose.aspect },
@@ -258,8 +291,8 @@ export class ArLayer {
           aspectSamples: this.aspectSamples.length,
           distance: this.zoomInfo?.distance ?? null,
           zoom: this.world.zoom,
-          arrow: target.arrow ?? null,
-          arrowVotes: [...this.arrowVotes],
+          circle: target.circle ?? null,
+          circleVotes: { found: this.circleAt.length, none: this.circleNone, at: this.circleInfo.at },
           pan: this.world.pan,
           aspectLocked: this.world.progress >= ASPECT_LOCK_AT,
           progress: this.world.progress,

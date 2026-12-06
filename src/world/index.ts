@@ -478,6 +478,7 @@ export function createWorld(): World {
       sources.push({ x: c.x, z: c.z, y: c.y, r: cher.prop.object.userData.crown.r, kind: 'cherry' });
     }
     leaves.sources = sources;
+    birches = sources.reduce((n, x) => n + (x.kind === 'birch' ? 1 : 0), 0);
     leaves.clear();
     // where birds perch: roof ridges and treetops; where wild animals step out of the woods
     perches = [];
@@ -517,6 +518,8 @@ export function createWorld(): World {
   }
 
   let fireAt: THREE.Vector3 | null = null;
+  /** How many birches on the slab drop leaves. */
+  let birches = 0;
   /** Whether the slab's front edge is near enough to home for a walk to it (looking over it, climbing). */
   let edgeNear = true;
   /** The clock's speed (hours a second, measured), and the daylight left today in seconds at that speed. */
@@ -537,7 +540,7 @@ export function createWorld(): World {
   let aspect = 0;
   /** How much the land is magnified (minZoomFor(aspect) .. maxZoomFor(aspect)); chosen by the host, once per card. */
   let zoom = 1;
-  /** Which way the view is slid off the cabin (-1 left, 0 centred, 1 right); the host's choice too. */
+  /** How far the view is slid off the cabin (-1 all the way left .. 0 centred .. 1 right); the host's choice too. */
   let pan = 0;
   let open = false;
   let progress = 0;
@@ -550,15 +553,16 @@ export function createWorld(): World {
   }
 
   /**
-   * The same in steps of ~10-25 ms (the ground and props; the village; flowers, perches and paths; the snow),
+   * The same in steps of ~10-25 ms (the ground and props; the trees, rocks and grass of this window; the
+   * village and where it can walk; flowers, perches and paths; the snow),
    * to run one a frame: a new card's layout then costs no single frame much. `z` is the zoom (kept within
    * what this card allows); a new zoom or pan is a new layout like a new aspect is.
    */
   function* layoutSteps(a: number, z = zoom, p = pan): Generator<void, void> {
     if (!(a > 0.2 && a < 5)) return;
     z = Math.min(maxZoomFor(a), Math.max(minZoomFor(a), z > 0 ? z : 1));
-    p = p < 0 ? -1 : p > 0 ? 1 : 0;
-    if (Math.abs(a - aspect) < 1e-3 && Math.abs(z - zoom) < 1e-3 && p === pan) return;
+    p = Number.isFinite(p) ? Math.min(1, Math.max(-1, p)) : 0;
+    if (Math.abs(a - aspect) < 1e-3 && Math.abs(z - zoom) < 1e-3 && Math.abs(p - pan) < 1e-3) return;
     // a new layout keeps what was going on (the people, the snow): only the ground is laid out anew
     const keep = aspect > 0 ? { village: village.saveState(), snow: snow.saveState() } : null;
     if (!bridge.layout(a, z, keepBox, p)) {
@@ -584,6 +588,7 @@ export function createWorld(): World {
       p.y = heightAt(x, z) - 0.003;
       p.prop.object.rotation.y = p.rot;
     }
+    yield;
     for (const s of scatters) s.layout(view, heightAt);
     // lights on the land: three.js does not scale a point light's reach with its parents, and its falloff
     // goes by distance in the scene, so both are set for the zoom here (the one place). The lights are always
@@ -901,10 +906,9 @@ export function createWorld(): World {
       const st = seasons.state;
       bushes.update(st, dt, env.wind);
       field.update(seasons.t);
-      const nb = leaves.sources.filter((x) => x.kind === 'birch').length;
       leaves.update(
         dt,
-        { birch: st.leafFall * 1.1 * nb, bush: st.leafFall * 0.8 * bushes.list.length, cherry: st.leafFall * 1.5, petal: st.petalFall * 5 },
+        { birch: st.leafFall * 1.1 * birches, bush: st.leafFall * 0.8 * bushes.list.length, cherry: st.leafFall * 1.5, petal: st.petalFall * 5 },
         { birch: st.birchTurnColor, bush: st.bushTurnColor, cherry: st.cherryTurnColor },
         env.up,
         env.wind,

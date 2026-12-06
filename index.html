@@ -46,7 +46,8 @@
         <label>tilt <input id="s-synTilt" type="range" min="0" max="2" step="0.1" /></label>
         <label><input id="s-synOcc" type="checkbox" /> occluders</label>
         <label><input id="s-synBlips" type="checkbox" /> full occlusions</label>
-        <label title="An arrow drawn inside the synthetic rectangle: it pans the 3D world's view (read when the card is found)">arrow <select id="s-synArrow"><option value="none">none</option><option value="left">← left</option><option value="right">right →</option></select></label>
+        <label title="Something drawn inside the synthetic rectangle. A filled circle (dot) places the cabin across the 3D world's slab (read when the card is found); the others must not be taken for one">mark <select id="s-synMark"><option value="none">none</option><option value="dot">filled circle</option><option value="ring">hollow circle</option><option value="arrow">arrow</option><option value="scribble">scribble</option><option value="square">filled square</option></select></label>
+        <label title="Where across the rectangle the mark is (left edge .. right edge)">at <input id="s-synMarkAt" type="range" min="0.15" max="0.85" step="0.01" /></label>
         <label title="How far the synthetic paper is held (1: 0.6 m)">dist <input id="s-synDist" type="range" min="0.6" max="2" step="0.05" /></label>
         <button id="bench" title="Replays 30 s of the scene at a fixed frame step, as fast as possible">Benchmark 30 s</button>
       </span>
@@ -67,7 +68,7 @@
         <label title="Time of year in the 3D world (dev): jumps to the middle of a half-season; the year moves on from there">season <select id="seasonPick"><option value="0.0625">early spring</option><option value="0.1875">late spring</option><option value="0.3125">early summer</option><option value="0.4375">late summer</option><option value="0.5625">early autumn</option><option value="0.6875">late autumn</option><option value="0.8125">early winter</option><option value="0.9375">late winter</option></select></label>
         <label title="Start one of the now-and-then events in the 3D world (dev)">event <select id="eventPick"><option value="">start…</option></select></label>
         <span id="eventNote"></span>
-        <span id="zoomNote" title="The 3D world's zoom and view (dev): chosen once per card, as it is found. The zoom from how far away it is held (in card-widths: 2.7, the usual, is about the closest look; 5.5 or more shows the most land). The view from an arrow drawn in the rectangle (votes of the frames while it was found): pointing left, the cabin sits by the right edge and the land to its left shows"></span>
+        <span id="zoomNote" title="The 3D world's zoom and view (dev): chosen once per card, as it is found. The zoom from how far away it is held (in card-widths: 2.7, the usual, is about the closest look; 5.5 or more shows the most land). The cabin's place across the slab from a filled circle drawn in the rectangle (where it is across the rectangle, 0 left .. 1 right, over the frames while the card was found, and how sure the last reading was): no circle, the cabin is centred"></span>
       </span>
       <button id="reset" title="R">Reset tracker</button>
       <button id="toggleProf" title="P">Profiler</button>

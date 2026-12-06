@@ -125,7 +125,7 @@ export class Drawbridge {
    */
   layout(aspect: number, zoom: number, keep: LandBox, pan = 0): boolean {
     const w = this.widthFor(aspect);
-    if (w === this.width && zoom === this.view.zoom && pan === this.view.pan) return false;
+    if (w === this.width && zoom === this.view.zoom && Math.min(1, Math.max(-1, pan)) === this.view.pan) return false;
     this.view = viewFor(w, zoom, keep, pan);
     this.ground.scale.setScalar(zoom);
     this.land.build(w, this.view);

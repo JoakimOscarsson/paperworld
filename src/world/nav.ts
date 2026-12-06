@@ -71,21 +71,26 @@ export class NavGrid {
       for (let j = j0; j <= j1; j++)
         for (let i = i0; i <= i1; i++) if (inside(o, this.x0 + (i + 0.5) * cx, (j + 0.5) * cz, radius)) cost[j * nx + i] = Infinity;
     }
+    // the ground's height at every cell's centre, once: a cell's slope is its neighbours' difference
+    const hs = new Float32Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) hs[j * nx + i] = height(this.x0 + (i + 0.5) * cx, (j + 0.5) * cz);
     let min = Infinity;
     for (let j = 0; j < nz; j++) {
       for (let i = 0; i < nx; i++) {
+        const k = j * nx + i;
         const x = this.x0 + (i + 0.5) * cx, z = (j + 0.5) * cz;
         let c = 1;
         if (Math.abs(x) > width / 2 - EDGE || z < EDGE || z > depth - EDGE) c = Infinity;
-        else if (cost[j * nx + i] === Infinity) c = Infinity;
+        else if (cost[k] === Infinity) c = Infinity;
         else {
-          const sx = (height(x + cx, z) - height(x - cx, z)) / (2 * cx);
-          const sz = (height(x, z + cz) - height(x, z - cz)) / (2 * cz);
+          // (EDGE keeps these off the grid's rim, so the neighbours are there)
+          const sx = (hs[k + 1] - hs[k - 1]) / (2 * cx);
+          const sz = (hs[k + nx] - hs[k - nx]) / (2 * cz);
           const slope = Math.hypot(sx, sz);
           if (slope > MAX_SLOPE) c = Infinity;
           else c = (1 + 3 * slope * slope) * (1 - 0.4 * path(x, z));
         }
-        cost[j * nx + i] = c;
+        cost[k] = c;
         if (c < min) min = c;
       }
     }
@@ -205,8 +210,12 @@ export class NavGrid {
     const gi = goal % nx, gj = (goal - gi) / nx;
     const cx = this.width / nx, cz = this.depth / this.nz;
     // octile distance at the cheapest cost, weighted a little (a slightly longer route is fine: string
-    // pulling straightens it; the search is much quicker)
-    const hk = this.minCost * 1.25;
+    // pulling straightens it; the search is much quicker). Weighted more for a long way (a wide view's
+    // grid is nine times the cells, and only the wild animals cross it): the search then keeps to the
+    // straight line unless something is in the way
+    const si = start % nx, sj = (start - si) / nx;
+    const far = Math.hypot((si - gi) * cx, (sj - gj) * cz);
+    const hk = this.minCost * (far < 0.8 ? 1.25 : Math.min(3, 1.25 + (far - 0.8) * 1.5));
     const h = (k: number) => {
       const i = k % nx, j = (k - i) / nx;
       const dx = Math.abs(i - gi) * cx, dz = Math.abs(j - gj) * cz;
