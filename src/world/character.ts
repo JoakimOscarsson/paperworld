@@ -150,6 +150,13 @@ const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = (t: number) => t * t * (3 - 2 * t);
 const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
 
+/**
+ * Off the card: someone out when the card changed for a smaller one, standing where the slab no longer
+ * reaches, stays there (unseen, not moving: nobody wanders in from beyond the edge) until a card shows that
+ * place again; after this many hours of the world's time out there, they are home. (The dog too.)
+ */
+export const AWAY_HOURS = 24;
+
 export interface CharacterState {
   indoors: boolean;
   x: number;
@@ -157,6 +164,8 @@ export interface CharacterState {
   heading: number;
   needs: Record<string, number>;
   wet: number;
+  /** Off the card (out where the slab no longer reaches) since this hour of the world's time (AWAY_HOURS). */
+  away?: number;
 }
 
 export class Character implements Agent {
@@ -321,13 +330,21 @@ export class Character implements Agent {
   saveState(): CharacterState {
     const b = this.body;
     // on the rope over the edge there is no putting him back: he starts at home
+    if (this.away) return { indoors: false, ...this.away, needs: { ...this.needs }, wet: b.wet.value };
     return { indoors: this.indoors || !!this.exit || this.climbing, x: b.pos.x, z: b.pos.z, heading: b.heading, needs: { ...this.needs }, wet: b.wet.value };
   }
 
   /**
+   * Off the card: where he stood (slab coordinates of this layout) and since when (world hours; -1: from the
+   * next update). Unseen and still until a card shows that place again, or home after AWAY_HOURS.
+   */
+  away: { x: number; z: number; heading: number; away: number } | null = null;
+
+  /**
    * Puts him back as saved (after `layout`): at home, or standing where he was (the nearest free spot), about
    * to choose what to do next. Places keep their place when the card changes (a smaller card shows less of the
-   * world): if where he stood is now off the slab, or nowhere free is near, he starts at home.
+   * world): if where he stood is now off the slab, he stays out there, unseen (`away`), until a card shows it
+   * again; if nowhere free is near it, he starts at home.
    */
   loadState(s: CharacterState): void {
     Object.assign(this.needs, s.needs);
@@ -338,9 +355,16 @@ export class Character implements Agent {
     this.tumble = null;
     this.climbing = false;
     this.carryingRope = false;
+    this.carrySkis = 0;
+    this.onSkis = false;
     this.indoors = true;
+    this.away = null;
     const inside = Math.abs(s.x) < this.width / 2 - 0.02 && s.z > 0.02 && s.z < this.depth - 0.02;
-    const at = s.indoors || !inside || !this.nav ? null : this.nav.nearestFree(s.x, s.z, 0.03);
+    if (!s.indoors && !inside) {
+      this.away = { x: s.x, z: s.z, heading: s.heading, away: s.away ?? -1 };
+      return;
+    }
+    const at = s.indoors || !this.nav ? null : this.nav.nearestFree(s.x, s.z, 0.03);
     if (!at) return;
     this.indoors = false;
     this.body.resume(at[0], at[1], s.heading);
@@ -349,6 +373,7 @@ export class Character implements Agent {
 
   /** Back at home, doing nothing yet (after a long time unseen). */
   goHome(): void {
+    this.away = null;
     this.activity = null;
     this.carrySkis = 0;
     this.onSkis = false;
@@ -378,6 +403,16 @@ export class Character implements Agent {
       // (like looking away and back), with his lantern out while it is folded
       this.object.visible = false;
       if (this.lanternLight) this.lanternLight.intensity = 0;
+      return;
+    }
+    if (this.away) {
+      // off the card: out of sight where he was, until a card shows the place again or a day has gone by
+      this.object.visible = false;
+      if (this.lanternLight) this.lanternLight.intensity = 0;
+      const now = this.village.world.worldHours, A = this.away;
+      if (A.away < 0 || now < A.away) A.away = now;
+      if (now - A.away > AWAY_HOURS) this.goHome();
+      this.finishFrame(dt);
       return;
     }
     this.object.position.y = 0;
@@ -1832,7 +1867,7 @@ export class Character implements Agent {
   /** Which part of the climbing outing is his to take: belaying (first), or climbing; null if neither is free. */
   private climbRole(): 'belay' | 'climber' | null {
     const V = this.village;
-    if (!this.sites?.climbTree) return null;
+    if (!this.sites?.climbTree || !V.allHere) return null;
     if (V.free('climb:belay', this) && V.climb.stage === 'off') return 'belay';
     if (V.free('climb:climber', this) && (V.climb.stage === 'gather' || V.climb.stage === 'rigged') && V.holder('climb:belay') !== this) return 'climber';
     return null;
@@ -2514,6 +2549,7 @@ export class Character implements Agent {
   /** His part in a ski outing about to start: fetching the skis (first), or going along (once they are). */
   private skiRole(): 'fetch' | 'mate' | null {
     const V = this.village, T = V.skiTrip;
+    if (!V.allHere) return null;
     if (T.stage === 'off' && V.free('ski:fetch', this)) return 'fetch';
     if (T.stage === 'gather' && V.free('ski:mate', this) && V.holder('ski:fetch') !== this) return 'mate';
     return null;

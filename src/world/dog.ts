@@ -24,6 +24,7 @@ import { BodySolids, type SolidShape } from './bodySolids';
 import type { Route } from './nav';
 import type { Character, CharacterEnv } from './character';
 import type { Agent, Village } from './village';
+import { AWAY_HOURS } from './character';
 
 const H = HEIGHT;
 const SHOULDER_H = 0.3 * H;
@@ -462,6 +463,8 @@ export interface DogState {
   z: number;
   heading: number;
   needs: Record<string, number>;
+  /** Off the card since this hour of the world's time (see AWAY_HOURS, character.ts). */
+  away?: number;
 }
 
 export class Dog implements Agent {
@@ -562,6 +565,7 @@ export class Dog implements Agent {
 
   /** Back in the kennel (after a long time unseen). */
   goHome(): void {
+    this.away = null;
     this.indoors = true;
     this.task = { kind: 'kennel', goal: null, t: 0, going: false, step: 'in' };
     this.route = null;
@@ -570,18 +574,30 @@ export class Dog implements Agent {
 
   /** What to keep of it across a reload or a new layout. */
   saveState(): DogState {
+    if (this.away) return { indoors: false, ...this.away, needs: { ...this.needs } };
     return { indoors: this.indoors, x: this.body.pos.x, z: this.body.pos.z, heading: this.body.heading, needs: { ...this.needs } };
   }
+
+  /** Off the card (as the people, character.ts): where it was (slab coordinates) and since when (world hours). */
+  away: { x: number; z: number; heading: number; away: number } | null = null;
 
   /** Puts it back as saved (after `layout`): in the kennel, or where it was, about to choose what next. */
   loadState(s: DogState): void {
     Object.assign(this.needs, s.needs);
     this.route = null;
     this.sliding = false;
-    // off the slab now (a smaller card), or nowhere free near: back in the kennel
+    // off the slab now (a smaller card): out there, unseen, until a card shows the place again; nowhere free
+    // near: back in the kennel
     const W = this.village.width;
     const inside = Math.abs(s.x) < W / 2 - 0.02 && s.z > 0.02 && s.z < this.village.depth - 0.02;
-    const at = s.indoors || !inside ? null : this.village.nav.nearestFree(s.x, s.z, 0.03);
+    this.away = null;
+    if (!s.indoors && !inside) {
+      this.away = { x: s.x, z: s.z, heading: s.heading, away: s.away ?? -1 };
+      this.indoors = true;
+      this.task = { kind: 'kennel', goal: null, t: 0, going: false, step: 'in' };
+      return;
+    }
+    const at = s.indoors ? null : this.village.nav.nearestFree(s.x, s.z, 0.03);
     if (!at) {
       this.indoors = true;
       this.task = { kind: 'kennel', goal: null, t: 0, going: false, step: 'in' };
@@ -600,6 +616,14 @@ export class Dog implements Agent {
     if (!active) {
       // folded away: it waits as it was until the world opens again
       this.object.visible = false;
+      return;
+    }
+    if (this.away) {
+      // off the card: out of sight where it was, until a card shows the place again or a day has gone by
+      this.object.visible = false;
+      const now = this.village.world.worldHours, A = this.away;
+      if (A.away < 0 || now < A.away) A.away = now;
+      if (now - A.away > AWAY_HOURS) this.goHome();
       return;
     }
     const b = this.body, p = b.pose;

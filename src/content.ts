@@ -39,9 +39,14 @@ const STATE_KEY = 'rt-world-state';
 const SAVE_EVERY_MS = 15000;
 
 
-/** A full day-night cycle takes this many seconds when the cycle runs. */
+/** A full day-night cycle takes this many seconds when the cycle runs (a year is 16 days: about an hour). */
 const DAY_S = 240;
 const DAY_HOURS_PER_S = 24 / DAY_S;
+/**
+ * Winding the clock with the arrow keys (while the world is open): hours a second, at first and once held
+ * for a couple of seconds.
+ */
+const WIND_HOURS_PER_S = [1.2, 5];
 
 /**
  * Glue between the tracking app and the 3D world (src/world). The AR layer and Three.js are loaded
@@ -56,10 +61,19 @@ export class ContentHost {
   private windDir = 20;
   private rain = 0;
   private clouds = 0.3;
-  private cycle = false;
+  /** The clock runs by itself (production; the dev bar can stop it). */
+  private cycle = true;
+  /** The world makes its own weather (production; the dev bar can take it over). */
+  private autoWeather = true;
+  /** Winding the clock: -1 back, 1 on, 0 not; and for how long (s). */
+  private winding = 0;
+  private windingFor = 0;
   private lastTime: number | null = null;
   /** Called with the new time of day while the day cycle runs, so a slider can follow it. */
   onTimeOfDay: ((hours: number) => void) | null = null;
+  /** Called now and then with the world's own weather while it makes it, so sliders can follow it. */
+  onWeather: ((w: { wind: number; windDir: number; clouds: number; rain: number }) => void) | null = null;
+  private weatherShownAt = -1e9;
 
   constructor(private stage: HTMLElement) {}
 
@@ -94,15 +108,32 @@ export class ContentHost {
       } else this.hours = (this.hours + h) % 24;
       this.onTimeOfDay?.(this.hours);
     }
+    // the arrow keys wind the clock on or back, faster the longer they are held; only with the world open
+    if (this.winding && W && W.progress >= 0.97 && !jumped) {
+      // (a stall is not held time)
+      const dt = Math.min(gap, 0.25);
+      this.windingFor += dt;
+      const k = Math.min(1, this.windingFor / 2);
+      const rate = WIND_HOURS_PER_S[0] + (WIND_HOURS_PER_S[1] - WIND_HOURS_PER_S[0]) * k * k;
+      this.hours = (((this.hours + this.winding * rate * dt) % 24) + 24) % 24;
+      this.onTimeOfDay?.(this.hours);
+    }
     if (!this.layer) {
       this.load();
       return;
     }
-    this.layer.world.setTimeOfDay(this.hours);
-    this.layer.world.setWind(this.wind);
-    if (this.layer.world.windDirection !== this.windDir) this.layer.world.setWindDirection(this.windDir);
-    this.layer.world.setRain(this.rain);
-    this.layer.world.setClouds(this.clouds);
+    const world = this.layer.world;
+    world.setTimeOfDay(this.hours);
+    if (world.autoWeather !== this.autoWeather) world.setAutoWeather(this.autoWeather);
+    if (!this.autoWeather) {
+      world.setWind(this.wind);
+      if (world.windDirection !== this.windDir) world.setWindDirection(this.windDir);
+      world.setRain(this.rain);
+      world.setClouds(this.clouds);
+    } else if (this.onWeather && time - this.weatherShownAt > 250) {
+      this.weatherShownAt = time;
+      this.onWeather({ wind: world.windStrength, windDir: world.windDirection, clouds: world.cloudCover, rain: world.rainAmount });
+    }
     this.layer.update(target, time);
   }
 
@@ -116,9 +147,23 @@ export class ContentHost {
     W.settle();
     W.startNextSeason(from);
     this.foldedAt = null;
-    this.hours = MORNING;
-    W.setTimeOfDay(MORNING);
+    this.hours = W.morning(MORNING);
+    W.setTimeOfDay(this.hours);
     this.onTimeOfDay?.(this.hours);
+  }
+
+  /**
+   * Winds the clock while the world is open: -1 back, 1 on (faster the longer it is held), 0 stops. The
+   * time of year and the weather go with it.
+   */
+  windClock(dir: -1 | 0 | 1): void {
+    if (dir !== this.winding) this.windingFor = 0;
+    this.winding = dir;
+  }
+
+  /** The world makes its own weather (on), or the setters below set it (off: dev). */
+  setAutoWeather(on: boolean): void {
+    this.autoWeather = on;
   }
 
   /** Fair-weather cloud cover, 0..1. */
@@ -195,10 +240,11 @@ export class ContentHost {
       const layer = new ArLayer(this.stage);
       report(0.2);
       const state = this.readState();
-      const { newSeason } = await layer.prepare(state, (f) => report(0.2 + 0.8 * f), this.cycle ? DAY_HOURS_PER_S : 0);
+      layer.world.setAutoWeather(this.autoWeather);
+      const { newSeason, fresh } = await layer.prepare(state, (f) => report(0.2 + 0.8 * f), this.cycle ? DAY_HOURS_PER_S : 0);
       // with the day cycle on, the clock carries on from where it was (plus the time away); after a long time
-      // away it is morning, with the cycle or without
-      if (newSeason || (this.cycle && state?.hours !== undefined)) {
+      // away, or in a brand-new world, it is morning, with the cycle or without
+      if (newSeason || fresh || (this.cycle && state?.hours !== undefined)) {
         this.hours = layer.world.timeOfDay;
         this.onTimeOfDay?.(this.hours);
       }

@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import type { VillageState } from './village';
 import type { SnowState } from './snow';
+import type { WeatherState } from './weather';
 
 /**
  * The contract between the 3D world and whatever hosts it (the AR view, or the standalone sandbox).
@@ -76,10 +77,26 @@ export interface World {
   readonly cloudCover: number;
   /** Cloud cover, 0 (clear) .. 1 (overcast): from a few small clouds, growing, until they close into a deck. */
   setClouds(cover: number): void;
+  /** Whether the world makes its own weather (see `setAutoWeather`). */
+  readonly autoWeather: boolean;
+  /**
+   * On, the world makes its own weather (weather.ts): cloud cover, rain, the wind and its direction drift
+   * over the days as the time of year has them, each world its own pattern, and the setters above are
+   * overruled (the getters tell what it is). Off (the default), the host sets them.
+   */
+  setAutoWeather(on: boolean): void;
+  /**
+   * A brand-new world's first morning: its own weather (a new pattern), clear for its first hours, and the
+   * clock at a little after sunrise (not before `earliest`). Returns the hour set.
+   */
+  beginFresh(earliest?: number): number;
+  /** The morning hour for today: a little after sunrise, not before `earliest` (hours). */
+  morning(earliest?: number): number;
   /** Time of year, 0..1 from the start of early spring (eight half-seasons); it moves on with the days. */
   readonly season: number;
   /** Which half-season it is ('early spring' … 'late winter'). */
   readonly seasonName: string;
+  /** On to the next time `t` (0..1) of year comes round (the year never goes back by this). */
   setSeason(t: number): void;
   /**
    * Lays the world out for a new aspect, a new zoom, a new pan, or any of them together, in a few steps, to
@@ -159,4 +176,8 @@ export interface WorldState {
   snow: SnowState;
   /** The clock when saved (a host running the day cycle carries on from it). */
   hours?: number;
+  /** Years since the world began (`season` is its fraction); older saves: `season`. */
+  years?: number;
+  /** The world's own weather (its pattern), when it makes it. */
+  weather?: WeatherState;
 }

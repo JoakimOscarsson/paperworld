@@ -103,8 +103,19 @@ float seasonHash( vec3 p ) {
 export type LeafKind = 'birch' | 'bush' | 'cherry' | 'blossom';
 
 export class Seasons {
+  /**
+   * Years since the world began: its fraction is the time of year. It goes on with the clock (and back, when
+   * the clock is wound back); the weather (weather.ts) and how long someone has been away are read off it.
+   */
+  years = 0.3;
   /** 0..1 over the year, from the start of early spring. */
-  t = 0.3;
+  get t(): number {
+    return this.years - Math.floor(this.years);
+  }
+  /** The same in hours since the world began (a year is DAYS_PER_YEAR days). */
+  get hours(): number {
+    return this.years * 24 * DAYS_PER_YEAR;
+  }
   readonly state = {} as SeasonState;
   private lastHours: number | null = null;
   /** Uniforms shared by every patched material. */
@@ -140,7 +151,7 @@ export class Seasons {
       let dh = hours - this.lastHours;
       if (dh > 12) dh -= 24;
       if (dh < -12) dh += 24;
-      this.t = (((this.t + dh / 24 / DAYS_PER_YEAR) % 1) + 1) % 1;
+      this.years += dh / 24 / DAYS_PER_YEAR;
     }
     this.lastHours = hours;
     this.compute();
@@ -148,13 +159,24 @@ export class Seasons {
 
   /** `hours` go by at once (any number, unlike `update`'s small steps); `now` is the clock after. */
   pass(hours: number, now: number): void {
-    this.t = (((this.t + hours / 24 / DAYS_PER_YEAR) % 1) + 1) % 1;
+    this.years += hours / 24 / DAYS_PER_YEAR;
     this.lastHours = now;
     this.compute();
   }
 
+  /** On to the next time `t` (0..1) of year comes round: the year never goes back by this. */
   set(t: number): void {
-    this.t = ((t % 1) + 1) % 1;
+    this.years += ((((t - this.t) % 1) + 1) % 1);
+    this.resync();
+  }
+
+  /** Years since the world began, as saved. */
+  setYears(years: number): void {
+    if (Number.isFinite(years)) this.years = years;
+    this.resync();
+  }
+
+  private resync(): void {
     // the clock's next step does not count as time passing (a jump back would turn the year back)
     this.lastHours = null;
     this.compute();

@@ -159,7 +159,7 @@ export class ArLayer {
    * and renders the open world once off to the side to upload the geometry, textures and shadow maps.
    * `report` gets 0..1 as it goes; the page can paint between steps.
    */
-  async prepare(state: WorldState | null, report: (f: number) => void = () => {}, hoursPerSecond = 0): Promise<{ newSeason: boolean }> {
+  async prepare(state: WorldState | null, report: (f: number) => void = () => {}, hoursPerSecond = 0): Promise<{ newSeason: boolean; fresh: boolean }> {
     const W = this.world;
     let newSeason = false;
     const awayS = state ? Math.max(0, (Date.now() - state.saved) / 1000) : 0;
@@ -170,8 +170,8 @@ export class ArLayer {
         // it is the morning of the next season's first day (spring, summer, autumn, winter)
         newSeason = awayS > NEW_SEASON_AFTER_S;
         if (newSeason) {
-          W.setTimeOfDay(MORNING);
           W.startNextSeason(state.season);
+          W.setTimeOfDay(W.morning(MORNING));
         } else if (hoursPerSecond > 0 && state.hours !== undefined) {
           W.setTimeOfDay(state.hours);
           W.passTime(awayS * hoursPerSecond);
@@ -179,6 +179,9 @@ export class ArLayer {
       } catch (e) {
         console.warn('saved world not restored', e);
       }
+    } else {
+      // a brand-new world: its own weather, starting on a clear morning a little after sunrise
+      W.beginFresh(MORNING);
     }
     report(0.15);
     await breathe();
@@ -212,7 +215,7 @@ export class ArLayer {
     W.scrub(null);
     W.update(0);
     report(1);
-    return { newSeason };
+    return { newSeason, fresh: !state };
   }
 
   /** Resolves when the graphics card has done all it was given so far (or after two seconds). */

@@ -90,7 +90,12 @@ export class Village {
   private eventDefs: EventDef[] = [];
   private eventCheck = 0;
   /** Conditions the world knows (set each frame): daylight, snow, rain, night. */
-  readonly world = { day: 1, night: 0, rain: 0, snow: 0, overcast: 0, hours: 14, daylightLeftS: Infinity };
+  readonly world = { day: 1, night: 0, rain: 0, snow: 0, overcast: 0, hours: 14, worldHours: 0, daylightLeftS: Infinity };
+
+  /** Whether everyone is on the slab or at home (the outings for two need both). */
+  get allHere(): boolean {
+    return this.people.every((p) => !p.away) && !this.dog.away;
+  }
 
   /** Days gone by (counted at 2:00, when everyone is asleep), for each day's own bedtimes. */
   private dayNo = 0;
@@ -226,6 +231,7 @@ export class Village {
       rest: 900,
       when: (v) =>
         v.peeks >= 3 &&
+        v.allHere &&
         !!v.sites?.climbTree &&
         v.seasonT >= 0.125 &&
         v.seasonT < 0.625 &&
@@ -237,7 +243,7 @@ export class Village {
     this.addEvent({ name: 'storm', chance: 0.12, span: 70, rest: 240, when: (v) => v.world.overcast > 0.5 && v.world.rain > 0.35 && (v.snow?.mean ?? 0) < 0.003 });
     // skiing is an outing they take now and then when there is snow, not every time they go out
     // (the outing itself ends the event, when the skis are back by the door)
-    this.addEvent({ name: 'ski', chance: 0.15, span: 300, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.daylightLeftS > SKI_NEEDS_S && v.world.rain < 0.2 });
+    this.addEvent({ name: 'ski', chance: 0.15, span: 300, rest: 360, when: (v) => v.allHere && (v.snow?.mean ?? 0) > 0.005 && v.world.daylightLeftS > SKI_NEEDS_S && v.world.rain < 0.2 });
     this.dog = new Dog(this);
     this.stick.state = 'block';
     // prints in the snow: boots and paws

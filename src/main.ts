@@ -48,6 +48,8 @@ interface Settings {
   rain: number;
   /** Fair-weather cloud cover for the 3D world, 0..1. */
   clouds: number;
+  /** The 3D world makes its own weather (the sliders follow it; touching one takes over). */
+  autoWeather: boolean;
   /** Tune the tracker's thresholds to the camera's noise and contrast (camcal.ts). */
   autoCal: boolean;
 }
@@ -55,7 +57,7 @@ const defaults: Settings = {
   source: 'camera', deviceId: '', camRes: '640x480', capture: 'gpu', procW: 640,
   synFps: 30, synSpeed: 1, synTilt: 1, synOcc: true, synBlips: true, synMark: 'none', synMarkAt: 0.5, synDist: 1,
   mirror: true, smooth: true, syncView: true, debug: true, binary: false, content: true,
-  timeOfDay: 14, dayCycle: false, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3, autoCal: true,
+  timeOfDay: 14, dayCycle: true, wind: 0.3, windDir: 20, rain: 0, clouds: 0.3, autoWeather: true, autoCal: true,
 };
 const settings: Settings = { ...defaults };
 try {
@@ -182,6 +184,11 @@ function bindControls(): void {
     el.addEventListener(el.type === 'range' ? 'input' : 'change', () => {
       const v = isBool ? (el as HTMLInputElement).checked : isNum ? Number(el.value) : el.value;
       (settings as unknown as Record<string, unknown>)[key] = v;
+      // a weather slider moved by hand takes the weather over from the world
+      if (settings.autoWeather && (key === 'wind' || key === 'windDir' || key === 'clouds' || key === 'rain')) {
+        settings.autoWeather = false;
+        ($('s-autoWeather') as HTMLInputElement).checked = false;
+      }
       save();
       applySettings(key);
     });
@@ -231,9 +238,17 @@ function bindControls(): void {
   $('toggleProf').addEventListener('click', toggleProfiler);
   recorder.onStatus = (text) => ($('recStatus').textContent = text);
   $('recDebug').addEventListener('click', toggleRecording);
+  // the arrow keys wind the 3D world's clock on and back while it is open (held: faster)
+  addEventListener('keyup', (e) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') content.windClock(0);
+  });
+  addEventListener('blur', () => content.windClock(0));
   addEventListener('keydown', (e) => {
     if ((e.target as HTMLElement).tagName === 'SELECT' || (e.target as HTMLElement).tagName === 'INPUT') return;
-    if (e.key === 'r' || e.key === 'R') resetTracker();
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      content.windClock(e.key === 'ArrowRight' ? 1 : -1);
+    } else if (e.key === 'r' || e.key === 'R') resetTracker();
     else if ((e.key === 'm' || e.key === 'M') && recorder.recording) recorder.mark();
     else if (e.key === 'p' || e.key === 'P') toggleProfiler();
     else if (e.key === 'd' || e.key === 'D') {
@@ -251,6 +266,15 @@ content.onTimeOfDay = (h) => {
   settings.timeOfDay = h;
   ($('s-timeOfDay') as HTMLInputElement).value = String(h);
   $('timeOut').textContent = clock(h);
+};
+
+/** While the world makes its own weather, the weather sliders show it (not saved: it is the world's). */
+content.onWeather = (w) => {
+  for (const [k, v] of Object.entries(w) as [keyof typeof w, number][]) {
+    settings[k] = v;
+    const el = $(('s-' + k) as string) as HTMLInputElement;
+    if (document.activeElement !== el) el.value = String(v);
+  }
 };
 
 const DEFAULT_FOCAL = tracker.params.focalFrac;
@@ -303,6 +327,7 @@ function applySettings(key?: keyof Settings): void {
   content.setWindDirection(settings.windDir);
   content.setRain(settings.rain);
   content.setClouds(settings.clouds);
+  content.setAutoWeather(settings.autoWeather);
   $('timeOut').textContent = clock(settings.timeOfDay);
   document.body.className = 'src-' + settings.source;
   stage.classList.toggle('mirror', settings.mirror);

@@ -18,6 +18,7 @@ import { FallingLeaves, type LeafSource } from './leaves';
 import { Bushes, Flowers } from './flora';
 import { rng } from './build';
 import { Snow } from './snow';
+import { Weather, type WeatherNow } from './weather';
 import { Field } from './field';
 import { Storm } from './storm';
 import { Fauna } from './fauna';
@@ -228,6 +229,25 @@ export function createWorld(): World {
   root.add(shadowSync);
   let cloudCover = 0.3;
   let rainAmount = 0;
+  // the world's own weather, when it makes it (weather.ts)
+  const weather = new Weather();
+  let autoWeather = false;
+  const weatherNow: WeatherNow = { cover: 0, rain: 0, wind: 0, heading: 0 };
+  function makeWeather(): void {
+    weather.at(seasons.hours, sky.hours, weatherNow);
+    wind.strength = weatherNow.wind;
+    wind.heading = THREE.MathUtils.degToRad(weatherNow.heading);
+    // (its direction drifts by itself: only a little wavering on top)
+    wind.wander = 0.3;
+    cloudCover = weatherNow.cover;
+    rainAmount = weatherNow.rain;
+  }
+  /** The morning: a little after sunrise, and not before `earliest`. */
+  function morning(earliest = 8): number {
+    let h = 0;
+    while (h < 14 && sunDirection(h, sunTmp, seasons.t).y < 0.03) h += 0.05;
+    return Math.max(earliest, Math.min(14, h + 0.6));
+  }
   // it flows around the paper, the slab and the buildings instead of through them
   const solids = new WorldSolids(bridge);
   for (const p of placed) solids.addBuilding(p.prop.object);
@@ -692,6 +712,8 @@ export function createWorld(): World {
       village: village.saveState(),
       snow: snow.saveState(),
       hours: sky.hours,
+      years: seasons.years,
+      weather: weather.saveState(),
     };
   }
 
@@ -726,8 +748,9 @@ export function createWorld(): World {
     if (!s || s.v !== 1) return;
     // (a save from before there was a zoom: the unzoomed world)
     setAspect(s.aspect, s.zoom ?? 1, s.pan ?? 0);
-    seasons.set(s.season);
+    seasons.setYears(s.years ?? s.season);
     sky.year = seasons.t;
+    weather.loadState(s.weather);
     // time has passed while nobody looked: the fire has burned down and things have dried a little
     const away = Math.max(0, (Date.now() - (s.saved ?? Date.now())) / 1000);
     wetness.ground.value = (s.wet?.ground ?? 0) * Math.exp(-away / 900);
@@ -865,6 +888,22 @@ export function createWorld(): World {
     setClouds(cover) {
       cloudCover = Math.min(1, Math.max(0, cover));
     },
+    get autoWeather() {
+      return autoWeather;
+    },
+    setAutoWeather(on) {
+      autoWeather = on;
+      if (on) makeWeather();
+    },
+    beginFresh(earliest) {
+      weather.reseed();
+      sky.hours = morning(earliest);
+      seasons.update(sky.hours);
+      weather.fairFrom(seasons.hours);
+      if (autoWeather) makeWeather();
+      return sky.hours;
+    },
+    morning,
     get season() {
       return seasons.t;
     },
@@ -925,6 +964,7 @@ export function createWorld(): World {
         settle();
       }
       seasons.update(sky.hours);
+      if (autoWeather) makeWeather();
       sky.snowGlow = Math.min(1, snow.mean / 0.006) * 0.8 + 0.2 * snow.props.value;
       sky.year = seasons.t;
       sky.update(dt);
@@ -976,7 +1016,7 @@ export function createWorld(): World {
         daylightAt = 1;
         daylightLeftS = daylightLeft();
       }
-      Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast, hours: sky.hours, daylightLeftS });
+      Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast, hours: sky.hours, worldHours: seasons.hours, daylightLeftS });
       // they go on with their day while the world is folded (opened again, things have moved on)
       if (!dormant) village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
       villageShown.visible = p >= 0.97;
