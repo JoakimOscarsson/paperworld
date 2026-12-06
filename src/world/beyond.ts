@@ -219,6 +219,7 @@ uniform vec3 uBMeadow;
 uniform vec3 uBWoods;
 uniform vec4 uBBirch;
 uniform float uBSnow;
+uniform float uBSnowTrees;
 uniform float uBWet;
 uniform float uBShade;
 uniform vec2 uBCloudDrift;
@@ -226,7 +227,11 @@ varying vec4 vSeason;
 varying vec2 vSnowBirch;
 void beyondSeasonV( vec3 at, float up ) {
 	float n = texture2D( uBNoise, at.xz * 0.8 ).r;
-	float snow = uBSnow * max( smoothstep( 0.55, 0.85, up + ( n - 0.5 ) * 0.5 ) * mix( 1.0, 0.7, vKind.x ), 0.4 * vKind.x * step( 0.45, n ) );
+	// snow as on the slab (snow.ts): on the open ground by how deep it lies there; on trees (and the woods'
+	// canopy seen from afar) by the quicker cover things get, on what faces up
+	float ground = uBSnow * smoothstep( 0.55, 0.85, up + ( n - 0.5 ) * 0.5 );
+	float trees = smoothstep( 0.0, 0.35, uBSnowTrees - ( 1.0 - up ) * 0.9 - n * 0.25 + 0.15 );
+	float snow = mix( ground, trees, vKind.x );
 	float shade = smoothstep( 0.5, 0.66, texture2D( uBNoise, at.xz * 0.045 + uBCloudDrift * 1.7 ).r );
 	vSeason = vec4( mix( uBMeadow, uBWoods, vKind.x ), ( 1.0 - 0.2 * uBWet * ( 1.0 - snow ) ) * ( 1.0 - uBShade * shade ) );
 	vSnowBirch = vec2( snow, vKind.x * vKind.y * uBBirch.a );
@@ -383,6 +388,8 @@ export class Beyond {
     uBBirch: { value: new THREE.Vector4(0.5, 0.6, 0.3, 0.85) },
     /** How much snow lies (0..1), how wet the ground is. */
     uBSnow: { value: 0 },
+    /** The quicker cover of snow on things (snow.ts `props`): the trees and the woods out here. */
+    uBSnowTrees: { value: 0 },
     uBWet: { value: 0 },
     /** How dark the clouds' shade is where it falls. */
     uBShade: { value: 0 },
@@ -758,7 +765,7 @@ export class Beyond {
    * direct light (linear); `wind` the wind in card space; `night` 0..1; `start` how thick the slab's haze is
    * at its back edge (paper.ts), where the air out here takes over.
    */
-  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; hours: number; season: SeasonState; snow: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
+  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number; hours: number; season: SeasonState; snow: number; snowTrees: number; wet: number; cover: number; overcast: number; rain: number; snowing: number }): void {
     this.land.scale.y = Math.max(1e-3, o.rise);
     const u = this.uniforms;
     u.uBHorizon.value.set(o.horizon.r, o.horizon.g, o.horizon.b);
@@ -787,6 +794,7 @@ export class Beyond {
     const b = this.tmpC.lerp(BIRCH_BARE, 1 - st.birchLeaf);
     u.uBBirch.value.set(b.r, b.g, b.b, 0.85);
     u.uBSnow.value = o.snow;
+    u.uBSnowTrees.value = o.snowTrees;
     u.uBWet.value = o.wet;
     // the sky's clouds as the world's own (cover, overcast, how rainy); clear nights show their stars
     u.uBClouds.value.set(o.cover, o.overcast, o.rain, 0);
@@ -832,7 +840,7 @@ export class Beyond {
           '#include <fog_vertex>',
           '#include <fog_vertex>\n\tvBeyond = ( uViewToBeyond * vec4( mvPosition.xyz, 1.0 ) ).xyz;' +
             // (which way the surface faces, in the land's frame: up is y; a tree tip faces the paper)
-            (kind === 'sky' ? '' : '\n\tbeyondSeasonV( vBeyond, ' + (kind === 'tips' ? '0.0' : 'abs( normalize( mat3( uViewToBeyond ) * transformedNormal ).y )') + ' );'),
+            (kind === 'sky' ? '' : '\n\tbeyondSeasonV( vBeyond, ' + (kind === 'tips' ? '0.75' : 'abs( normalize( mat3( uViewToBeyond ) * transformedNormal ).y )') + ' );'),
         );
       const body = (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') + '\tgl_FragColor.rgb = beyondAir( gl_FragColor.rgb, ' + (kind === 'sky' ? '1.0' : '0.0') + ' );\n';
       shader.fragmentShader = shader.fragmentShader
