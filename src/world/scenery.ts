@@ -1100,14 +1100,41 @@ export function cliff(): Scatter {
   return new Scatter([{ geo, mat: rock, shadow: true }], items, 0.15);
 }
 
-/** Tufts of grass: five thin blades fanning out. */
+/**
+ * Tufts of grass: blades fanning out and arching over, each a tapering ribbon. Their normals point mostly up,
+ * so a tuft is lit like the ground it grows from (and fades into it at its base: season.ts `patchTufts`
+ * darkens the foot of the blades) instead of flashing with every blade's own facing.
+ */
 export function tufts(): Scatter {
-  const geo = mergeGeometries(
-    [0, 1, 2, 3, 4].map((i) =>
-      new THREE.ConeGeometry(0.09, 1 - (i % 2) * 0.25, 3).translate(0, 0.5, 0).rotateZ(0.12 + (i % 3) * 0.14).rotateY(i * 1.26).toNonIndexed(),
-    ),
-  );
-  geo.computeVertexNormals();
+  const B = rng(11);
+  const pos: number[] = [], nor: number[] = [];
+  const BLADES = 7;
+  for (let i = 0; i < BLADES; i++) {
+    const a = (i / BLADES) * 6.283 + B() * 0.6, lean = 0.25 + 0.5 * B(), tall = 0.6 + 0.4 * B(), w = 0.05 + 0.03 * B();
+    const ox = Math.cos(a), oz = Math.sin(a), sx = -oz, sz = ox;
+    // the blade's spine: up and outwards, further out the higher; its width tapering to the tip
+    const ring = [0, 0.4, 0.75, 1].map((t) => {
+      const out = 0.03 + lean * t * t * 0.9, y = tall * (t - 0.18 * t * t * lean);
+      const half = w * (1 - t) * (1 - 0.3 * t);
+      return [[ox * out - sx * half, y, oz * out - sz * half], [ox * out + sx * half, y, oz * out + sz * half]];
+    });
+    const n = [ox * 0.35, 1, oz * 0.35];
+    const tri = (p: number[], q: number[], r: number[]) => {
+      // both ways round: seen from either side, lit the same
+      pos.push(...p, ...q, ...r, ...p, ...r, ...q);
+      for (let k = 0; k < 6; k++) nor.push(...n);
+    };
+    for (let k = 0; k < 3; k++) {
+      const [l0, r0] = ring[k], [l1, r1] = ring[k + 1];
+      tri(l0, r0, r1);
+      if (k < 2) tri(l0, r1, l1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.normalizeNormals();
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
   const R = rng(5);
   const greens = ['#7d8f4c', '#8e9a56', '#6a7e40', '#9a9a5c'].map((c) => new THREE.Color(c));
   const items: ScatterItem[] = [];
@@ -1115,20 +1142,22 @@ export function tufts(): Scatter {
   // zoom² of them is left under zoom 1
   const add = (lx: number, lz: number, h: number, R0: () => number) =>
     items.push({ lx, lz, rot: R0() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R0() * 0.2, sink: 0.1, color: greens[Math.floor(R0() * 4)], minZoom: Math.sqrt(hash2(lx, lz)) * 0.98 });
-  for (let t = 0; items.length < 380 && t < 4000; t++) {
+  for (let t = 0; items.length < 1000 && t < 9000; t++) {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
     if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, 0.08)) continue;
     if (Math.abs(lx) < 0.19 && Math.abs(lz) < 0.15) continue; // under the cabin
     if (near(lx, lz, SITES.woodpile, 0.06) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045) || near(lx, lz, SITES.barrel, 0.03) || near(lx, lz, SITES.mill, 0.05)) continue;
     if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     if (ground(lx, lz).h > 0.11 && R() < 0.6) continue; // sparser on the ridge, where the trees are
-    add(lx, lz, 0.014 + R() * 0.02, R);
+    // mostly short, a few tall
+    const tall = R();
+    add(lx, lz, 0.009 + tall * tall * 0.026, R);
   }
   // the wilderness: as thick in the meadows, thinner under the trees, none in the water or on rock
   const W = rng(79);
-  for (let t = 0; t < 3600; t++) {
+  for (let t = 0; t < 7200; t++) {
     const lx = LAND.x0 + 0.03 + W() * (LAND_WIDTH - 0.06), lz = LAND.z0 + 0.03 + W() * (LAND.z1 - LAND.z0 - 0.06);
-    const roll = W(), h = 0.014 + W() * 0.022;
+    const roll = W(), tl = W(), h = 0.009 + tl * tl * 0.028;
     if (wildness(lx, lz) < 0.5 || streamDist(lx, lz) < STREAM * 1.5) continue;
     if (roll < 0.75 * woods(lx, lz)) continue;
     const b = bluffAt(lx, lz);

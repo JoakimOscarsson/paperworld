@@ -75,7 +75,30 @@ function finish(wood: THREE.BufferGeometry[], leaves: THREE.BufferGeometry[]): T
   const l = mergeGeometries(leaves)!;
   w.computeVertexNormals();
   l.computeVertexNormals();
+  shadeCrown(l);
   return { wood: w, leaves: l };
+}
+
+/**
+ * A crown shades itself: foliage deep inside it (near the trunk's line, against how far the crown reaches
+ * at that height) and low down gets less of the sky than its outside and top. Multiplied into the pads'
+ * colours, so a tree has depth without any light being worked out for it.
+ */
+function shadeCrown(l: THREE.BufferGeometry): void {
+  const p = l.attributes.position, c = l.attributes.color;
+  if (!c) return;
+  l.computeBoundingBox();
+  const y0 = l.boundingBox!.min.y, span = Math.max(1e-6, l.boundingBox!.max.y - y0);
+  const BANDS = 8;
+  const reach = new Float32Array(BANDS).fill(1e-6);
+  const band = (y: number) => Math.min(BANDS - 1, Math.floor(((y - y0) / span) * BANDS));
+  for (let i = 0; i < p.count; i++) reach[band(p.getY(i))] = Math.max(reach[band(p.getY(i))], Math.hypot(p.getX(i), p.getZ(i)));
+  for (let i = 0; i < p.count; i++) {
+    const out = Math.min(1, Math.hypot(p.getX(i), p.getZ(i)) / reach[band(p.getY(i))]);
+    const up = (p.getY(i) - y0) / span;
+    const k = (0.5 + 0.5 * out * out) * (0.8 + 0.25 * up);
+    c.setXYZ(i, c.getX(i) * k, c.getY(i) * k, c.getZ(i) * k);
+  }
 }
 
 /** Scots pine. */

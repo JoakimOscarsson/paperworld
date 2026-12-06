@@ -276,6 +276,8 @@ export class Seasons {
           '#include <color_fragment>',
           `#include <color_fragment>
 	diffuseColor.rgb *= uGrassTint;
+	// dark at the foot, among the other blades, and lighter towards the tips
+	diffuseColor.rgb *= 0.5 + 0.72 * smoothstep( 0.0, 0.8, vGrassY );
 	// withering from the tips down
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.62, 0.52, 0.33 ) * ( 0.7 + 0.5 * vGrassY ), uDry * smoothstep( 1.1 - uDry, 1.0, vGrassY + 0.35 ) );`,
         );

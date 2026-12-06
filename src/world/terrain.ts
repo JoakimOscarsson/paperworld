@@ -393,6 +393,8 @@ class Walls {
   nor: number[] = [];
   uv: number[] = [];
   col: number[] = [];
+  /** how far under the turf (land units; 1 for the block below) */
+  depth: number[] = [];
   idx: number[] = [];
   /**
    * `pts` ordered left → right as seen from outside; tops[k] is the wall's top height at pts[k]. With
@@ -412,6 +414,7 @@ class Walls {
         this.nor.push(n[0], 0, n[1]);
         this.uv.push(s * U, y * U);
         this.col.push(cs[r].r, cs[r].g, cs[r].b);
+        this.depth.push(band ? top - y : 1);
       });
     });
     for (let k = 0; k < pts.length - 1; k++) {
@@ -427,6 +430,7 @@ class Walls {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('aDepth', new THREE.Float32BufferAttribute(this.depth, 1));
     g.setIndex(this.idx);
     return g;
   }
@@ -480,6 +484,40 @@ function groundMaterial(): THREE.MeshStandardMaterial {
   m.customProgramCacheKey = () => 'ground';
   return m;
 }
+/**
+ * The slab's cut sides: soil, in faint layers, with the turf hanging raggedly over its top edge (each vertex
+ * knows how far under the turf it is, `aDepth`).
+ */
+function sideMaterial(): THREE.MeshStandardMaterial {
+  const soil = textures().soil;
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: soil, normalMap: soil.userData.normal });
+  Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6, season: 'ground' });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', 'attribute float aDepth;\nvarying float vDepth;\nvoid main() {\n\tvDepth = aDepth;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('void main() {', 'varying float vDepth;\nvoid main() {')
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `#include <map_fragment>
+	{
+		// layers: bands of lighter and darker earth, wavering a little along the cut
+		float wave = texture2D( map, vec2( vMapUv.x * 0.21, 0.63 ) ).r;
+		diffuseColor.rgb *= 0.86 + 0.3 * texture2D( map, vec2( 0.17 + vMapUv.x * 0.02, vMapUv.y * 0.55 + wave * 0.12 ) ).r;
+		// the turf's edge: grass and its roots hang over the cut, deeper here, shallower there
+		float lipN = texture2D( map, vec2( vMapUv.x * 1.9, 0.37 ) ).r;
+		float lip = 0.0025 + 0.011 * lipN * lipN;
+		float turf = 1.0 - smoothstep( lip * 0.75, lip, vDepth );
+		vec3 turfC = vec3( ${rgb(C.grassMid)} ) * ( 0.62 + 0.8 * texture2D( map, vMapUv * vec2( 6.0, 1.3 ) ).r ) * ( 1.0 - 0.35 * smoothstep( 0.0, lip, vDepth ) );
+		// (the vertex colour is multiplied in next: the turf keeps its own)
+		diffuseColor.rgb = mix( diffuseColor.rgb, turfC / max( vColor.rgb, vec3( 0.05 ) ), turf );
+	}`,
+      );
+  };
+  m.customProgramCacheKey = () => 'groundSide';
+  return m;
+}
+
 /** Repeats of the ground's detail per repeat of its wide pass (the terrain's uv is 3 per land unit). */
 const FINE = '4.3';
 const rgb = (c: THREE.Color) => `${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)}`;
@@ -496,7 +534,7 @@ export class Land {
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
   private topMat = groundMaterial();
-  private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil, normalMap: textures().soil.userData.normal }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
+  private sideMat = sideMaterial();
 
   /** Terrain height at slab (x, z), before the rise animation. */
   heightAt(x: number, z: number): number {
@@ -600,6 +638,7 @@ export class Land {
     baseMesh.castShadow = baseMesh.receiveShadow = true;
     // close the soil off underneath, so nothing shows through the gaps between the deck planks
     const bottom = new THREE.Mesh(new THREE.PlaneGeometry(cardWidth, DEPTH).rotateX(Math.PI / 2).translate(0, -BASE, DEPTH / 2), this.sideMat);
+    bottom.geometry.setAttribute('aDepth', new THREE.BufferAttribute(new Float32Array(bottom.geometry.attributes.position.count).fill(1), 1));
     bottom.receiveShadow = true;
     this.group.add(sides);
     this.base.add(baseMesh, bottom);
