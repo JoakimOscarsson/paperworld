@@ -342,6 +342,7 @@ export const PALETTE = {
 };
 const C = PALETTE;
 
+/** The grass's colour at a place into `out`; what else is there into `bare`. */
 function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THREE.Color): void {
   const n = fbm(lx * 5, lz * 5) * 0.5 + 0.5;
   out.copy(C.grassLight).lerp(C.grassMid, n);
@@ -349,29 +350,42 @@ function groundColor(lx: number, lz: number, g: Ground, slope: number, out: THRE
   out.lerp(C.grassDry, smooth(0.25, 0.6, fbm(lx * 3 + 7, lz * 3 - 2)) * smooth(-0.1, 0.2, lz) * 0.5);
   out.lerp(C.grassDark, smooth(0.0, -0.35, lz) * 0.65);
   const w = wildness(lx, lz);
-  let scree = 0;
+  let scree = 0, wetK = 0, gravel = 0;
   if (w > 0) {
     // out in the wilderness: the forest floor darker, the open plain to the far right drier
     out.lerp(C.grassDark, 0.6 * w * smooth(0.25, 0.8, woods(lx, lz)));
     out.lerp(C.grassDry, 0.35 * smooth(1.95, 2.4, lx) * (0.6 + 0.4 * fbm(lx * 2, lz * 2)));
     // the stream: gravel banks, water in the middle
     const sd = streamDist(lx, lz) + fbm(lx * 25, lz * 25) * 0.006;
-    out.lerp(C.gravel, w * smooth(STREAM * 2.4, STREAM * 1.3, sd) * 0.85);
-    out.lerp(fbm(lx * 9, lz * 40) > 0.1 ? C.waterLight : C.water, w * smooth(STREAM * 1.15, STREAM * 0.85, sd));
+    gravel = w * smooth(STREAM * 2.4, STREAM * 1.3, sd) * 0.85;
+    wetK = w * smooth(STREAM * 1.15, STREAM * 0.85, sd);
     // scree under the bluff
     scree = smooth(0.3, 0.75, bluffAt(lx, lz).talus + fbm(lx * 16, lz * 16) * 0.2);
   }
+  // what is not grass, as its own colour and how much of it there is (the shader draws the line between the
+  // two per pixel, ragged, so paths and rock have edges finer than the grid)
   // bare rock on steep ground and on the outcrop
   const outcrop = gauss(lx, lz, SITES.outcrop.x, SITES.outcrop.z, 0.02, 0.03);
-  const rock = clamp01(smooth(0.35, 0.7, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3) + scree);
-  if (rock > 0) out.lerp(fbm(lx * 20, lz * 20) > 0 ? C.rock : C.rockDark, rock);
-  // trampled earth round the fire and in front of the door, ragged at the edges
-  const rag = fbm(lx * 30, lz * 30) * 0.015;
-  const fire = 1 - smooth(0.045, 0.09, Math.hypot(lx - SITES.fire.x, lz - SITES.fire.z) + rag);
-  const door = 1 - smooth(0.02, 0.06, Math.hypot(lx - SITES.door.x, lz - SITES.door.z - 0.01) + rag);
-  out.lerp(C.dirt, Math.max(fire, door) * 0.8);
-  out.lerp(C.path, g.path * 0.9);
+  // (a bank that is only steepish is worn earth: rock shows where it is really steep)
+  const rock = clamp01(smooth(0.6, 1, slope) + smooth(0.45, 0.85, outcrop + fbm(lx * 14, lz * 14) * 0.3) + scree);
+  const bank = smooth(0.3, 0.6, slope) * 0.42;
+  // trampled earth round the fire and in front of the door
+  const fire = 1 - smooth(0.045, 0.09, Math.hypot(lx - SITES.fire.x, lz - SITES.fire.z));
+  const door = 1 - smooth(0.02, 0.06, Math.hypot(lx - SITES.door.x, lz - SITES.door.z - 0.01));
+  const dirt = Math.max(Math.max(fire, door) * 0.8, bank);
+  const path = g.path * 0.9;
+  bare.color.copy(C.dirt);
+  let amount = dirt;
+  if (path > amount) bare.color.lerp(C.path, clamp01(path / (path + dirt + 1e-6)));
+  amount = Math.max(amount, path);
+  if (rock > 0) bare.color.lerp(fbm(lx * 20, lz * 20) > 0 ? C.rock : C.rockDark, clamp01(rock / (rock + amount + 1e-6)));
+  amount = Math.max(amount, rock);
+  if (gravel > 0) bare.color.lerp(C.gravel, clamp01(gravel / (gravel + amount + 1e-6)));
+  bare.amount = Math.max(amount, gravel);
+  bare.water = wetK;
 }
+/** What `groundColor` found besides grass: bare ground (its colour, how much) and the stream's water. */
+const bare = { color: new THREE.Color(), amount: 0, water: 0 };
 
 /** Accumulates vertical wall strips (the cut sides of the slab), with a dark humus band under the turf. */
 class Walls {
@@ -379,6 +393,8 @@ class Walls {
   nor: number[] = [];
   uv: number[] = [];
   col: number[] = [];
+  /** how far under the turf (land units; 1 for the block below) */
+  depth: number[] = [];
   idx: number[] = [];
   /**
    * `pts` ordered left → right as seen from outside; tops[k] is the wall's top height at pts[k]. With
@@ -398,6 +414,7 @@ class Walls {
         this.nor.push(n[0], 0, n[1]);
         this.uv.push(s * U, y * U);
         this.col.push(cs[r].r, cs[r].g, cs[r].b);
+        this.depth.push(band ? top - y : 1);
       });
     });
     for (let k = 0; k < pts.length - 1; k++) {
@@ -413,10 +430,130 @@ class Walls {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('aDepth', new THREE.Float32BufferAttribute(this.depth, 1));
     g.setIndex(this.idx);
     return g;
   }
 }
+
+/** What `Land.dress` lays on the ground, and where (slab space). */
+export type Dress = { x: number; z: number; kind: 'litter' | 'leaf' | 'moss' | 'wear' | 'chips' | 'strip' } & ({ r: number } | { hx: number; hz: number; rot?: number });
+
+/**
+ * The terrain top's material. Each vertex carries the grass's colour there (`aGrass`), what bare ground there
+ * is (`aBare`: its colour, and how much) and the stream's water (`aWater`); the shader draws the line between
+ * them per pixel, along a noise, so a path's edge is ragged and far finer than the grid, and gives each its
+ * own texture and relief (textures.ts `ground`) at two scales, so it neither blurs up close nor tiles from afar.
+ */
+/** Seconds, for what moves on the ground (the stream's ripples); the world advances it. */
+export const groundTime = { value: 0 };
+/** The built terrain's heights (a float texture over the slab) and the slab's (width, depth), land units. */
+export const groundHeight: { value: THREE.DataTexture | null } = { value: null };
+export const groundRect = { value: new THREE.Vector2(1, 1) };
+/** The ground's colour over the slab, as drawn (linear, a texel a vertex): for the light it throws back up. */
+export const groundColour: { value: THREE.DataTexture | null } = { value: null };
+/** How much of the shade under things shows (0..1): it comes with the things, as the world unfolds. */
+export const groundShade = { value: 1 };
+/** How wet the ground is (0..1, wet.ts): soaked, puddles stand on it. The world sets it. */
+export const groundWet = { value: 0 };
+
+function groundMaterial(): THREE.MeshStandardMaterial {
+  const T = textures().ground;
+  const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: T.pack, normalMap: T.normal });
+  m.normalScale.set(0.7, 0.7);
+  // no relief, hardly any grain, and the wide variation in a few flat steps, like painted patches
+  m.normalScale.set(0, 0);
+  Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uGroundTime = groundTime;
+    shader.uniforms.uGroundShade = groundShade;
+    shader.uniforms.uGroundWet = groundWet;
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nvarying float vShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;\n\tvShade = aShade;')
+    shader.fragmentShader = shader.fragmentShader
+      .replace('void main() {', 'uniform float uGroundTime;\nuniform float uGroundShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nuniform float uGroundWet;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nfloat groundPuddle = 0.0;\nvoid main() {')
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+	{
+		vec4 gFine = texture2D( map, vMapUv * ${FINE} );
+		vec4 gWide = texture2D( map, vMapUv * 0.83 + 0.37 );
+		float rag = ( gFine.b - 0.5 ) * 0.3 + ( gWide.b - 0.5 ) * 0.55;
+		groundBare = smoothstep( 0.4, 0.56, vBare.a * 1.2 - 0.1 + rag );
+		groundWater = smoothstep( 0.45, 0.55, vWater + rag * 0.4 );
+		gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.12 );
+		gWide.r = floor( gWide.r * 4.0 + 0.5 ) / 4.0;
+		gWide.g = floor( gWide.g * 3.0 + 0.5 ) / 3.0;
+		vec3 grassC = vGrass * ( 0.42 + 1.0 * gFine.r ) * ( 0.78 + 0.44 * gWide.r );
+		// (darker and greyer than its own colours, towards the trees' and the buildings')
+		grassC = mix( vec3( dot( grassC, vec3( 0.3, 0.59, 0.11 ) ) ), grassC, 0.72 ) * 0.74;
+		grassC *= mix( vec3( 1.1, 1.0, 0.78 ), vec3( 0.92, 1.0, 1.06 ), gFine.a * 0.6 + gWide.a * 0.4 );
+		vec3 bareC = vBare.rgb * ( 0.36 + 0.95 * gFine.g ) * ( 0.85 + 0.3 * gWide.g );
+		// worn edges: the grass thins out and yellows towards bare ground
+		grassC = mix( grassC, bareC * vec3( 1.0, 1.08, 0.8 ), 0.45 * smoothstep( 0.0, 0.5, vBare.a * 1.2 - 0.1 + rag ) );
+		// the stream runs: two layers of ripples slide down it (towards the viewer) at their own speeds
+		float ripple = texture2D( map, vMapUv * vec2( 3.1, 1.4 ) - vec2( 0.0, uGroundTime * 0.11 ) ).b * 0.6 + texture2D( map, vMapUv * vec2( 6.3, 2.2 ) + vec2( 0.31, -uGroundTime * 0.19 ) ).b * 0.4;
+		vec3 waterC = mix( vec3( ${rgb(C.water)} ), vec3( ${rgb(C.waterLight)} ) * 1.25, smoothstep( 0.42, 0.62, ripple ) );
+		// soaked, water stands in the hollows (more readily on trodden earth): dark, flat, mirroring the sky
+		groundPuddle = smoothstep( 0.6, 0.68, gWide.b * 0.7 + gWide.a * 0.3 + 0.12 * groundBare ) * smoothstep( 0.55, 1.0, uGroundWet ) * ( 1.0 - groundWater );
+		diffuseColor.rgb *= mix( mix( grassC, bareC, groundBare ), waterC, groundWater ) * ( 1.0 - 0.5 * groundPuddle );
+	}`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+	{
+		vec4 gN = texture2D( normalMap, vNormalMapUv * ${FINE} );
+		vec2 nxy = ( mix( gN.rg, gN.ba, groundBare ) * 2.0 - 1.0 ) * normalScale * ( 1.0 - max( groundWater, groundPuddle ) );
+		normal = normalize( tbn * vec3( nxy, sqrt( max( 0.0, 1.0 - dot( nxy, nxy ) ) ) ) );
+	}`,
+      )
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );\n\troughnessFactor = mix( roughnessFactor, 0.07, groundPuddle );')
+      // (nothing is drawn round the world for water to mirror: the sky's light, most at a glancing angle)
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n#if NUM_HEMI_LIGHTS > 0\n\t{\n\t\tfloat glance = 1.0 - saturate( dot( geometryNormal, geometryViewDir ) );\n\t\treflectedLight.indirectSpecular += hemisphereLights[ 0 ].skyColor * ( max( groundPuddle, groundWater ) * ( 0.015 + 0.22 * glance * glance * glance ) );\n\t}\n#endif')
+      // shade under things (Land.shade): mostly the sky's light, some of the sun's (a soft contact shadow)
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\tfloat shadeK = mix( 1.0, vShade, uGroundShade );\n\treflectedLight.indirectDiffuse *= shadeK;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * shadeK;');
+  };
+  m.customProgramCacheKey = () => 'ground';
+  return m;
+}
+/**
+ * The slab's cut sides: soil, in faint layers, with the turf hanging raggedly over its top edge (each vertex
+ * knows how far under the turf it is, `aDepth`).
+ */
+function sideMaterial(): THREE.MeshStandardMaterial {
+  const soil = textures().soil;
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: soil, normalMap: soil.userData.normal ?? null });
+  Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6, season: 'ground' });
+  m.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', 'attribute float aDepth;\nvarying float vDepth;\nvoid main() {\n\tvDepth = aDepth;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('void main() {', 'varying float vDepth;\nvoid main() {')
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `#include <map_fragment>
+	{
+		// layers: bands of lighter and darker earth, wavering a little along the cut
+		float wave = texture2D( map, vec2( vMapUv.x * 0.21, 0.63 ) ).r;
+		diffuseColor.rgb *= 0.86 + 0.3 * texture2D( map, vec2( 0.17 + vMapUv.x * 0.02, vMapUv.y * 0.55 + wave * 0.12 ) ).r;
+		// the turf's edge: grass and its roots hang over the cut, deeper here, shallower there
+		float lipN = texture2D( map, vec2( vMapUv.x * 1.9, 0.37 ) ).r;
+		float lip = 0.0025 + 0.011 * lipN * lipN;
+		float turf = 1.0 - smoothstep( lip * 0.75, lip, vDepth );
+		vec3 turfC = vec3( ${rgb(C.grassMid)} ) * ( 0.62 + 0.8 * texture2D( map, vMapUv * vec2( 6.0, 1.3 ) ).r ) * ( 1.0 - 0.35 * smoothstep( 0.0, lip, vDepth ) );
+		// (the vertex colour is multiplied in next: the turf keeps its own)
+		diffuseColor.rgb = mix( diffuseColor.rgb, turfC / max( vColor.rgb, vec3( 0.05 ) ), turf );
+	}`,
+      );
+  };
+  m.customProgramCacheKey = () => 'groundSide';
+  return m;
+}
+
+/** Repeats of the ground's detail per repeat of its wide pass (the terrain's uv is 3 per land unit). */
+const FINE = '4.3';
+const rgb = (c: THREE.Color) => `${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)}`;
 
 /**
  * The slab of landscape on the bridge. `group` holds everything above height 0, in slab space (land units:
@@ -429,8 +566,9 @@ export class Land {
   private view: View = { x0: 0, z0: 0, width: 1, depth: 1, zoom: 1, pan: 0 };
   /** The built height grid, for fast lookups (`sample`). */
   private grid = { hs: new Float32Array(1), nx: 1, nz: 1, w: 1, d: 1 };
-  private topMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, map: textures().grass }), { userData: { wetGroup: 'ground', porosity: 0.85, season: 'ground' } });
-  private sideMat = Object.assign(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, map: textures().soil }), { userData: { wetGroup: 'ground', porosity: 0.9, wetGloss: 0.6 } });
+  private topMat = groundMaterial();
+  private top: THREE.Mesh | null = null;
+  private sideMat = sideMaterial();
 
   /** Terrain height at slab (x, z), before the rise animation. */
   heightAt(x: number, z: number): number {
@@ -462,7 +600,15 @@ export class Land {
     const Z = (j: number) => (D * j) / nz;
     const hs = new Float32Array((nx + 1) * (nz + 1));
     this.grid = { hs, nx, nz, w: W, d: D };
+    // (the heights as a texture, for what blends into the ground, groundBlend.ts)
+    groundHeight.value?.dispose();
+    const ht = new THREE.DataTexture(hs, nx + 1, nz + 1, THREE.RedFormat, THREE.FloatType);
+    ht.magFilter = ht.minFilter = THREE.LinearFilter;
+    ht.needsUpdate = true;
+    groundHeight.value = ht;
+    groundRect.value.set(W, D);
     const pos = new Float32Array(hs.length * 3), col = new Float32Array(hs.length * 3), uv = new Float32Array(hs.length * 2);
+    const bareAt = new Float32Array(hs.length * 4), water = new Float32Array(hs.length);
     const grounds: Ground[] = new Array(hs.length);
     for (let j = 0; j <= nz; j++) {
       for (let i = 0; i <= nx; i++) {
@@ -486,6 +632,8 @@ export class Land {
         const [lx, lz] = toLand(view, X(i), Z(j));
         groundColor(lx, lz, grounds[k], Math.hypot(sx, sz), c);
         col.set([c.r, c.g, c.b], k * 3);
+        bareAt.set([bare.color.r, bare.color.g, bare.color.b, bare.amount], k * 4);
+        water[k] = bare.water;
       }
     }
     const idx: number[] = [];
@@ -497,11 +645,15 @@ export class Land {
     }
     const topGeo = new THREE.BufferGeometry();
     topGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    topGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    topGeo.setAttribute('aGrass', new THREE.BufferAttribute(col, 3));
+    topGeo.setAttribute('aBare', new THREE.BufferAttribute(bareAt, 4));
+    topGeo.setAttribute('aWater', new THREE.BufferAttribute(water, 1));
+    topGeo.setAttribute('aShade', new THREE.BufferAttribute(new Float32Array(hs.length).fill(1), 1));
     topGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     topGeo.setIndex(idx);
     topGeo.computeVertexNormals();
     const top = new THREE.Mesh(topGeo, this.topMat);
+    this.top = top;
     top.castShadow = top.receiveShadow = true;
     this.group.add(top);
 
@@ -529,12 +681,137 @@ export class Land {
     baseMesh.castShadow = baseMesh.receiveShadow = true;
     // close the soil off underneath, so nothing shows through the gaps between the deck planks
     const bottom = new THREE.Mesh(new THREE.PlaneGeometry(cardWidth, DEPTH).rotateX(Math.PI / 2).translate(0, -BASE, DEPTH / 2), this.sideMat);
+    bottom.geometry.setAttribute('aDepth', new THREE.BufferAttribute(new Float32Array(bottom.geometry.attributes.position.count).fill(1), 1));
     bottom.receiveShadow = true;
     this.group.add(sides);
     this.base.add(baseMesh, bottom);
   }
 
+  /**
+   * Shade where things stand on the ground (slab space: circles and turned boxes): the sky's light is kept
+   * off the ground right under and around them, fading out over about their own size, so houses, trunks and
+   * rocks sit on the ground instead of floating over it. Per vertex of the terrain; no cost per frame.
+   */
+  shade(things: ({ x: number; z: number } & ({ r: number } | { hx: number; hz: number; rot?: number }))[]): void {
+    if (!this.top) return;
+    const a = this.top.geometry.attributes.aShade as THREE.BufferAttribute;
+    const out = a.array as Float32Array;
+    out.fill(1);
+    const { nx, nz, w, d } = this.grid;
+    const dx = w / nx, dz = d / nz;
+    for (const t of things) {
+      const round = 'r' in t;
+      const size = round ? t.r : Math.min(t.hx, t.hz);
+      const reach = Math.min(0.06, 0.012 + size * 0.9), ext = (round ? t.r : Math.hypot(t.hx, t.hz)) + reach;
+      const rot = round ? 0 : t.rot ?? 0;
+      const c = Math.cos(rot), sn = Math.sin(rot);
+      // small things shade less: a trunk a little, a house deeply
+      const depth = Math.min(0.6, 0.3 + size * 4) * 1.3;
+      const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
+      const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const px = -w / 2 + i * dx - t.x, pz = j * dz - t.z;
+          let dist: number;
+          if (round) dist = Math.hypot(px, pz) - t.r;
+          else {
+            const qx = Math.abs(px * c - pz * sn) - t.hx, qz = Math.abs(px * sn + pz * c) - t.hz;
+            dist = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
+          }
+          if (dist >= reach) continue;
+          const k = 1 - Math.max(0, dist) / reach;
+          out[j * (nx + 1) + i] *= 1 - depth * k * k;
+        }
+      }
+    }
+    a.needsUpdate = true;
+  }
+
+  /**
+   * The ground takes on what stands on it (slab space): needle litter under conifers,
+   * a little shade-thinned grass under birches, moss at the foot of rocks, worn earth where people stand,
+   * a bare strip along foundations, chips round the chopping block.
+   */
+  dress(things: Dress[]): void {
+    if (!this.top) return;
+    const gA = this.top.geometry.attributes.aGrass as THREE.BufferAttribute, bA = this.top.geometry.attributes.aBare as THREE.BufferAttribute;
+    const grass = gA.array as Float32Array, bareAt = bA.array as Float32Array;
+    const { nx, nz, w, d } = this.grid;
+    const dx = w / nx, dz = d / nz;
+    const LITTER = new THREE.Color('#4b3f27'), MOSS = new THREE.Color('#3f5a2a'), CHIPS = new THREE.Color('#bfa070'), EARTH = C.dirt, STRIP = new THREE.Color('#6f5c45');
+    const tintGrass = (k: number, c: THREE.Color, t: number) => {
+      grass[k * 3] += (c.r - grass[k * 3]) * t;
+      grass[k * 3 + 1] += (c.g - grass[k * 3 + 1]) * t;
+      grass[k * 3 + 2] += (c.b - grass[k * 3 + 2]) * t;
+    };
+    const lay = (k: number, c: THREE.Color, amount: number) => {
+      if (amount <= bareAt[k * 4 + 3]) return;
+      bareAt.set([c.r, c.g, c.b, amount], k * 4);
+    };
+    for (const t of things) {
+      const round = 'r' in t;
+      const reach = t.kind === 'strip' ? 0.02 : t.kind === 'moss' ? 0.022 : 0;
+      const ext = (round ? t.r : Math.hypot(t.hx, t.hz)) + reach + dx;
+      const rot = round ? 0 : t.rot ?? 0, c = Math.cos(rot), sn = Math.sin(rot);
+      const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
+      const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) {
+          const px = -w / 2 + i * dx - t.x, pz = j * dz - t.z, k = j * (nx + 1) + i;
+          let dist: number;
+          if (round) dist = Math.hypot(px, pz) - t.r;
+          else {
+            const qx = Math.abs(px * c - pz * sn) - t.hx, qz = Math.abs(px * sn + pz * c) - t.hz;
+            dist = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
+          }
+          // 1 at the thing's middle .. 0 at its edge (for what lies under it)
+          const under = round ? Math.max(0, Math.min(1, -dist / t.r)) : 0;
+          if (t.kind === 'litter') {
+            if (dist < 0) {
+              tintGrass(k, LITTER, 0.8 * smooth(0, 0.45, under));
+              lay(k, LITTER, 0.55 * smooth(0.15, 0.7, under));
+            }
+          } else if (t.kind === 'leaf') {
+            if (dist < 0) tintGrass(k, C.grassDark, 0.5 * smooth(0, 0.5, under));
+          } else if (t.kind === 'moss') {
+            if (dist < reach) tintGrass(k, MOSS, 0.75 * (1 - Math.max(0, dist) / reach));
+          } else if (t.kind === 'wear') {
+            if (dist < 0) lay(k, EARTH, 0.85 * smooth(0, 0.6, under));
+          } else if (t.kind === 'chips') {
+            if (dist < 0) lay(k, CHIPS, 0.7 * smooth(0, 0.5, under));
+          } else if (dist < reach) {
+            // (all the way under: a house on stilts shows its ground)
+            lay(k, STRIP, dist < 0 ? 0.9 : 0.8 * (1 - dist / reach));
+            tintGrass(k, MOSS, 0.4 * (1 - Math.max(0, dist) / reach));
+          }
+        }
+      }
+    }
+    gA.needsUpdate = bA.needsUpdate = true;
+  }
+
+  /** Bakes `groundColour` from the terrain's vertices (call after `dress`, or after a build without it). */
+  bakeColour(): void {
+    if (!this.top) return;
+    const g = this.top.geometry.attributes.aGrass.array as Float32Array, b = this.top.geometry.attributes.aBare.array as Float32Array;
+    const { nx, nz } = this.grid, n = (nx + 1) * (nz + 1);
+    const data = new Uint8Array(n * 4);
+    // (as the shader draws it, about: the texture's mean and, in the unified palette, its dulling)
+    const k = 0.7;
+    for (let i = 0; i < n; i++) {
+      const a = Math.min(1, b[i * 4 + 3] * 1.2);
+      for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.min(255, 255 * k * (g[i * 3 + c] * (1 - a) + b[i * 4 + c] * a));
+      data[i * 4 + 3] = 255;
+    }
+    groundColour.value?.dispose();
+    const t = new THREE.DataTexture(data, nx + 1, nz + 1, THREE.RGBAFormat, THREE.UnsignedByteType);
+    t.magFilter = t.minFilter = THREE.LinearFilter;
+    t.needsUpdate = true;
+    groundColour.value = t;
+  }
+
   private clear(): void {
+    this.top = null;
     for (const g of [this.group, this.base]) {
       for (const o of [...g.children]) {
         (o as THREE.Mesh).geometry?.dispose();

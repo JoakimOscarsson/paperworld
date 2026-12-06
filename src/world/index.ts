@@ -7,8 +7,8 @@ import * as THREE from 'three';
 import type { World, WorldState } from './types';
 import { easeOutElastic, segment } from './anim';
 import { DECK, Drawbridge } from './bridge';
-import { SITES, DEPTH, INSET, BASE, EDGE_REACH, HOME_RANGE, maxZoom, minZoom, pathAt, toLand, toSlab, type LandBox } from './terrain';
-import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, well, windmill, woodpile, type Block, type Footprint, type Prop, type Scatter, type Solid, type Surface } from './scenery';
+import { SITES, DEPTH, INSET, BASE, EDGE_REACH, HOME_RANGE, maxZoom, minZoom, pathAt, toLand, toSlab, type Dress, type LandBox } from './terrain';
+import { barrel, cabin, campfire, cherry, cliff, forest, kennel, rocks, storehouse, tufts, turf, well, windmill, woodpile, type Block, type Footprint, type Fringe, type Prop, type Scatter, type Solid, type Surface } from './scenery';
 import type { SolidShape } from './bodySolids';
 import type { CharacterSites } from './character';
 import { Village } from './village';
@@ -27,12 +27,15 @@ import { Sky, sunDirection } from './sky';
 import { PaperTint } from './paper';
 import { Smoke, type SmokeSource } from './smoke';
 import { WorldSolids } from './solids';
-import { BIRCH_SWAY, GRASS_SWAY, Sway, TREE_SWAY } from './sway';
+import { BIRCH_SWAY, GRASS_SWAY, GrassField, Sway, TREE_SWAY } from './sway';
 import { Wind } from './wind';
 import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
-import { smooth } from './terrain';
+import { GlowLights } from './glow';
+import { GroundBlend, sunAndShade } from './groundBlend';
+import { lively } from './style';
+import { groundColour, groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
 
@@ -99,6 +102,8 @@ function landBox(it: { prop: Prop; at: { x: number; z: number }; rot: number }, 
 /** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
 const LIVE_UNSEEN_S = 60;
 
+const hazeC = new THREE.Color(), WHITE = new THREE.Color(1, 1, 1), hazeRGB = { r: 1, g: 1, b: 1 };
+
 export function createWorld(): World {
   const root = new THREE.Group();
   root.name = 'world';
@@ -136,13 +141,25 @@ export function createWorld(): World {
   const maxZoomFor = (a: number) => maxZoom(bridge.widthFor(a), keepBox);
   const minZoomFor = (a: number) => minZoom(bridge.widthFor(a));
   const trees = forest();
-  const grass = tufts();
-  const scatters: Scatter[] = [...trees, rocks(), cliff(), grass];
+  const stones = rocks();
+  // what tall grass grows up against: buildings, the well, bare trunks, stones
+  const fringe: Fringe[] = [];
+  {
+    // (a building's box is its roof's outline: the walls are well inside the eaves)
+    for (const i of [0, 1, 3, 4, 8]) fringe.push(landBox(placed[i], i < 2 ? -0.042 : -0.004));
+    fringe.push({ lx: SITES.well.x, lz: SITES.well.z, r: 0.016 }, { lx: SITES.cherry.x, lz: SITES.cherry.z, r: 0.009 });
+    for (const sc of trees) for (const it of sc.all) if (Math.abs(it.lx) < 1.4 && (it as { species?: string }).species !== 'spruce') fringe.push({ lx: it.lx, lz: it.lz, r: 0.008 });
+    for (const it of stones.all) if (Math.abs(it.lx) < 1.4 && it.s[0] > 0.012) fringe.push({ lx: it.lx, lz: it.lz, r: Math.max(it.s[0], it.s[2]) * 0.8 });
+  }
+  const grass = tufts(fringe);
+  const lawn = turf();
+  const scatters: Scatter[] = [...trees, stones, cliff(), grass, lawn];
 
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
   const treeSway = new Sway(TREE_SWAY);
   const birchSway = new Sway(BIRCH_SWAY);
-  const grassSway = new Sway(GRASS_SWAY);
+  // all the grass bends as one field (sway.ts `GrassField`): no spring a blade
+  const grassSway = new GrassField(GRASS_SWAY, groundRect);
   trees.forEach((t, i) => (t.kind === 'birch' ? birchSway : treeSway).apply(t, 11 + i));
   // the year (season.ts): birch crowns thin out and fill in, shadows too
   const seasons = new Seasons();
@@ -153,7 +170,8 @@ export function createWorld(): World {
     seasons.patchLeaves(depth, 'birch');
     crown.customDepthMaterial = depth;
   }
-  grassSway.apply(grass, 5);
+  grassSway.apply(grass);
+  grassSway.apply(lawn);
   const wind = new Wind();
   /** Gravity, wind and light as seen from the bridge surface, where the props and plants live. */
   const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3(), season: seasons.state, fire: 1 };
@@ -174,7 +192,7 @@ export function createWorld(): World {
     down.copy(env.up).negate();
     treeSway.update(dt, down, windOnSurface, env.wind, time);
     birchSway.update(dt, down, windOnSurface, env.wind, time);
-    grassSway.update(dt, down, windOnSurface, env.wind, time);
+    grassSway.update(dt, down, windOnSurface, env.wind, time, view.width, view.depth);
   }
 
   // ── smoke from the chimney and the campfire, rising against real gravity (see smoke.ts); it is the land's
@@ -196,7 +214,13 @@ export function createWorld(): World {
   shadowSync.frustumCulled = false;
   // things get wet in the rain and dry after (wet.ts); which way is up for the water, in world space
   const wetness = new Wetness();
-  shadowSync.onBeforeRender = () => {
+  // the fire's and the lanterns' light, added by the materials themselves (glow.ts)
+  const glow = new GlowLights();
+  // things blend into the ground they stand in (groundBlend.ts)
+  const groundBlend = new GroundBlend(groundHeight, groundRect, groundColour);
+  shadowSync.onBeforeRender = (_r, _s, camera) => {
+    groundBlend.toSlab.copy(bridge.ground.matrixWorld).invert();
+    paper.setHaze(camera, cloudShadows.worldToCard.copy(root.matrixWorld).invert(), DEPTH * 0.85);
     cloudShadows.worldToCard.copy(root.matrixWorld).invert();
     wetness.up.value.copy(sky.up).transformDirection(root.matrixWorld);
     snow.slabUp.value.set(0, 1, 0).transformDirection(bridge.surface.matrixWorld);
@@ -298,7 +322,7 @@ export function createWorld(): World {
     const treeRadius: number[][] = [];
     scatters.forEach((sc, si) => {
       treeRadius[si] = [];
-      if (sc === grass) return;
+      if (sc === grass || sc === lawn) return;
       const kind = (sc as Scatter & { kind?: string }).kind;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
@@ -331,6 +355,35 @@ export function createWorld(): World {
       for (const b of bushAt) obstacles.push({ x: b.x, z: b.z, r: 0.024 });
     }
     bushes.layout(bushAt);
+    // the ground is shaded under and round what stands on it
+    bridge.land.shade(obstacles);
+    {
+      const dress: Dress[] = [];
+      scatters.forEach((sc) => {
+        if (sc === grass || sc === lawn) return;
+        const kind = (sc as Scatter & { kind?: string }).kind;
+        if (!kind && sc !== stones) return;
+        sc.items.forEach((item, i) => {
+          const at = sc.slab[i];
+          if (!at.inside) return;
+          if (kind) dress.push({ x: at.x, z: at.z, r: Math.max(0.03, sc.reachBelow(1) * item.s[0] * 1.05), kind: kind === 'birch' ? 'leaf' : 'litter' });
+          else dress.push({ x: at.x, z: at.z, r: 0.85 * Math.max(item.s[0], item.s[2]), kind: 'moss' });
+        });
+      });
+      for (const o of obstacles) if ('hx' in o && o.hx > 0.02) dress.push({ ...o, kind: 'strip' });
+      const spot = (it: Placed, x: number, z: number, r: number, kind: Dress['kind']) => {
+        if (!it.inside) return;
+        const at = onSlab(it, { x, z });
+        dress.push({ x: at.x, z: at.z, r, kind });
+      };
+      spot(placed[6], 0, 0.035, 0.036, 'wear'); // the well
+      spot(placed[4], 0, 0.04, 0.028, 'wear'); // before the kennel
+      spot(placed[3], 0.01, 0.065, 0.03, 'wear'); // by the woodpile
+      spot(placed[3], -0.045, 0.075, 0.034, 'chips'); // round the chopping block
+      spot(placed[1], 0, 0.1, 0.032, 'wear'); // at the foot of the storehouse's ladder
+      bridge.land.dress(dress);
+    }
+    bridge.land.bakeColour();
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -343,7 +396,7 @@ export function createWorld(): World {
       }
     }
     scatters.forEach((sc, si) => {
-      if (sc === grass) return;
+      if (sc === grass || sc === lawn) return;
       const kind = (sc as Scatter & { kind?: string }).kind;
       sc.items.forEach((item, i) => {
         const at = sc.slab[i];
@@ -577,7 +630,12 @@ export function createWorld(): World {
     const W = bridge.width;
     // shadows must cover the slab, the chains and the frame of bars on the drawn lines
     // …and the cloud layers above, which overhang the ground (their shadows fall on it)
-    sky.setBounds(new THREE.Vector3(0, -0.1, 0.5), Math.hypot(W * 0.65 + 0.12, 0.75, 0.8));
+    // …falling on the land and what stands on it (the tallest trees and the mill, with room to sway)
+    sky.setBounds(
+      new THREE.Vector3(0, -0.1, 0.5),
+      Math.hypot(W * 0.65 + 0.12, 0.75, 0.8),
+      new THREE.Box3(new THREE.Vector3(-W / 2 - 0.03, -0.5 - BASE - DECK - 0.02, -0.03), new THREE.Vector3(W / 2 + 0.03, -0.5 + Math.min(1, 0.45 * Math.max(1, z)), DEPTH + 0.05)),
+    );
     const heightAt = (x: number, z: number) => bridge.land.heightAt(x, z);
     for (const p of placed) {
       const [x, z] = toSlab(view, p.at.x, p.at.z);
@@ -683,9 +741,18 @@ export function createWorld(): World {
 
   function apply(p: number): void {
     bridge.apply(p);
+    sky.tight = p >= 0.42;
     // paper-coloured while folded; the real colours come in as it swings out
     paper.mix.value = 1 - smooth(0, 0.22, p);
     paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
+    groundShade.value = smooth(0.6, 0.95, p);
+    paper.lift.value = 1 + 0.6 * sky.lift;
+    groundBlend.k.value = smooth(0.85, 1, p);
+    groundBlend.sun.set(sky.light.color.r, sky.light.color.g, sky.light.color.b).multiplyScalar(sky.light.intensity * sky.sunOnGround * smooth(0.85, 1, p));
+    // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
+    hazeC.copy(sky.hemi.color).lerp(WHITE, 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
+    hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
+    paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * (0.24 + 0.12 * clouds.overcast + 0.1 * sky.cover + 0.25 * rainFelt));
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
@@ -704,6 +771,19 @@ export function createWorld(): World {
 
   setAspect(1.4);
   const paper = new PaperTint();
+  // props are shaded at their base through vertex colours (build.ts): whatever else uses one of their
+  // materials needs colours too (white), or it would be drawn black
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh || mesh.geometry.attributes.color) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (!mats.some((m) => m.vertexColors)) return;
+    const n = mesh.geometry.attributes.position?.count ?? 0;
+    mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
+  });
+  groundBlend.apply(bridge.ground);
+  sunAndShade(root);
+  glow.apply(root);
   paper.apply(root);
   cloudShadows.apply(root);
   wetness.apply(root);
@@ -843,6 +923,10 @@ export function createWorld(): World {
       sky.snowGlow = Math.min(1, snow.mean / 0.006) * 0.8 + 0.2 * snow.props.value;
       sky.year = seasons.t;
       sky.update(dt);
+      groundTime.value = (groundTime.value + dt) % 3600;
+      groundWet.value = wetness.ground.value;
+      // lively at midsummer, muted in midwinter and under a closed sky
+      lively.value = Math.max(0, Math.min(1, 0.55 + 0.45 * Math.cos(2 * Math.PI * (seasons.t - 0.3)))) * (1 - 0.8 * Math.max(sky.cover, 0.6 * clouds.overcast));
       updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);
@@ -852,6 +936,7 @@ export function createWorld(): World {
         rain.clear();
         clouds.shown = 0;
         cloudShadows.count.value = 0;
+        cloudShadows.bake();
       } else {
         solids.update();
         // once the world starts folding, let the smoke fade out quickly rather than linger over the card
@@ -863,6 +948,7 @@ export function createWorld(): World {
         rain.update(dt, sky.up, windInCard, open, solids.collide);
         cloudShadows.count.value = clouds.writeShadows(cloudShadows, 0);
         cloudShadows.light.copy(sky.lightDir);
+        cloudShadows.bake();
       }
       // how hard it rains (on average over the world), for the villager. Folded, the clouds are not drawn and
       // cannot tell: the weather goes on as set (the rain the clouds would bring, roughly)
@@ -890,7 +976,9 @@ export function createWorld(): World {
       if (!dormant) village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
       villageShown.visible = p >= 0.97;
       village.watched(p >= 0.97 && pinned === null, dt);
+      glow.take(village.lights);
       if (p < 0.97) for (const l of village.lights.children) (l as THREE.PointLight).intensity = 0;
+      glow.sync();
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
       const sun = (1 - sky.night) * (1 - clouds.overcast);
       const cold = seasons.state.cold + 0.12 * sky.night - 0.1 * sun;
@@ -932,6 +1020,7 @@ export function createWorld(): World {
         });
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
+      sky.cover = smooth(0.55, 1, clouds.shown);
       // lightning: somewhere on (or just off) the ground, from the cloud base; its flash lights everything
       storm.update(
         dt,

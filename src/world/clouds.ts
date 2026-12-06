@@ -73,6 +73,15 @@ export const REACH = 0.38;
 const EDGE = 0.18;
 const LAYER_UP = new THREE.Vector3(0, 1, 0);
 
+/**
+ * A puff's colour is worked out once, at its vertex (lit as part of its cloud, tone mapped and graded there):
+ * at full cover the puffs lie a dozen deep over the whole picture, and doing that for every pixel of every
+ * puff was more than the rest of the world together. What is left per pixel is the soft shape, its edge
+ * roughened by a noise texture, and the blend between the puff's colour and its backlit rim's.
+ */
+/** The share of a puff's radius that is drawn. */
+const TRIM = '0.84';
+
 const vert = /* glsl */ `
   attribute float aSize;
   attribute float aSeed;
@@ -80,19 +89,6 @@ const vert = /* glsl */ `
   attribute vec3 aShape;   // where the puff sits on its cloud, as a direction out of the cloud (card space)
   uniform float uScale;
   uniform float uGrow;
-  varying float vSeed;
-  varying float vAlpha;
-  varying vec3 vShape;
-  void main() {
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
-    gl_Position = projectionMatrix * mv;
-    gl_PointSize = aSize * uGrow * uScale / max(0.01, -mv.z);
-    vSeed = aSeed;
-    vAlpha = aAlpha;
-    vShape = normalize(mat3(modelViewMatrix) * aShape);
-  }`;
-
-const frag = /* glsl */ `
   uniform vec3 uAlbedo;
   uniform vec3 uDirect;     // direct light colour x intensity (linear)
   uniform vec3 uAmbient;    // sky light filling the shade (linear)
@@ -103,42 +99,79 @@ const frag = /* glsl */ `
   uniform vec3 uGrade;
   varying float vSeed;
   varying float vAlpha;
-  varying vec3 vShape;
-
-  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-  float noise(vec2 p) {
-    vec2 i = floor(p), f = fract(p);
-    vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+  varying vec3 vCol;
+  varying vec3 vRim;
+  varying vec2 vLit;
+  #include <tonemapping_pars_fragment>
+  vec3 screenColour(vec3 c) {
+    c = ACESFilmicToneMapping(c);
+    // linear to sRGB, as the renderer's output does
+    c = mix(pow(c, vec3(0.41666)) * 1.055 - vec3(0.055), c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308))));
+    return c * uGrade;
   }
-
   void main() {
-    vec2 p = gl_PointCoord * 2.0 - 1.0;
-    float r2 = dot(p, p);
-    if (r2 > 1.0 || vAlpha < 0.003) discard;
-    float r = sqrt(r2);
-    // soft, overlapping puffs blend into one body; the noise only roughens the outer edge
-    vec2 q = p * 2.2 + vSeed * 17.0;
-    float n = noise(q) * 0.65 + noise(q * 2.3 + 5.0) * 0.35;
-    float body = exp(-r2 * 2.4) * (1.0 - smoothstep(0.55 + 0.35 * n, 1.0, r));
-    body *= 0.85 + 0.15 * n;
-    // shade as part of the whole cloud, with a little of the puff's own roundness
-    vec3 own = vec3(p.x, -p.y, sqrt(max(0.0, 1.0 - r2)));
-    vec3 nrm = normalize(mix(own, vShape, 0.85));
-    float facing = dot(nrm, uLightView);
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * mv;
+    // (the sprite is cut to the part of the puff that shows: its faint outer fifth cost a third of the filling)
+    gl_PointSize = aAlpha < 0.003 ? 0.0 : ${TRIM} * aSize * uGrow * uScale / max(0.01, -mv.z);
+    vSeed = aSeed;
+    vAlpha = aAlpha * uOpacity;
+    // shade as part of the whole cloud
+    vec3 shape = normalize(mat3(modelViewMatrix) * aShape);
+    float facing = dot(shape, uLightView);
     float lambert = mix(clamp(facing * 0.6 + 0.4, 0.0, 1.0), smoothstep(0.05, 0.85, facing), uDensity);
     // the cloud's underside is in its own shade
-    float base = mix(0.6 - 0.12 * uDensity, 1.0, smoothstep(-0.6, 0.5, vShape.y));
-    // backlit edges glow a little
-    float rim = pow(r, 3.0) * clamp(-uLightView.z, 0.0, 1.0) * 0.6;
+    float base = mix(0.6 - 0.12 * uDensity, 1.0, smoothstep(-0.6, 0.5, shape.y));
     // at night clouds are only dimly lit, like everything else
-    float dim = mix(1.0, 0.45, uNight);
-    vec3 col = uAlbedo * (uAmbient * 0.5 + uDirect * (lambert * 0.6 + rim)) * base * dim;
-    gl_FragColor = vec4(col, body * vAlpha * uOpacity);
-    #include <tonemapping_fragment>
-    #include <colorspace_fragment>
-    gl_FragColor.rgb *= uGrade;
+    float dim = mix(1.0, 0.45, uNight) * base;
+    vCol = screenColour(uAlbedo * (uAmbient * 0.5 + uDirect * (lambert * 0.6)) * dim);
+    // backlit edges glow a little
+    vRim = screenColour(uAlbedo * (uAmbient * 0.5 + uDirect * (lambert * 0.6 + clamp(-uLightView.z, 0.0, 1.0) * 0.6)) * dim) - vCol;
+    // a little of the puff's own roundness: brighter towards the light across it
+    vLit = uLightView.xy * vec2(1.0, -1.0) * 0.09 * (1.0 - 0.5 * uNight);
   }`;
+
+const frag = /* glsl */ `
+  uniform sampler2D uNoise;
+  varying float vSeed;
+  varying float vAlpha;
+  varying vec3 vCol;
+  varying vec3 vRim;
+  varying vec2 vLit;
+
+  void main() {
+    vec2 p = (gl_PointCoord * 2.0 - 1.0) * ${TRIM};
+    float r2 = dot(p, p);
+    if (r2 > ${TRIM} * ${TRIM}) discard;
+    float r = sqrt(r2);
+    // soft, overlapping puffs blend into one body; the noise only roughens the outer edge
+    float n = texture2D(uNoise, p * 0.275 + vSeed * 2.125).r;
+    float body = exp(-r2 * 2.4) * (1.0 - smoothstep(0.5 + 0.3 * n, ${TRIM}, r));
+    body *= 0.85 + 0.15 * n;
+    gl_FragColor = vec4(vCol * (1.0 + dot(p, vLit)) + vRim * (r2 * r), body * vAlpha);
+  }`;
+
+/** The puffs' edge noise: two octaves of value noise, tiling, 8 cells across. */
+function noiseTexture(): THREE.DataTexture {
+  const N = 64, data = new Uint8Array(N * N);
+  const hash = (x: number, y: number, s: number) => {
+    let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const noise = (u: number, v: number, c: number, s: number) => {
+    const x = u * c, y = v * c, xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const w = (i: number, j: number) => hash(i % c, j % c, s);
+    return (w(xi, yi) * (1 - sx) + w(xi + 1, yi) * sx) * (1 - sy) + (w(xi, yi + 1) * (1 - sx) + w(xi + 1, yi + 1) * sx) * sy;
+  };
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) data[y * N + x] = 255 * (noise(x / N, y / N, 8, 1) * 0.65 + noise(x / N, y / N, 16, 2) * 0.35);
+  const t = new THREE.DataTexture(data, N, N, THREE.RedFormat, THREE.UnsignedByteType);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = t.minFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
 
 interface Cloud {
   /** centre across the layer, as fractions of its extent (wraps at ±0.5) */
@@ -253,6 +286,8 @@ export class CloudLayer {
         uDensity: { value: DENSITY[0] },
         uNight: { value: 0 },
         uGrade: { value: new THREE.Vector3(1, 1, 1) },
+        uNoise: { value: noiseTexture() },
+        toneMappingExposure: { value: 1 },
       },
       vertexShader: vert,
       fragmentShader: frag,
@@ -265,6 +300,7 @@ export class CloudLayer {
     points.renderOrder = 3;
     points.onBeforeRender = (renderer, _s, camera) => {
       const h = renderer.getDrawingBufferSize(tmpV2).y;
+      this.mat.uniforms.toneMappingExposure.value = renderer.toneMappingExposure;
       this.mat.uniforms.uScale.value = h / (2 * Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov ?? 50) / 2));
       // the light's direction in view space: card → world (this layer's world matrix) → view
       const l = this.mat.uniforms.uLightView.value as THREE.Vector3;
@@ -336,6 +372,11 @@ export class CloudLayer {
       c.alpha = byCover * byEdge;
     }
     const total = CLOUDS * PUFFS;
+    // the overcast deck comes in at high cover; as it closes the sky, every other puff of the cumulus in it
+    // goes (they are lost in the deck, and drawing them all, a dozen deep over the whole picture, is the one
+    // dear thing about a grey day)
+    this.deck = smooth(DECK_FROM, 1, this.shown);
+    const thin = 1 - smooth(0.25, 0.9, this.deck);
     for (let i = 0; i < total; i++) {
       const c = this.clouds[this.puffCloud[i]], off = this.puffOff[i];
       const g = this.grow * c.vigour;
@@ -343,10 +384,9 @@ export class CloudLayer {
       this.pos[i * 3] = base.x + c.o[0] * this.extent[0] + off.x * g;
       this.pos[i * 3 + 1] = base.y + off.y * g * this.flat + breathe;
       this.pos[i * 3 + 2] = base.z + c.o[1] * this.extent[1] + off.z * g;
-      this.alpha[i] = c.alpha;
+      this.alpha[i] = i % 2 ? c.alpha * thin : c.alpha;
     }
-    // the overcast deck comes in at high cover, drifting with the rest
-    this.deck = smooth(DECK_FROM, 1, this.shown);
+    // the deck drifts with the rest
     for (let k = 0; k < DECK; k++) {
       const i = CLOUDS * PUFFS + k, o = this.deckO[k];
       o[0] = wrap(o[0] + d1);

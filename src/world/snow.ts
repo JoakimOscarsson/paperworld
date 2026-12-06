@@ -124,7 +124,8 @@ export class Snow {
   constructor() {
     this.depthTex = this.makeTex(new Uint8Array(1), 1, 1);
     this.printTex = this.makeTex(new Uint8Array(1), 1, 1);
-    this.mat = mat('#f3f6fb', { roughness: 0.85 });
+    // (a cold white: by day it took the sun's warmth and read as cream)
+    this.mat = mat('#c4d6f6', { roughness: 0.85 });
     Object.assign(this.mat.userData, { noWet: true, noSnow: true });
     this.mat.displacementMap = this.depthTex;
     this.mat.displacementScale = SNOW_MAX;
@@ -146,7 +147,9 @@ export class Snow {
 		float pressed = texture2D( bumpMap, vBumpMapUv ).x;
 		// thin snow is patchy, and the ground shows through prints in it
 		float lying = vSnowD * ( 1.0 - 0.85 * pressed );
-		if ( lying < 0.004 + 0.07 * snowHash( floor( vBumpMapUv * vec2( 420.0, 300.0 ) ) ) ) discard;
+		// (ragged at two sizes: patches, and a crumbly edge to them)
+		vec2 patchAt = vBumpMapUv * vec2( 420.0, 300.0 );
+		if ( lying < 0.004 + 0.07 * ( 0.65 * snowNoise( patchAt * 0.22 ) + 0.35 * snowNoise( patchAt * 0.9 ) ) ) discard;
 		// trodden snow is a little grey-blue
 		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.6, 0.66, 0.77 ), 0.62 * pressed );
 	}`,
@@ -552,10 +555,12 @@ export class Snow {
 		float facing = dot( normalize( vSnowN ), uSlabUp );
 		float n = snowNoise( vSnowP.xz * 70.0 + vSnowP.y * 53.0 );
 		snowK = smoothstep( 0.0, 0.35, uSnowProps - ( 1.0 - facing ) * 0.9 - n * 0.25 + 0.15 );
-		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.9, 0.93, 0.97 ), snowK );
+		diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.7, 0.8, 0.97 ), snowK );
 	}`,
         )
-        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.85, snowK );');
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.85, snowK );')
+        // snow lies smooth over whatever relief the surface has
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n\tnormal = normalize( mix( normal, nonPerturbedNormal, snowK ) );');
     };
     const key = m.customProgramCacheKey.bind(m);
     m.customProgramCacheKey = () => key() + '|snow';

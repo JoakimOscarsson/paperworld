@@ -16,6 +16,7 @@
  * slab space (the bridge surface: y up from the soil top), where `ground(x, z)` is the terrain height.
  */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { mat } from './build';
 import type { BodySolids } from './bodySolids';
 
@@ -52,10 +53,12 @@ export interface Look {
   trousers: string;
   skin: string;
   hair: string;
+  /** A longer tunic and long hair gathered in a bun. */
+  long?: boolean;
 }
 export const LOOKS: Look[] = [
   { tunic: '#8a4b38', trousers: '#4d4437', skin: '#d6ae88', hair: '#5b3f2a' },
-  { tunic: '#4f6a52', trousers: '#5c4a3a', skin: '#c99a76', hair: '#b08a4e' },
+  { tunic: '#4f6a52', trousers: '#5c4a3a', skin: '#c99a76', hair: '#b08a4e', long: true },
 ];
 
 /**
@@ -132,12 +135,30 @@ const follow = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const ease = (t: number) => t * t * (3 - 2 * t);
 
-/** A capsule drawn between two joints. */
+/**
+ * A shape turned about the y axis from a profile of (radius, y) points, bottom to top, smooth, then pressed
+ * flat front to back by `flat`: limbs, torsos and the like.
+ */
+export function turned(profile: [number, number][], flat = 1, sides = 10): THREE.BufferGeometry {
+  const g = new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(Math.max(r, 1e-6), y)), sides);
+  if (flat !== 1) g.scale(1, 1, flat);
+  return g;
+}
+
+/** A limb's profile: `r0` at its lower joint (y = -len/2), `r1` at its upper, rounded off at both ends. */
+function limbProfile(len: number, r0: number, r1: number): [number, number][] {
+  const pts: [number, number][] = [];
+  for (const a of [-90, -55, -20]) pts.push([r0 * Math.cos((a * Math.PI) / 180), -len / 2 + r0 * Math.sin((a * Math.PI) / 180)]);
+  pts.push([r0, -len / 2], [r1, len / 2]);
+  for (const a of [20, 55, 90]) pts.push([r1 * Math.cos((a * Math.PI) / 180), len / 2 + r1 * Math.sin((a * Math.PI) / 180)]);
+  return pts;
+}
+
+/** A limb drawn between two joints: a capsule, or tapering from `radius` at the first joint to `radiusEnd`. */
 export class Segment {
   readonly mesh: THREE.Mesh;
-  constructor(len: number, radius: number, material: THREE.Material, flat = 1) {
-    const geo = new THREE.CapsuleGeometry(radius, Math.max(1e-4, len), 3, 8);
-    geo.scale(1, 1, flat);
+  constructor(len: number, radius: number, material: THREE.Material, flat = 1, radiusEnd = radius, geo?: THREE.BufferGeometry) {
+    geo ??= turned(limbProfile(Math.max(1e-4, len), radius, radiusEnd), flat, 8);
     this.mesh = new THREE.Mesh(geo, material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
@@ -214,7 +235,7 @@ export class Body {
   limpMode = false;
   private headQ = new THREE.Quaternion();
   private parts: {
-    torso: Segment; hips: Segment; head: THREE.Mesh; nose: THREE.Mesh;
+    torso: Segment; hips: Segment; head: THREE.Mesh;
     upper: Segment[]; fore: Segment[]; thigh: Segment[]; shin: Segment[]; foot: Segment[]; handBall: THREE.Mesh[];
   };
 
@@ -232,39 +253,63 @@ export class Body {
     Object.assign(boots.userData, { porosity: 0.6, wetGloss: 0.5 });
     Object.assign(hair.userData, { porosity: 0.8, wetGloss: 0.7 });
     for (const m of this.materials) m.userData.wetSelf = this.wet;
-    const seg = (len: number, r: number, m: THREE.Material, flat = 1) => {
-      const s = new Segment(len, r, m, flat);
+    const seg = (len: number, r: number, m: THREE.Material, flat = 1, rEnd = r, geo?: THREE.BufferGeometry) => {
+      const s = new Segment(len, r, m, flat, rEnd, geo);
       this.object.add(s.mesh);
       return s;
     };
-    const ball = (r: number, m: THREE.Material) => {
-      const b = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), m);
-      b.castShadow = b.receiveShadow = true;
-      this.object.add(b);
+    const part = (geo: THREE.BufferGeometry, m: THREE.Material, on: THREE.Object3D, shadow = false) => {
+      const b = new THREE.Mesh(geo, m);
+      b.castShadow = shadow;
+      b.receiveShadow = true;
+      on.add(b);
       return b;
     };
-    const head = ball(HEAD_R, skin);
-    // a mop of hair and a nose, so which way he looks reads at a glance
-    const cap = new THREE.Mesh(new THREE.SphereGeometry(HEAD_R * 1.08, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55).translate(0, HEAD_R * 0.12, -HEAD_R * 0.12), hair);
-    cap.castShadow = true;
-    head.add(cap);
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(HEAD_R * 0.28, 6, 4), skin);
-    nose.position.set(0, -HEAD_R * 0.05, HEAD_R * 0.95);
-    head.add(nose);
+    // the head: a face a little longer than wide with a jaw, a nose (so which way he looks reads at a
+    // glance) and a neck under it, in one piece; eyes; a mop of hair
+    const R = HEAD_R;
+    const skull = turned([[0, -1.12], [0.42, -1.05], [0.72, -0.72], [0.93, -0.25], [1, 0.2], [0.9, 0.62], [0.6, 0.92], [0, 1.03]].map(([r, y]) => [r * R, y * R] as [number, number]), 0.94, 12);
+    const noseGeo = new THREE.SphereGeometry(R * 0.2, 6, 4).scale(0.8, 1.15, 1).translate(0, -R * 0.12, R * 0.93);
+    const neckGeo = new THREE.CylinderGeometry(R * 0.44, R * 0.52, R * 0.8, 8).translate(0, -R * 1.2, -R * 0.08);
+    const head = part(mergeGeometries([skull, noseGeo, neckGeo].map((g) => g.toNonIndexed()))!, skin, this.object, true);
+    const eye = (x: number) => new THREE.SphereGeometry(R * 0.085, 6, 4).translate(x * R, R * 0.12, R * 0.9);
+    part(mergeGeometries([eye(-0.36), eye(0.36)])!, boots, head);
+    const hairGeo: THREE.BufferGeometry[] = [new THREE.SphereGeometry(R * 1.1, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.5).scale(1, 1.08, 1.02).translate(0, R * 0.2, -R * 0.2).toNonIndexed()];
+    // (hers is gathered in a bun at the back)
+    if (look.long) hairGeo.push(new THREE.SphereGeometry(R * 0.5, 8, 6).translate(0, R * 0.1, -R * 1.15).toNonIndexed(), new THREE.SphereGeometry(R * 0.95, 10, 6).scale(1, 1.1, 0.7).translate(0, -R * 0.25, -R * 0.5).toNonIndexed());
+    part(mergeGeometries(hairGeo)!, hair, head, true);
+    // a small figure reads better with a head a little over life size
+    head.scale.setScalar(1.14);
+    // the tunic: shoulders, a chest, drawn in at the belt, flaring out below it into its hem (longer on her);
+    // flat across the chest, rounder at the hem, where the thighs are
+    const TL = SPINE - 0.11 * H, y0 = -TL / 2, y1 = TL / 2;
+    const hem = (look.long ? 0.125 : 0.095) * H, flare = (look.long ? 0.124 : 0.106) * H;
+    const tunicGeo = turned(
+      [[0.06 * H, y0 - hem + 0.012 * H], [flare, y0 - hem], [0.094 * H, y0 - 0.03 * H], [0.08 * H, y0 + 0.012 * H], [0.086 * H, y0 + 0.05 * H], [0.102 * H, y0 + TL * 0.62], [0.108 * H, y1 - 0.012 * H], [0.094 * H, y1 + 0.03 * H], [0.05 * H, y1 + 0.052 * H], [0, y1 + 0.058 * H]],
+      1,
+      12,
+    );
+    {
+      const tp = tunicGeo.attributes.position;
+      for (let i = 0; i < tp.count; i++) tp.setZ(i, tp.getZ(i) * (0.66 + 0.24 * Math.min(1, Math.max(0, (y0 - tp.getY(i)) / hem))));
+      tunicGeo.computeVertexNormals();
+    }
+    const torso = seg(TL, 0.105 * H, tunic, 1, 0.105 * H, tunicGeo);
+    part(new THREE.TorusGeometry(0.082 * H, 0.011 * H, 5, 14).rotateX(Math.PI / 2).scale(1, 1, 0.68).translate(0, y0 + 0.014 * H, 0), boots, torso.mesh);
+    // boots: a shaft up the shin, a foot with a heel
+    const shin = [0, 1].map(() => seg(SHIN, 0.041 * H, trousers, 1, 0.029 * H));
+    for (const sh of shin) part(turned([[0.03 * H, SHIN * 0.02], [0.037 * H, SHIN * 0.06], [0.034 * H, SHIN / 2], [0.03 * H, SHIN / 2 + 0.03 * H], [0, SHIN / 2 + 0.034 * H]], 1, 8), boots, sh.mesh);
     this.parts = {
-      torso: seg(SPINE - 0.11 * H, 0.105 * H, tunic, 0.72),
-      hips: seg(2 * HIP_W, 0.07 * H, tunic, 0.8),
+      torso,
+      hips: seg(2 * HIP_W, 0.05 * H, trousers, 0.9),
       head,
-      nose,
-      upper: [0, 1].map(() => seg(UPPER_ARM, 0.035 * H, tunic)),
-      fore: [0, 1].map(() => seg(FOREARM - 0.02 * H, 0.03 * H, tunic)),
-      thigh: [0, 1].map(() => seg(THIGH, 0.045 * H, trousers)),
-      shin: [0, 1].map(() => seg(SHIN, 0.036 * H, trousers)),
-      foot: [0, 1].map(() => seg(FOOT_L, 0.03 * H, boots)),
-      handBall: [0, 1].map(() => ball(0.035 * H, skin)),
+      upper: [0, 1].map(() => seg(UPPER_ARM, 0.041 * H, tunic, 1, 0.033 * H)),
+      fore: [0, 1].map(() => seg(FOREARM - 0.02 * H, 0.032 * H, tunic, 1, 0.024 * H)),
+      thigh: [0, 1].map(() => seg(THIGH, 0.053 * H, trousers, 1, 0.041 * H)),
+      shin,
+      foot: [0, 1].map(() => seg(FOOT_L, 0.031 * H, boots, 1, 0.025 * H)),
+      handBall: [0, 1].map(() => part(new THREE.SphereGeometry(0.03 * H, 8, 6).scale(1, 1.1, 0.8), skin, this.object)),
     };
-    // too small for their shadows to matter: fewer draws in the shadow pass
-    for (const m of [...this.parts.handBall, nose, cap]) m.castShadow = false;
   }
 
   /** Puts him at `pos` facing `heading`, feet planted, with no blending (appearing, or after a relayout). */

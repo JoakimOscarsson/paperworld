@@ -233,7 +233,10 @@ export class Seasons {
         .replace(
           'void main() {',
           `varying vec3 vLeafP;\nuniform float uLeaf;\nuniform float uLeafTurn;\nuniform vec3 uLeafColor;\n${HASH}\nvoid main() {
-	float leafCell = seasonHash( floor( vLeafP * ${cell.toFixed(1)} ) );
+	// (the cells' walls waver, so what comes and goes are ragged tufts, not little cubes)
+	vec3 leafAt = vLeafP * ${cell.toFixed(1)};
+	leafAt += 0.42 * sin( leafAt.yzx * 2.3 + leafAt.zxy * 1.1 );
+	float leafCell = seasonHash( floor( leafAt ) );
 	// the last few leaves cling on in random places; the first come out in random places
 	if ( leafCell > uLeaf * 1.02 ) discard;`,
         )
@@ -275,7 +278,9 @@ export class Seasons {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-	diffuseColor.rgb *= uGrassTint;
+	diffuseColor.rgb *= uGrassTint * 0.8;
+	// dark at the foot, among the other blades, and lighter towards the tips
+	diffuseColor.rgb *= 0.74 + 0.42 * smoothstep( 0.0, 0.8, vGrassY );
 	// withering from the tips down
 	diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.62, 0.52, 0.33 ) * ( 0.7 + 0.5 * vGrassY ), uDry * smoothstep( 1.1 - uDry, 1.0, vGrassY + 0.35 ) );`,
         );
@@ -303,7 +308,8 @@ export class Seasons {
 		float green = clamp( ( c.g - max( c.r, c.b ) ) * 9.0, 0.0, 1.0 );
 		c = mix( c, c * uGrassTint, green );
 		#ifdef USE_MAP
-		float speck = seasonHash( vec3( floor( vMapUv * 90.0 ), 1.0 ) );
+		// (patches of it, ragged, at two sizes: from the ground's own noise, not a grid of squares)
+		float speck = clamp( texture2D( map, vMapUv * 1.9 ).b * 0.65 + texture2D( map, vMapUv * 9.1 + 0.31 ).b * 0.5 - 0.08, 0.0, 1.0 );
 		#else
 		float speck = 0.5;
 		#endif

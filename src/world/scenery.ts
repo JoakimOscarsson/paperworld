@@ -81,6 +81,9 @@ const M = {
   iron: mat('#33302d', { metalness: 0.5, roughness: 0.55 }),
   trim: mat('#a89678', { map: T.wood, tile: 14 }),
   bark: mat('#5a4636', { map: T.bark, tile: 14 }),
+  /** the cut ends of logs: pale wood with its rings */
+  cut: mat('#c9a57a', { map: T.endgrain }),
+  cutDark: mat('#a8845c', { map: T.endgrain }),
   ember: mat('#3a1d12', { emissive: '#ff4a10', emissiveIntensity: 0.8 }),
 };
 
@@ -133,7 +136,10 @@ export function cabin(): Prop {
         b.add(logX, m, xf([(a + dx - half) / 2, y, (s * D) / 2], [0, 0, 0], [dx - half - a, k, k]));
         b.add(logX, m, xf([(dx + half + e) / 2, y, (s * D) / 2], [0, 0, 0], [e - dx - half, k, k]));
       } else b.add(logX, m, xf([x0, y, (s * D) / 2], [0, 0, 0], [len, k, k]));
-      b.add(logZ, R() < 0.5 ? M.log2 : M.log, xf([(s * W) / 2, f + 2 * r + i * 2 * r, (R() - 0.5) * 0.01], [0, 0, 0], [k, k, D + 0.045 + R() * 0.02]));
+      for (const e of [-1, 1]) b.end(i % 2 ? M.cut : M.cutDark, [x0 + (e * len) / 2, y, (s * D) / 2], [e, 0, 0], r * k * 0.97);
+      const mz = R() < 0.5 ? M.log2 : M.log, z0 = (R() - 0.5) * 0.01, lenZ = D + 0.045 + R() * 0.02, yz = f + 2 * r + i * 2 * r;
+      b.add(logZ, mz, xf([(s * W) / 2, yz, z0], [0, 0, 0], [k, k, lenZ]));
+      for (const e of [-1, 1]) b.end(i % 2 ? M.cutDark : M.cut, [(s * W) / 2, yz, z0 + (e * lenZ) / 2], [0, 0, e], r * k * 0.97);
     }
   }
   const top = H + r;
@@ -148,7 +154,8 @@ export function cabin(): Prop {
   const zf = D / 2 + r + 0.002;
   for (const s of [-1, 1]) b.add(box(0.008, 0.1, 0.01), M.trim, xf([dx + s * 0.033, f + 0.05, zf + 0.001]));
   b.add(box(0.074, 0.01, 0.01), M.trim, xf([dx, f + 0.1, zf + 0.001]));
-  const glass = mat('#2a2622', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.3 });
+  // (by day the panes take the sky's light: slate, glinting, not holes)
+  const glass = mat('#39434c', { emissive: '#ffb35c', emissiveIntensity: 0, roughness: 0.12, metalness: 0.2 });
   b.add(box(0.046, 0.038, 0.008), glass, xf([0.075, f + 0.08, zf]));
   b.add(box(0.05, 0.005, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
   b.add(box(0.005, 0.042, 0.01), M.trim, xf([0.075, f + 0.08, zf + 0.002]));
@@ -261,6 +268,7 @@ function glowTexture(): THREE.Texture {
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const leanTo = new THREE.Vector3();
 
+const sparkPx = new THREE.Vector2();
 export function campfire(): Prop {
   const b = new Builder();
   for (let i = 0; i < 10; i++) {
@@ -275,22 +283,124 @@ export function campfire(): Prop {
   // a log to sit on, lying across the line to the fire (so whoever sits on it faces the fire), and a stump
   const logRot = Math.atan2(-0.075, 0.025);
   b.add(cyl(0.011, 0.011, 0.075).rotateZ(Math.PI / 2), M.bark, xf([-0.075, 0.011, 0.025], [0, logRot, 0]));
+  for (const e of [-1, 1]) b.end(M.cut, [-0.075 + e * 0.0375 * Math.cos(logRot), 0.011, 0.025 - e * 0.0375 * Math.sin(logRot)], [e * Math.cos(logRot), 0, -e * Math.sin(logRot)], 0.0105);
+  b.end(M.cutDark, [0.035, 0.022, -0.065], [0, 1, 0], 0.0126);
   b.add(cyl(0.013, 0.014, 0.022), M.bark, xf([0.035, 0.011, -0.065]));
   const g = b.build();
 
-  const flameMat = (color: string, opacity: number) =>
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  // the flames: one mesh of nested shells whose vertices lick upwards in the shader, and sparks above it
   const flame = new THREE.Group();
-  flame.position.y = 0.012;
-  const outer = new THREE.Mesh(new THREE.ConeGeometry(0.014, 0.05, 10, 1, true).translate(0, 0.025, 0), flameMat('#ff6a14', 0.6));
-  const inner = new THREE.Mesh(new THREE.ConeGeometry(0.008, 0.032, 8, 1, true).translate(0, 0.016, 0), flameMat('#ffd27a', 0.8));
-  const licks = [0, 1, 2].map((i) => {
-    const m = new THREE.Mesh(new THREE.ConeGeometry(0.005, 0.026, 6, 1, true).translate(0, 0.013, 0), flameMat('#ff8a2a', 0.55));
-    const a = (i / 3) * Math.PI * 2;
-    m.position.set(Math.cos(a) * 0.011, 0, Math.sin(a) * 0.011);
-    return m;
-  });
-  flame.add(outer, inner, ...licks);
+  flame.position.y = 0.01;
+  const fireTime = { value: 0 };
+  const shells: THREE.BufferGeometry[] = [];
+  for (const [r, h, k] of [[0.023, 0.088, 0], [0.014, 0.058, 1]] as const) {
+    const sh = new THREE.CylinderGeometry(r * 0.5, r, h, 14, 10, true).translate(0, h / 2, 0);
+    sh.setAttribute('aShell', new THREE.BufferAttribute(new Float32Array(sh.attributes.position.count).fill(k), 1));
+    sh.setAttribute('aHeight', new THREE.BufferAttribute(Float32Array.from({ length: sh.attributes.position.count }, (_, i) => sh.attributes.position.getY(i) / h), 1));
+    shells.push(sh);
+  }
+  const flames = new THREE.Mesh(
+    mergeGeometries(shells),
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: fireTime },
+      vertexShader: /* glsl */ `
+        attribute float aShell;
+        attribute float aHeight;
+        uniform float uTime;
+        varying float vH;
+        varying float vShell;
+        varying float vFacing;
+        varying float vTongue;
+        void main() {
+          float a = atan(position.z, position.x);
+          float t = uTime * (1.0 + 0.25 * aShell);
+          // tongues: the flame is taller here and shorter there, and they wander round and flicker
+          float tongue = 0.62 + 0.38 * sin(a * 3.0 + t * 2.3 + aShell * 2.0) * sin(a * 2.0 - t * 3.7) + 0.16 * sin(a * 5.0 + t * 9.0);
+          float h = aHeight;
+          vec3 p = position;
+          p.y *= tongue;
+          // narrowing to points, swaying more the higher up
+          float taper = 1.0 - h * h;
+          p.xz *= taper * (1.0 + 0.25 * sin(h * 9.0 - t * 11.0 + a * 2.0) * h);
+          p.x += sin(t * 6.3 + h * 7.0) * 0.004 * h;
+          p.z += cos(t * 5.1 + h * 6.0 + 1.3) * 0.004 * h;
+          vH = h;
+          vShell = aShell;
+          vTongue = tongue;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vec3 n = normalize(normalMatrix * vec3(position.x, 0.02, position.z));
+          vFacing = abs(dot(n, normalize(-mv.xyz)));
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vH;
+        varying float vShell;
+        varying float vFacing;
+        varying float vTongue;
+        void main() {
+          // hot and pale at the base, orange, then deep red where it thins out
+          vec3 hot = mix(vec3(1.0, 0.82, 0.42), vec3(1.0, 0.95, 0.72), vShell);
+          vec3 mid = mix(vec3(1.0, 0.42, 0.06), vec3(1.0, 0.62, 0.14), vShell);
+          vec3 tip = vec3(0.75, 0.1, 0.02);
+          vec3 c = mix(hot, mid, smoothstep(0.05, 0.5, vH));
+          c = mix(c, tip, smoothstep(0.5, 1.0, vH));
+          // a body seen through its middle, thinning to nothing at its outline and its tips
+          float alpha = pow(vFacing, 1.2) * (1.0 - smoothstep(0.55, 1.0, vH)) * smoothstep(0.0, 0.08, vH) * mix(0.75, 0.9, vShell);
+          gl_FragColor = vec4(c * alpha * (0.8 + 0.4 * vTongue), 1.0);
+        }`,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    }),
+  );
+  // sparks: carried up in the heat, weaving, burning out
+  const SPARKS = 14;
+  const sparkGeo = new THREE.BufferGeometry();
+  const sr = rng(77);
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SPARKS * 3), 3));
+  sparkGeo.setAttribute('aSeed', new THREE.BufferAttribute(Float32Array.from({ length: SPARKS * 3 }, () => sr()), 3));
+  const sparkSize = { value: 1 };
+  const sparks = new THREE.Points(
+    sparkGeo,
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: fireTime, uSize: sparkSize },
+      vertexShader: /* glsl */ `
+        attribute vec3 aSeed;
+        uniform float uTime;
+        uniform float uSize;
+        varying float vLife;
+        void main() {
+          float life = fract(uTime * (0.25 + 0.3 * aSeed.x) + aSeed.y * 7.0);
+          float a = aSeed.z * 6.283 + life * (2.0 + 4.0 * aSeed.x);
+          float r = 0.004 + 0.012 * life * (0.5 + aSeed.y);
+          vec3 p = vec3(cos(a) * r, 0.02 + life * (0.07 + 0.08 * aSeed.z), sin(a) * r);
+          vLife = life;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = uSize * (1.0 - 0.6 * life) / max(0.01, -mv.z);
+        }`,
+      fragmentShader: /* glsl */ `
+        varying float vLife;
+        void main() {
+          vec2 q = gl_PointCoord * 2.0 - 1.0;
+          float d = max(0.0, 1.0 - dot(q, q));
+          gl_FragColor = vec4(mix(vec3(1.0, 0.8, 0.4), vec3(1.0, 0.25, 0.05), vLife) * d * d * (1.0 - vLife * vLife), 1.0);
+        }`,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      toneMapped: false,
+    }),
+  );
+  sparks.frustumCulled = false;
+  sparks.onBeforeRender = (renderer, _s, camera) => {
+    // about a thousandth of a land unit across, in pixels at distance 1 (the group's scale is the zoom's)
+    const h = renderer.getDrawingBufferSize(sparkPx).y;
+    sparkSize.value = (0.0022 * sparks.matrixWorld.getMaxScaleOnAxis() * h) / (2 * Math.tan(THREE.MathUtils.degToRad((camera as THREE.PerspectiveCamera).fov ?? 50) / 2));
+  };
+  flame.add(flames, sparks);
   const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, toneMapped: false }));
   glow.position.y = 0.03;
   const light = new THREE.PointLight('#ff9440', 0, 0.6, 1);
@@ -322,10 +432,9 @@ export function campfire(): Prop {
       leanTo.copy(up).addScaledVector(wind, 1.6).normalize();
       flame.quaternion.setFromUnitVectors(Y_AXIS, leanTo);
       const fl = 0.85 + 0.15 * Math.sin(t * 15) * Math.sin(t * 6.1 + 1);
-      outer.scale.set(1, fl, 1);
-      inner.scale.set(1, 0.9 + 0.1 * Math.sin(t * 21), 1);
-      outer.rotation.y = t * 2;
-      licks.forEach((l, i) => l.scale.set(1, 0.6 + 0.4 * Math.abs(Math.sin(t * (9 + i * 3) + i)), 1));
+      fireTime.value = t;
+      // sparks fly at night's fire more than by day (they are there, but outshone)
+      sparks.visible = fire > 0.3;
       glow.scale.setScalar((0.08 + 0.1 * night) * fl);
       glow.material.opacity = (0.25 + 0.6 * night) * shown;
       // (`gain`: the world's, for the zoom its land is shown at; see index.ts)
@@ -590,13 +699,15 @@ export function woodpile(): Prop {
   [5, 4, 3].forEach((n, row) => {
     for (let k = 0; k < n; k++) {
       const z = (k - (n - 1) / 2) * (2 * r + 0.001);
-      b.add(log, (k + row) % 2 ? M.bark : M.log2, xf([Math.sin(k * 7 + row) * 0.004, r + row * 2 * r * 0.87, z]));
+      const lx = Math.sin(k * 7 + row) * 0.004, ly = r + row * 2 * r * 0.87;
+      b.add(log, (k + row) % 2 ? M.bark : M.log2, xf([lx, ly, z]));
+      for (const e of [-1, 1]) b.end((k + row) % 3 ? M.cut : M.cutDark, [lx + e * 0.024, ly, z], [e, 0, 0], r * 0.96);
     }
   });
   // a chopping block beside the pile
   const block = { x: -0.045, z: 0.075, h: 0.016 };
   b.add(cyl(0.012, 0.013, block.h, 10), M.bark, xf([block.x, block.h / 2, block.z]));
-  b.add(cyl(0.0118, 0.0118, 0.001, 10), M.log2, xf([block.x, block.h + 0.0003, block.z]));
+  b.end(M.cut, [block.x, block.h, block.z], [0, 1, 0], 0.0118);
   const g = b.build();
   g.userData.footprint = [
     { x: 0, z: 0, hx: 0.028, hz: 0.045 },
@@ -892,14 +1003,26 @@ function boulder(detail: number): THREE.BufferGeometry {
     pos.setXYZ(i, x * k, Math.max(y * k, -0.4), z * k);
   }
   geo.computeVertexNormals();
-  // spherical UVs for the stone grain
-  const uv = new Float32Array(pos.count * 2);
-  for (let i = 0; i < pos.count; i++) {
-    uv[i * 2] = Math.atan2(pos.getZ(i), pos.getX(i)) * 0.6;
-    uv[i * 2 + 1] = pos.getY(i) * 0.8;
+  // the stone's grain laid on each face from the side it mostly faces (a wrap round the whole rock tears
+  // where it meets itself and smears towards the top): faces become their own, the smooth normals stay
+  const flat = geo.toNonIndexed();
+  const p = flat.attributes.position;
+  const uv = new Float32Array(p.count * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i);
+    b.fromBufferAttribute(p, i + 1);
+    c.fromBufferAttribute(p, i + 2);
+    n.subVectors(b, a).cross(c.sub(a));
+    const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
+    const [u, v] = ay >= ax && ay >= az ? [0, 2] : ax >= az ? [2, 1] : [0, 1];
+    for (let k = 0; k < 3; k++) {
+      uv[(i + k) * 2] = p.getComponent(i + k, u) * 0.55;
+      uv[(i + k) * 2 + 1] = p.getComponent(i + k, v) * 0.55;
+    }
   }
-  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  return geo;
+  flat.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return flat;
 }
 
 /** A rock is left out of views where it would be smaller than this on the card (card units). */
@@ -911,7 +1034,7 @@ export function rocks(): Scatter {
   const greys = GREYS;
   const items: ScatterItem[] = [];
   const add = (lx: number, lz: number, size: number, appearAt: number, R0 = R) =>
-    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: 0.3, color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
+    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: 0.28 + 0.3 * hash2(lz, lx), color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
   // the outcrop
   for (let i = 0; i < 10; i++) add(SITES.outcrop.x + (R() - 0.5) * 0.22, SITES.outcrop.z + (R() - 0.5) * 0.2, 0.03 + R() * 0.04, 0.5 + R() * 0.08);
   // boulders in the meadow
@@ -1000,40 +1123,162 @@ export function cliff(): Scatter {
   return new Scatter([{ geo, mat: rock, shadow: true }], items, 0.15);
 }
 
-/** Tufts of grass: five thin blades fanning out. */
-export function tufts(): Scatter {
-  const geo = mergeGeometries(
-    [0, 1, 2, 3, 4].map((i) =>
-      new THREE.ConeGeometry(0.09, 1 - (i % 2) * 0.25, 3).translate(0, 0.5, 0).rotateZ(0.12 + (i % 3) * 0.14).rotateY(i * 1.26).toNonIndexed(),
-    ),
-  );
-  geo.computeVertexNormals();
+/**
+ * Tufts of grass: blades fanning out and arching over, each a tapering ribbon. Their normals point mostly up,
+ * so a tuft is lit like the ground it grows from (and fades into it at its base: season.ts `patchTufts`
+ * darkens the foot of the blades) instead of flashing with every blade's own facing.
+ */
+/**
+ * The meadow's own short grass: very many small blades over the ground people keep to,
+ * so the ground has some body and the foot of things stands in it. None on the path or trodden earth. They do
+ * not sway (too many for a spring each, and too short to show it).
+ */
+export function turf(): Scatter {
+  const pos: number[] = [], nor: number[] = [], uvs: number[] = [];
+  const B = rng(31);
+  const tri = (p: number[], q: number[], r: number[], n: number[], uv: number[][] = [[0, 0], [0, 0], [0, 0]]) => {
+    // (drawn from both sides and lit the same from both: the material is two-sided, sway.ts keeps its normal)
+    pos.push(...p, ...q, ...r);
+    uvs.push(...uv[0], ...uv[1], ...uv[2]);
+    for (let k = 0; k < 3; k++) nor.push(...n);
+  };
+  {
+    // a clump of thin blades, each bending over its own way
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * 6.283 + B() * 1.2, lean = 0.35 + 0.6 * B(), tall = 0.65 + 0.35 * B(), w = 0.03 + 0.012 * B();
+      const ox = Math.cos(a), oz = Math.sin(a), sx = -oz * w, sz = ox * w, n = [ox * 0.35, 1, oz * 0.35];
+      const at = (t: number) => [ox * (0.06 + lean * t * t), tall * (t - 0.22 * t * t * lean), oz * (0.06 + lean * t * t)];
+      const p0 = at(0), p1 = at(0.55), p2 = at(1);
+      const l0 = [p0[0] - sx, p0[1], p0[2] - sz], r0 = [p0[0] + sx, p0[1], p0[2] + sz], l1 = [p1[0] - sx * 0.7, p1[1], p1[2] - sz * 0.7], r1 = [p1[0] + sx * 0.7, p1[1], p1[2] + sz * 0.7];
+      tri(l0, r0, r1, n);
+      tri(l0, r1, l1, n);
+      tri(l1, r1, p2, n);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.normalizeNormals();
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  // (how many are tried: each clump is several blades)
+  const TRIES = 15000;
+  const greens = ['#6f8344', '#7a8a48', '#657a3e', '#84904e'].map((c) => new THREE.Color(c));
+  const R = rng(47);
+  const items: ScatterItem[] = [];
+  for (let t = 0; t < TRIES; t++) {
+    const lx = (R() - 0.5) * 2.7, lz = -0.36 + R() * 1.05;
+    const h = 0.006 + R() * 0.008, rot = R() * 6.28, c = greens[Math.floor(R() * 4)];
+    if (pathDist(lx, lz) < 0.024 || near(lx, lz, SITES.fire, 0.07) || near(lx, lz, SITES.door, 0.045)) continue;
+    if (Math.abs(lx) < 0.172 && Math.abs(lz) < 0.126) continue; // under the cabin
+    if (near(lx, lz, SITES.well, 0.02) || near(lx, lz, { x: SITES.well.x, z: SITES.well.z + 0.035 }, 0.026)) continue;
+    if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
+    // thin under the woods at the back
+    if (lz < -0.17 && hash2(lx * 3.1, lz * 2.7) < 0.55) continue;
+    const sw = h * 1.25, sh = h * 1.2;
+    items.push({ lx, lz, rot, s: [sw, sh, sw], r: 0.004, appearAt: 0.6 + hash2(lx, lz) * 0.2, sink: 0.05, color: c, minZoom: 0.55 + 0.6 * hash2(lz, lx) });
+  }
+  const m = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
+  m.flatShading = false;
+  m.side = THREE.DoubleSide;
+  return new Scatter([{ geo, mat: m, shadow: false }], items, 0.15);
+}
+
+/** Something grass grows up against (landscape coordinates): a round thing, or a box. */
+export type Fringe = { lx: number; lz: number; r: number } | { x0: number; x1: number; z0: number; z1: number };
+
+export function tufts(fringe: Fringe[] = []): Scatter {
+  const B = rng(11);
+  const pos: number[] = [], nor: number[] = [];
+  const BLADES = 9;
+  for (let i = 0; i < BLADES; i++) {
+    const a = (i / BLADES) * 6.283 + B() * 0.6, lean = 0.4 + 0.5 * B(), tall = 0.6 + 0.4 * B(), w = 0.022 + 0.014 * B();
+    const ox = Math.cos(a), oz = Math.sin(a), sx = -oz, sz = ox;
+    // the blade's spine: up and outwards, further out the higher; its width tapering to the tip
+    const ring = [0, 0.4, 0.75, 1].map((t) => {
+      const out = 0.03 + lean * t * t * 0.9, y = tall * (t - 0.18 * t * t * lean);
+      const half = w * (1 - t) * (1 - 0.3 * t);
+      return [[ox * out - sx * half, y, oz * out - sz * half], [ox * out + sx * half, y, oz * out + sz * half]];
+    });
+    const n = [ox * 0.35, 1, oz * 0.35];
+    const tri = (p: number[], q: number[], r: number[]) => {
+      // (drawn from both sides and lit the same from both: the material is two-sided, sway.ts keeps its normal)
+      pos.push(...p, ...q, ...r);
+      for (let k = 0; k < 3; k++) nor.push(...n);
+    };
+    for (let k = 0; k < 3; k++) {
+      const [l0, r0] = ring[k], [l1, r1] = ring[k + 1];
+      tri(l0, r0, r1);
+      if (k < 2) tri(l0, r1, l1);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.normalizeNormals();
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
   const R = rng(5);
   const greens = ['#7d8f4c', '#8e9a56', '#6a7e40', '#9a9a5c'].map((c) => new THREE.Color(c));
+  const MANY = 1000;
   const items: ScatterItem[] = [];
   // a wide view shows fewer of them (as many on the card): each has its own least zoom, so a share of
   // zoom² of them is left under zoom 1
   const add = (lx: number, lz: number, h: number, R0: () => number) =>
     items.push({ lx, lz, rot: R0() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R0() * 0.2, sink: 0.1, color: greens[Math.floor(R0() * 4)], minZoom: Math.sqrt(hash2(lx, lz)) * 0.98 });
-  for (let t = 0; items.length < 380 && t < 4000; t++) {
+  for (let t = 0; items.length < MANY && t < MANY * 9; t++) {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
-    if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, 0.08)) continue;
-    if (Math.abs(lx) < 0.19 && Math.abs(lz) < 0.15) continue; // under the cabin
-    if (near(lx, lz, SITES.woodpile, 0.06) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045) || near(lx, lz, SITES.barrel, 0.03) || near(lx, lz, SITES.mill, 0.05)) continue;
+    // (K: no cleared rings round things, only what is under them)
+    const K = 0.55;
+    if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) ) continue;
+    if (Math.abs(lx) < 0.175 && Math.abs(lz) < 0.128) continue; // under the cabin
+    if (near(lx, lz, SITES.woodpile, 0.06 * K) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045 * K) || near(lx, lz, SITES.barrel, 0.03 * K) || near(lx, lz, SITES.mill, 0.05 * K)) continue;
     if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     if (ground(lx, lz).h > 0.11 && R() < 0.6) continue; // sparser on the ridge, where the trees are
-    add(lx, lz, 0.014 + R() * 0.02, R);
+    // mostly short, a few tall
+    const tall = R();
+    add(lx, lz, 0.009 + tall * tall * 0.026, R);
+  }
+  // taller grass near things, where no one treads: thick at their foot and thinning out over a few
+  // centimetres, scattered (not a row along their outline)
+  {
+    const F = rng(23), REACH = 0.05;
+    const grow = (lx: number, lz: number, d: number) => {
+      const k = 1 - d / REACH;
+      if (F() > k * k) return;
+      if (pathDist(lx, lz) < 0.022 || near(lx, lz, SITES.door, 0.05) || near(lx, lz, SITES.fire, 0.055)) return;
+      add(lx, lz, 0.012 + (0.012 + F() * 0.014) * k, F);
+      items[items.length - 1].minZoom = 0.6;
+    };
+    for (const f of fringe) {
+      if ('r' in f) {
+        const n = Math.round(((6.283 * (f.r + REACH / 2)) / 0.0042) * (REACH / 0.05));
+        for (let k = 0; k < n; k++) {
+          const a = F() * 6.283, d = F() * REACH;
+          grow(f.lx + Math.cos(a) * (f.r + d), f.lz + Math.sin(a) * (f.r + d), d);
+        }
+      } else {
+        const n = Math.round((2 * (f.x1 - f.x0 + f.z1 - f.z0)) / 0.0042);
+        for (let k = 0; k < n; k++) {
+          const d = F() * REACH, t = F(), side = Math.floor(F() * 4);
+          if (side < 2) grow(f.x0 + t * (f.x1 - f.x0), side ? f.z1 + d : f.z0 - d, d);
+          else grow(side === 2 ? f.x0 - d : f.x1 + d, f.z0 + t * (f.z1 - f.z0), d);
+        }
+      }
+    }
   }
   // the wilderness: as thick in the meadows, thinner under the trees, none in the water or on rock
   const W = rng(79);
-  for (let t = 0; t < 3600; t++) {
+  for (let t = 0; t < 7200; t++) {
     const lx = LAND.x0 + 0.03 + W() * (LAND_WIDTH - 0.06), lz = LAND.z0 + 0.03 + W() * (LAND.z1 - LAND.z0 - 0.06);
-    const roll = W(), h = 0.014 + W() * 0.022;
+    const roll = W(), tl = W(), h = 0.009 + tl * tl * 0.028;
     if (wildness(lx, lz) < 0.5 || streamDist(lx, lz) < STREAM * 1.5) continue;
     if (roll < 0.75 * woods(lx, lz)) continue;
     const b = bluffAt(lx, lz);
     if ((b.on > 0.03 && b.on < 0.97) || b.talus > 0.35) continue;
     add(lx, lz, h, W);
   }
-  return new Scatter([{ geo, mat: Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } }), shadow: false }], items, 0.15);
+  const tuftMat = Object.assign(mat('#ffffff'), { userData: { tile: 8, wetGroup: 'ground', porosity: 0.45, wetGloss: 0.8, season: 'tufts' } });
+  // (lit by the normals given them, like the ground they grow from: not by each blade's own facing)
+  tuftMat.flatShading = false;
+  tuftMat.side = THREE.DoubleSide;
+  return new Scatter([{ geo, mat: tuftMat, shadow: false }], items, 0.15);
 }

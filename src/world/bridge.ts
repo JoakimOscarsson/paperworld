@@ -42,6 +42,31 @@ const iron = mat('#34312e', { metalness: 0.5, roughness: 0.55, map: textures().s
 /** The frame starts out as the drawn line itself, so it is ink-dark and never paper-tinted. */
 const frameIron = mat('#211f1d', { metalness: 0.45, roughness: 0.5, map: textures().stone, tile: 24 });
 frameIron.userData.paperTint = true;
+/**
+ * Iron has nothing to mirror here (no surroundings are drawn), so it would be flat black: a sheen of the
+ * sky's light where a bar or a link turns away from the eye and towards the sky makes it read as round,
+ * worked metal. `ironSheen` fades it in as the frame rises out of the drawn line (at first it *is* the line).
+ */
+export const ironSheen = { value: 0 };
+for (const m of [iron, frameIron]) {
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uIronSheen = ironSheen;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('void main() {', 'uniform float uIronSheen;\nvoid main() {')
+      .replace(
+        '#include <lights_fragment_end>',
+        /* glsl */ `#include <lights_fragment_end>
+	#if NUM_HEMI_LIGHTS > 0
+	{
+		float rim = 1.0 - saturate( dot( geometryNormal, geometryViewDir ) );
+		float sky = 0.5 + 0.5 * dot( geometryNormal, hemisphereLights[ 0 ].direction );
+		reflectedLight.indirectSpecular += hemisphereLights[ 0 ].skyColor * ( ( 0.035 + 0.5 * rim * rim * rim ) * sky * sky * uIronSheen );
+	}
+	#endif`,
+      );
+  };
+  m.customProgramCacheKey = () => 'iron';
+}
 const planks = [mat('#7a6249', { map: textures().wood, tile: 6 }), mat('#6c5641', { map: textures().wood, tile: 6 })];
 
 /**
@@ -167,6 +192,7 @@ export class Drawbridge {
     this.surface.scale.y = this.thick;
     const w = 0.02 + 0.98 * easeOutCubic(segment(p, 0, 0.16));
     this.frame.scale.z = w;
+    ironSheen.value = segment(p, 0.12, 0.3);
     this.linkScale.setScalar(w);
     this.rise = easeOutCubic(segment(p, 0.38, 0.24));
     this.land.group.scale.y = Math.max(1e-3, this.rise);

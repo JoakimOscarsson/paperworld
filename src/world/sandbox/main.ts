@@ -294,4 +294,135 @@ const manual = {
     charMap.draw();
   },
 };
-Object.assign(window, { __world: { world, scene, camera, renderer, controls, charMap, ...manual } });
+/** Dev tools for looking at the visuals and what they cost (used from the console). */
+const dev = {
+  /** Hides (or shows) the panel and the map, for a clean picture. */
+  clean: (on = true) => {
+    $('panel').style.display = on ? 'none' : '';
+    mapToggle.checked = !on;
+    showMap();
+  },
+  /** Sets a slider of the panel and fires its handler. */
+  set: (id: string, v: number | boolean) => {
+    const el = $<HTMLInputElement>(id);
+    if (typeof v === 'boolean') el.checked = v;
+    else el.value = String(v);
+    el.dispatchEvent(new Event('input'));
+    el.dispatchEvent(new Event('change'));
+  },
+  /**
+   * Renders `n` frames as fast as possible, each finished on the GPU before the next (a pixel is read back),
+   * and returns the milliseconds of the world's update (mean) and of the draw (`draw`: the median frame, steady
+   * against a busy machine; `mean`), and what was drawn.
+   */
+  bench: (n = 60) => {
+    const gl = renderer.getContext();
+    const px = new Uint8Array(4);
+    const sync = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    renderer.render(scene, camera);
+    sync();
+    let up = 0, draw = 0;
+    const frames: number[] = [], draws: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = performance.now();
+      world.update(1 / 30);
+      const t1 = performance.now();
+      renderer.render(scene, camera);
+      sync();
+      const t2 = performance.now();
+      up += t1 - t0;
+      draw += t2 - t1;
+      frames.push(t2 - t0);
+      draws.push(t2 - t1);
+    }
+    frames.sort((a, b) => a - b);
+    draws.sort((a, b) => a - b);
+    const r = renderer.info.render;
+    const round = (x: number) => Math.round(x * 100) / 100;
+    return {
+      update: round(up / n), draw: round(draws[n >> 1]), mean: round(draw / n), frame: round((up + draw) / n), p95: round(frames[Math.floor(n * 0.95)]),
+      calls: r.calls, tris: r.triangles, programs: renderer.info.programs!.length,
+      px: [renderer.domElement.width, renderer.domElement.height],
+    };
+  },
+  /**
+   * What a frame costs, steadier than `bench` on a busy machine: `gpu` is the least time the graphics card
+   * took over a frame of `n` (a timer query round the draw; the least, since other programs' drawing gets
+   * into the others), `cpu` the median time of the draw call on this thread, `update` of the world's step.
+   */
+  cost: async (n = 60) => {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2');
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const queries: WebGLQuery[] = [], cpu: number[] = [], up: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const t0 = performance.now();
+      world.update(1 / 30);
+      const t1 = performance.now();
+      const q = ext ? gl.createQuery()! : null;
+      if (q) gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+      renderer.render(scene, camera);
+      if (q) {
+        gl.endQuery(ext.TIME_ELAPSED_EXT);
+        queries.push(q);
+      }
+      cpu.push(performance.now() - t1);
+      up.push(t1 - t0);
+      gl.flush();
+      await wait(0);
+    }
+    await wait(120);
+    const gpu: number[] = [];
+    for (const q of queries) {
+      for (let k = 0; k < 40 && !gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); k++) await wait(10);
+      if (gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) gpu.push(gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6);
+      gl.deleteQuery(q);
+    }
+    const sorted = (a: number[]) => a.sort((x, y) => x - y);
+    const round = (x: number) => Math.round(x * 100) / 100;
+    sorted(gpu);
+    const r = renderer.info.render;
+    return { gpu: round(gpu[0] ?? NaN), gpuMedian: round(gpu[gpu.length >> 1] ?? NaN), cpu: round(sorted(cpu)[n >> 1]), update: round(sorted(up)[n >> 1]), calls: r.calls, tris: r.triangles };
+  },
+  /** Renders a frame and saves it as debug/<dir>/<name>.png (dev server only). */
+  save: async (name: string, dir = 'visuals') => {
+    renderer.render(scene, camera);
+    const blob = await new Promise<Blob | null>((res) => renderer.domElement.toBlob(res, 'image/png'));
+    if (!blob) return 'no image';
+    const r = await fetch(`/__debug/save?dir=${dir}&name=${name}.png`, { method: 'POST', body: blob });
+    return r.ok ? `debug/${dir}/${name}.png` : 'failed: ' + r.status;
+  },
+  /** The standard looks (the AR-like view and a close one of the yard), saved as <prefix>-wide / -close, and what the wide one costs. */
+  shots: async (prefix: string) => {
+    dev.clean();
+    dev.set('wobble', false);
+    card.rotation.set(0, 0, 0);
+    card.position.set(0, 0, 0);
+    dev.view([0.35, 0.3, 2.1], [0, -0.3, 0.35]);
+    await new Promise((r) => setTimeout(r, 300));
+    const cost = dev.bench(90);
+    const files = [await dev.save(prefix + '-wide')];
+    dev.view([0.1, -0.25, 0.9], [0, -0.42, 0.3]);
+    files.push(await dev.save(prefix + '-close'));
+    dev.view([0.35, 0.3, 2.1], [0, -0.3, 0.35]);
+    return { cost, files };
+  },
+  /** A close look at the first villager who is out (stepping the world until one is), saved as <name>. */
+  person: async (name: string, from: [number, number, number] = [0.05, 0.02, 0.14]) => {
+    const people = (world.root.userData.debug.village as Village).people;
+    for (let i = 0; i < 120 && people.every((p) => p.indoors); i++) manual.step(1);
+    const who = people.find((p) => !p.indoors) ?? people[0];
+    const p = who.body.pelvis;
+    manual.shot([p.x + from[0], p.y + from[1], p.z + from[2]], [p.x, p.y + 0.004, p.z]);
+    const blob = await new Promise<Blob | null>((res) => renderer.domElement.toBlob(res, 'image/png'));
+    const r = await fetch(`/__debug/save?dir=visuals&name=${name}.png`, { method: 'POST', body: blob });
+    return r.ok ? name : 'failed';
+  },
+  /** Camera at `from` looking at `at`, in card space (the orbit controls carry on from there). */
+  view: (from: [number, number, number], at: [number, number, number]) => {
+    camera.position.set(...from);
+    controls.target.set(...at);
+    controls.update();
+  },
+};
+Object.assign(window, { __world: { ...dev, world, scene, camera, renderer, controls, charMap, ...manual } });

@@ -8,6 +8,11 @@
 import * as THREE from 'three';
 import { smooth } from './terrain';
 
+/** A strong sun against little of the light that reaches everywhere: sides in shade are clearly darker. */
+const CONTRAST = { sun: 1.45, fill: 0.26, bounce: 0.6, hemi: 0.9 };
+/** By day: a warm sun, a cool sky, and what the land throws back. */
+const LUM = { sun: new THREE.Color('#ffdfae'), sky: new THREE.Color('#a4bfe6'), ground: new THREE.Color('#8f8a70') };
+
 /** Smoothing time constant for the orientation (s): hides pose jitter, reads as the light settling. */
 const SMOOTH_S = 0.08;
 
@@ -40,6 +45,9 @@ function sample(r: Ramp, e: number, out: THREE.Color): THREE.Color {
   return out.copy(r[r.length - 1][1]);
 }
 
+/** Low sun: a golden sun, and a sky whose light is a cool lavender against it. */
+const LOW = { sun: new THREE.Color('#ffc078'), sky: new THREE.Color('#b9b4d6'), red: new THREE.Color('#ff5326') };
+
 const SKY = {
   moon: new THREE.Color('#a9bbe6'),
   /** sunlit grass and earth, as the light they throw back up */
@@ -68,6 +76,7 @@ export function sunDirection(hours: number, out = new THREE.Vector3(), year = 0.
 }
 
 const tmpC = new THREE.Color();
+const tmpX = new THREE.Vector3(), tmpY = new THREE.Vector3(), tmpZ = new THREE.Vector3(), tmpO = new THREE.Vector3(), tmpP = new THREE.Vector3();
 const WHITE = new THREE.Color(1, 1, 1);
 const tmpRGB = { r: 1, g: 1, b: 1 };
 
@@ -82,6 +91,12 @@ export class Sky {
    */
   readonly bounce = new THREE.DirectionalLight('#ffffff', 0);
   readonly fill = new THREE.AmbientLight('#ffffff', 0);
+  /** 1 around sunrise and sunset, 0 by day and at night (the picture is lifted then: paper.ts). */
+  lowSky = 0;
+  /** How much the picture is lifted for a low sun, 0..1. */
+  lift = 0;
+  /** How much sun level ground gets, 0..1 (for the light it throws back). */
+  sunOnGround = 0;
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
   night = 0;
   hours = 14;
@@ -91,6 +106,13 @@ export class Sky {
   snowGlow = 0;
   /** 0..1: rain clouds dim the sun and its bounce and grey the sky (set by the world from the rain). */
   overcast = 0;
+  /**
+   * 0..1: how closed the sky is, whatever the clouds are like (set by the world from the cloud cover). A closed
+   * sky, white or dark, lets hardly any direct sun through: the light comes from the whole sky, evenly, so
+   * shadows go, the shade loses its blue, and colours are flatter. How thick the clouds are (`overcast`) then
+   * says how bright that sky is: a white one brighter than a clear sky's blue, a dark one much dimmer.
+   */
+  cover = 0;
   /** For things lit by the sky without lights of their own (clouds): direct light colour × intensity, and the
    * light filling their shadow side. Linear RGB. */
   readonly directLight = new THREE.Color();
@@ -139,8 +161,14 @@ export class Sky {
     }
   }
 
-  /** The part of card space the shadows must cover. */
-  setBounds(centre: THREE.Vector3, radius: number): void {
+  /**
+   * What the shadows are for: `centre` and `radius` (card space) hold everything that casts one (the slab, the
+   * frame, the chains); `box` (min, max; card space) holds what they fall on, the land and what stands on it.
+   * The shadow map is fitted to the box as the light sees it, every frame (`fitShadow`): a shadow's caster is
+   * always straight up the light from where it falls, so nothing is lost and no texels are spent on the air
+   * round the world.
+   */
+  setBounds(centre: THREE.Vector3, radius: number, box?: THREE.Box3): void {
     this.centre.copy(centre);
     this.radius = radius;
     const c = this.light.shadow.camera;
@@ -148,6 +176,51 @@ export class Sky {
     c.right = c.top = radius;
     c.near = 0.05;
     c.far = 2 * radius + 1;
+    c.updateProjectionMatrix();
+    if (box) this.box.copy(box);
+    else this.box.makeEmpty();
+  }
+
+  private box = new THREE.Box3();
+  /** Whether the land is where the box has it (false while the slab is still swinging down: then the shadows cover everything). */
+  tight = false;
+
+  /** Fits the shadow camera's sides to the receivers' box as seen along the light (see `setBounds`). */
+  private fitShadow(): void {
+    const root = this.light.parent;
+    const c = this.light.shadow.camera;
+    if (!this.tight) {
+      if (c.right - c.left < 2 * this.radius) {
+        c.left = c.bottom = -this.radius;
+        c.right = c.top = this.radius;
+        c.updateProjectionMatrix();
+      }
+      return;
+    }
+    if (this.box.isEmpty() || !root) return;
+    // the shadow camera looks from the light at its target with world +y up: its axes, in world space
+    const z = tmpZ.copy(this.dir).transformDirection(root.matrixWorld);
+    const x = tmpX.set(0, 1, 0).cross(z);
+    if (x.lengthSq() < 1e-6) return;
+    x.normalize();
+    const y = tmpY.copy(z).cross(x);
+    const o = tmpO.copy(this.centre).applyMatrix4(root.matrixWorld);
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    const b = this.box;
+    for (let i = 0; i < 8; i++) {
+      tmpP.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z).applyMatrix4(root.matrixWorld).sub(o);
+      const px = tmpP.dot(x), py = tmpP.dot(y);
+      x0 = Math.min(x0, px);
+      x1 = Math.max(x1, px);
+      y0 = Math.min(y0, py);
+      y1 = Math.max(y1, py);
+    }
+    // (the world may be drawn at any size: the camera's own units are the light's parent's)
+    const k = 1 / root.matrixWorld.getMaxScaleOnAxis(), pad = 0.02;
+    c.left = Math.max(-this.radius, x0 * k - pad);
+    c.right = Math.min(this.radius, x1 * k + pad);
+    c.bottom = Math.max(-this.radius, y0 * k - pad);
+    c.top = Math.min(this.radius, y1 * k + pad);
     c.updateProjectionMatrix();
   }
 
@@ -164,7 +237,15 @@ export class Sky {
     const l = this.light;
     if (sunUp) {
       sample(SUN, e, l.color);
-      l.intensity = 2.6 * strength * (1 - 0.6 * this.overcast);
+      // low sun: gold rather than red, and no weaker for being low (the land went dim and brown)
+      const low = 1 - smooth(0.12, 0.34, e);
+      // gold only once the sun is a little way up; on the horizon it is red (redder still in the evening,
+      // when the day's dust is in the air)
+      const gold = smooth(0.06, 0.16, e) * low;
+      l.color.lerp(LOW.sun, 0.55 * gold);
+      if (this.hours > 12) l.color.lerp(LOW.red, 0.45 * (1 - smooth(0.03, 0.16, e)));
+      l.color.lerp(LUM.sun, 0.55 * smooth(0.1, 0.4, e));
+      l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * gold + 0.25 * (low - gold)) * strength * (1 - 0.6 * this.overcast * (1 - this.cover)) * (1 - 0.9 * this.cover);
     } else {
       l.color.copy(SKY.moon);
       l.intensity = 0.8 * strength;
@@ -174,31 +255,55 @@ export class Sky {
 
     this.night = 1 - smooth(-0.12, 0.12, e);
     const h = this.hemi;
-    sample(SKYLIGHT, e, h.color).lerp(SKY.overcast, this.overcast * 0.5);
+    sample(SKYLIGHT, e, h.color).lerp(SKY.overcast, Math.max(this.overcast * 0.5, this.cover * 0.85));
     sample(GROUND, e, h.groundColor);
-    h.intensity = 0.45 + 0.95 * smooth(-0.15, 0.25, e);
+    {
+      // at sunrise and sunset the sky's own light stays cool and strong enough to fill the shade
+      const lowSky = smooth(-0.08, 0.02, e) * (1 - smooth(0.12, 0.34, e));
+      h.color.lerp(LOW.sky, 0.6 * lowSky);
+      h.intensity += 1.5 * lowSky;
+      this.lowSky = lowSky;
+      // the picture's lift: most when the sun is a hand above the horizon, little when it is on it
+      this.lift = smooth(-0.02, 0.15, e) * (1 - smooth(0.15, 0.34, e));
+    }
+    {
+      const day = smooth(0.05, 0.35, e) * (1 - Math.max(this.overcast, this.cover));
+      h.color.lerp(LUM.sky, 0.6 * day);
+      h.groundColor.lerp(LUM.ground, 0.6 * day);
+    }
+    h.intensity = (0.45 + 0.95 * smooth(-0.15, 0.25, e)) * CONTRAST.hemi;
 
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
     this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.4);
-    this.bounce.intensity = 1.15 * sunOnGround * (1 - 0.6 * this.overcast);
+    this.bounce.intensity = 1.15 * CONTRAST.bounce * 0.35 * sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
+    this.sunOnGround = sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
     // the fill carries the afterglow a little past sunset
-    sample(FILL, e, this.fill.color).lerp(SKY.overcast, this.overcast * 0.4);
-    this.fill.intensity = 0.65 * smooth(-0.12, 0.14, e);
+    sample(FILL, e, this.fill.color).lerp(SKY.overcast, Math.max(this.overcast * 0.4, this.cover * 0.8));
+    this.fill.intensity = 0.65 * CONTRAST.fill * smooth(-0.12, 0.14, e);
+    this.fill.intensity += 0.3 * this.lowSky;
+    {
+      // a closed sky is the light: bright if the clouds are thin and white, dim if they are thick and dark
+      const thick = this.cover > 0 ? Math.min(1, Math.max(0, (this.overcast / this.cover - 0.35) / 0.65)) : 0;
+      const sunUpK = smooth(-0.05, 0.15, e);
+      h.intensity *= 1 + this.cover * (1.5 - 1.9 * thick) * sunUpK;
+      this.fill.intensity += 0.7 * this.cover * (1 - 0.8 * thick) * sunUpK;
+    }
 
     // the grade is applied to final (sRGB) colours: keep its factors in sRGB terms, softened by overcast
     // snow on the ground throws the moonlight and the night sky's light back up: everything shadowed is lit
     // from below, the night grade is less deep and a little cooler-blue
     const glow = this.snowGlow * this.night;
     if (glow > 0) {
-      h.intensity += 0.55 * glow;
+      h.intensity += 0.36 * glow;
       h.groundColor.lerp(tmpC.set('#9fb0d8'), 0.6 * glow);
-      if (!sunUp) l.intensity *= 1 + 0.6 * this.snowGlow;
+      if (!sunUp) l.intensity *= 1 + 0.3 * this.snowGlow;
       this.bounce.color.set('#a9b8e0');
       this.bounce.intensity = Math.max(this.bounce.intensity, (sunUp ? 0 : strength) * 0.5 * glow + 0.18 * glow);
-      this.fill.intensity += 0.12 * glow;
+      this.fill.intensity += 0.07 * glow;
     }
-    sample(GRADE, e, tmpC).lerp(WHITE, this.overcast * 0.6 + 0.35 * glow);
+    // (the grade's cast at low sun is halved: with the sun's own colour it made everything brown)
+    sample(GRADE, e, tmpC).lerp(WHITE, Math.min(1, Math.max(this.overcast, this.cover) * 0.6 + 0.35 * glow + 0.5 * smooth(0.03, 0.12, e) * (1 - smooth(0.12, 0.34, e))));
     tmpC.getRGB(tmpRGB, THREE.SRGBColorSpace);
     this.grade.setRGB(tmpRGB.r, tmpRGB.g, tmpRGB.b, THREE.LinearSRGBColorSpace);
     this.directLight.copy(l.color).multiplyScalar(l.intensity);
@@ -211,6 +316,7 @@ export class Sky {
     h.position.copy(this.up);
     l.target.position.copy(this.centre);
     l.position.copy(this.centre).addScaledVector(this.dir, this.radius + 0.5);
+    this.fitShadow();
     // the bounce comes up from the ground: from below, along real-world up
     this.bounce.target.position.copy(this.centre);
     this.bounce.position.copy(this.centre).addScaledVector(this.up, -(this.radius + 0.5));
