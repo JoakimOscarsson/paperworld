@@ -55,6 +55,9 @@ interface EventDef {
   when: (v: Village) => boolean;
 }
 
+/** How far the shared ski outing has got: one is fetching the skis; handed over; on the loop. */
+export type SkiStage = 'off' | 'gather' | 'handed' | 'tour';
+
 export interface VillageState {
   width: number;
   fuel: number;
@@ -140,6 +143,12 @@ export class Village {
   snow: Snow | null = null;
   /** The climbing outing (climb.ts), and how many times someone has gone to look over the edge. */
   readonly climb = new ClimbScene();
+  /**
+   * The ski outing they take together (character.ts `ski`): one fetches both pairs and hands one over at the
+   * meeting spot, they put them on together, ski the loop together (one leading), take them off, and the
+   * one who fetched them carries both pairs back.
+   */
+  readonly skiTrip = { stage: 'off' as SkiStage, meet: new THREE.Vector3(), tour: [] as THREE.Vector3[], tourAt: 0, handedBack: false, idle: 0 };
   peeks = 0;
   /** Wild animals about (fauna.ts), for the dog. */
   wild: () => { pos: THREE.Vector3; fleeing: boolean }[] = () => [];
@@ -173,7 +182,8 @@ export class Village {
     // thunderstorms now and then in heavy rain under an overcast sky
     this.addEvent({ name: 'storm', chance: 0.12, span: 70, rest: 240, when: (v) => v.world.overcast > 0.5 && v.world.rain > 0.35 && (v.snow?.mean ?? 0) < 0.003 });
     // skiing is an outing they take now and then when there is snow, not every time they go out
-    this.addEvent({ name: 'ski', chance: 0.08, span: 120, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.day > 0.6 && v.world.rain < 0.2 });
+    // (the outing itself ends the event, when the skis are back by the door)
+    this.addEvent({ name: 'ski', chance: 0.08, span: 300, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.day > 0.6 && v.world.rain < 0.2 });
     this.dog = new Dog(this);
     this.stick.state = 'block';
     // prints in the snow: boots and paws
@@ -206,6 +216,7 @@ export class Village {
     for (const e of s.events ?? []) this.events.set(e.name, { until: this.clock + e.left, next: this.clock + e.rest });
     this.claims.clear();
     this.climb.clear();
+    this.skiTrip.stage = 'off';
     s.people?.forEach((p, i) => this.people[i]?.loadState(p));
     if (s.dog) this.dog.loadState(s.dog);
   }
@@ -220,6 +231,7 @@ export class Village {
     this.dog.goHome();
     this.claims.clear();
     this.climb.clear();
+    this.skiTrip.stage = 'off';
     this.door = 0;
     this.fuel = 0;
     this.axe.state = 'block';
@@ -350,6 +362,12 @@ export class Village {
       this.snow.stamp(d.pos.x, d.pos.z, d.heading, 0.3 * HEIGHT, 0.1 * HEIGHT, 0.85);
     }
     if (active) this.keepApart();
+    // a ski outing nobody is on any more (interrupted): over
+    const T = this.skiTrip;
+    if (T.stage !== 'off' && !this.people.some((p) => p.activity?.kind === 'ski')) {
+      T.idle += dt;
+      if (T.idle > 3) T.stage = 'off';
+    } else T.idle = 0;
     this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);
     // the bucket let down again: the crank spins back on its own
     if (this.wellLowering) {

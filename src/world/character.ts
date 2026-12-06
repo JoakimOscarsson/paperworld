@@ -100,7 +100,7 @@ interface Activity {
   /** Talking: with whom. */
   partner?: Character;
   /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
-  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light' | 'crank' | 'fill' | 'pour' | 'edge' | 'look' | 'retreat' | 'fetch' | 'tie' | 'belay' | 'coil' | 'wait' | 'turn' | 'over' | 'return';
+  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light' | 'crank' | 'fill' | 'pour' | 'edge' | 'look' | 'retreat' | 'fetch' | 'tie' | 'belay' | 'coil' | 'wait' | 'turn' | 'over' | 'return' | 'give' | 'take' | 'ready' | 'collect' | 'stow';
   /** time in the stage; throws so far; where to throw */
   st?: number;
   throws?: number;
@@ -108,6 +108,8 @@ interface Activity {
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+/** What an outing they take together (skiing, climbing) scores: more than anything else does. */
+const OUTING = 8;
 const DOWN = new THREE.Vector3(0, -1, 0);
 const MARK_GEO = new THREE.SphereGeometry(0.0022, 8, 6);
 const MARK_MATS = ['#3cff6e', '#ff3c3c'].map((c) => {
@@ -176,7 +178,7 @@ export class Character implements Agent {
     const old = this._activity;
     if (old && old !== a) {
       this.lastDone[old.kind] = this.clock;
-      if (old.kind === 'ski') this.onSkis = false;
+      if (old.kind === 'ski') (this.onSkis = false), (this.carrySkis = 0);
       if (old.kind === 'tend') this.carrying = false;
       if (old.kind === 'water') this.pailFull = 0;
       if (old.kind === 'climb') (this.carryingRope = false), (this.climbing = false);
@@ -264,6 +266,7 @@ export class Character implements Agent {
     this.object.visible = false;
     // the skis and poles exist from the start (hidden), so every material is patched with the rest
     this.poseGear();
+    this.poseSkiLoad();
     this.poseLog();
     this.poseLantern(0);
     this.posePail();
@@ -331,6 +334,8 @@ export class Character implements Agent {
   /** Back at home, doing nothing yet (after a long time unseen). */
   goHome(): void {
     this.activity = null;
+    this.carrySkis = 0;
+    this.onSkis = false;
     this.route = null;
     this.exit = null;
     this.tumble = null;
@@ -444,6 +449,7 @@ export class Character implements Agent {
     this.poseAxe();
     this.poseStick();
     this.poseGear();
+    this.poseSkiLoad();
     this.poseLog();
     this.poseLantern(dt);
     this.posePail();
@@ -595,11 +601,12 @@ export class Character implements Agent {
       talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * day * dry : 0,
       pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
       // with snow on the ground, getting out means skiing rather than strolling
-      ski: cur === 'ski' ? 1.1 : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 ? (0.7 + 0.6 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
+      // the outings they take together (skiing, climbing) come before everything else while they are on
+      ski: cur === 'ski' ? OUTING : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 && this.skiRole() ? OUTING * smooth(0.1, 0.4, day) * (1 - smooth(0.1, 0.4, env.rain)) : 0,
       // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
       // bothers; in the evening, at night and in the cold they do
       peek: cur === 'peek' ? 1.5 : V.event('peek') && V.free('peek', this) && !V.people.some((o) => o !== this && o.activity?.kind === 'peek') ? 1.6 * day * dry : 0,
-      climb: cur === 'climb' ? 2 : V.event('climb') && this.climbRole() ? 2.2 * day * dry : 0,
+      climb: cur === 'climb' ? OUTING : V.event('climb') && this.climbRole() ? OUTING * smooth(0.1, 0.4, day) * smooth(0.1, 0.4, dry) : 0,
       farm: cur === 'farm' ? 1.1 : this.farmRow() ? (0.3 + 0.75 * n.chores) * day * dry : 0,
       water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * day * dry : 0,
       tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,
@@ -651,7 +658,7 @@ export class Character implements Agent {
     // going in: see it through
     if ((cur?.kind === 'home' || cur?.kind === 'fetch') && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
     // playing with the dog: see the game through (it ends itself)
-    if (cur?.kind === 'play' && cur.phase === 'act' && !(env.rain > 0.3 || env.night > 0.5)) return;
+    if (cur?.kind === 'play' && cur.phase === 'act' && !(env.rain > 0.3 || env.night > 0.5) && !this.village.event('ski') && !this.village.event('climb')) return;
     let best: ActivityKind = 'home';
     for (const k of Object.keys(s) as ActivityKind[]) if (s[k] > s[best]) best = k;
     // a new debug destination while walking to the last one
@@ -784,16 +791,29 @@ export class Character implements Agent {
         break;
       }
       case 'ski': {
-        // the skis lean by the door: put them on there
-        goal = doorStep.clone().addScaledVector(this.tmp2.set(S.doorOut.y, 0, -S.doorOut.x), 0.035);
-        const f = this.nav.nearestFree(goal.x, goal.z, 0.05);
-        if (!f) {
-          goal = null;
-          break;
+        // together: one fetches both pairs from the door, the other waits at the meeting spot out front
+        const role = this.skiRole();
+        if (!role) break;
+        const T = V.skiTrip;
+        claims.push('ski:' + role);
+        const out = this.tmp2.set(S.doorOut.x, 0, S.doorOut.y);
+        if (role === 'fetch') {
+          const m = this.nav.nearestFree(S.door.x + out.x * 0.11, S.door.z + out.z * 0.11, 0.08);
+          if (!m) break;
+          T.meet.set(m[0], 0, m[1]);
+          T.stage = 'gather';
+          T.handedBack = false;
+          goal = doorStep.clone();
+          face = S.door.clone();
+          stage = 'fetch';
+        } else {
+          const side = this.tmp.set(-out.z, 0, out.x);
+          const f = this.nav.nearestFree(T.meet.x + side.x * 0.03, T.meet.z + side.z * 0.03, 0.05);
+          if (!f) break;
+          goal = new THREE.Vector3(f[0], 0, f[1]);
+          face = T.meet.clone().addScaledVector(side, -1);
+          stage = 'wait';
         }
-        goal.set(f[0], 0, f[1]);
-        face = null;
-        stage = 'on';
         span = Infinity;
         break;
       }
@@ -2274,72 +2294,250 @@ export class Character implements Agent {
   private gear: THREE.Group | null = null;
 
   /**
-   * Skiing: skis on by the door, a loop out over the meadow in a kick-and-glide stride (legs sliding, never
-   * lifted, poles planted in turn), back to the door, skis off. Two tracks and pole holes are left behind.
+   * Skiing, together (the shared outing; village.ts `skiTrip`). The one who fetches carries both pairs from
+   * the door to the meeting spot and hands one over; they put them on at the same time and ski a loop over
+   * the meadow in a kick-and-glide stride (legs sliding, never lifted, poles planted in turn), one leading
+   * and the other following, the leader easing off when the other falls behind. Back at the spot, skis off;
+   * the other hands their pair back and the one who fetched them carries both to the door. Two tracks and
+   * pole holes are left behind.
    */
   private ski(a: Activity, pose: Body['pose'], dt: number): void {
-    const b = this.body, snow = this.village.snow;
+    const V = this.village, T = V.skiTrip, S = this.sites!, b = this.body, snow = V.snow;
     a.st = (a.st ?? 0) + dt;
+    if (a.phase === 'leave') return;
+    const fetcher = a.claims.includes('ski:fetch');
+    const other = V.people.find((p) => p !== this) ?? null;
+    const oa = other?.activity?.kind === 'ski' ? other.activity : null;
+    const stage = (st: Activity['stage']): void => {
+      a.stage = st;
+      a.st = 0;
+    };
     const end = () => {
       this.onSkis = false;
       this.phase(a, 'leave');
     };
-    if (a.phase === 'leave') return;
-    if (a.stage === 'on' || a.stage === 'off') {
+    // a pair held out to (or taken from) the other, both hands
+    const handOver = () => {
+      if (other) {
+        this.turnTo(other.body.pos, dt);
+        pose.look = other.body.head;
+      }
+      for (let s = 0; s < 2; s++) {
+        const h = this.handGoal[s].copy(b.shoulder[s]).addScaledVector(b.forward, 0.2 * HEIGHT).addScaledVector(b.right, (s ? -0.04 : 0.04) * HEIGHT);
+        h.y -= 0.12 * HEIGHT;
+        pose.hands[s] = h;
+      }
+    };
+    const bindings = (on: boolean) => {
       // bent down to the bindings
-      const k = Math.sin(Math.PI * Math.min(1, a.st / 1.4));
+      const st = a.st ?? 0;
+      const k = Math.sin(Math.PI * Math.min(1, st / 1.4));
       pose.crouch = 1.1 * k;
       pose.lean = 0.7 * k;
-      if (a.st > 0.7) this.onSkis = a.stage === 'on';
-      if (a.st < 1.4) return;
-      if (a.stage === 'off') return end();
-      // a loop over the meadow: three spots, then back
-      this.tour = [];
-      for (let i = 0; i < 3; i++) {
-        const p = this.meadowSpot();
-        if (p) this.tour.push(p);
+      if (st > 0.7) {
+        if (on && !this.onSkis) (this.onSkis = true), (this.carrySkis = Math.max(0, this.carrySkis - 1));
+        if (!on && this.onSkis) (this.onSkis = false), (this.carrySkis += 1);
       }
-      this.tour.push(b.pos.clone());
-      a.stage = 'tour';
-      a.throws = 0;
-      a.st = 0;
-      if (!this.nextLeg(a)) return end();
-    }
-    if (a.stage === 'tour') {
-      // gliding along: the stride follows the distance covered
-      const arrived = this.steer(dt, 0.085 * (1 - 0.6 * this.widen));
-      this.stride += (this.speed * dt) / (0.55 * HEIGHT) * Math.PI;
-      const s = Math.sin(this.stride), fwd = b.forward, right = b.right;
-      pose.glide = true;
-      pose.lean = 0.28;
-      pose.crouch = 0.25;
-      const moving = Math.min(1, this.speed / 0.04);
-      for (let i = 0; i < 2; i++) {
-        const sg = i ? 1 : -1;
-        const foot = this.sitFeet[i].copy(b.pos).addScaledVector(right, sg * 0.06 * HEIGHT).addScaledVector(fwd, sg * s * 0.13 * HEIGHT * moving);
-        pose.feet[i] = foot;
-        // the opposite arm reaches forward and plants its pole
-        const hand = this.handGoal[i].copy(b.shoulder[i]).addScaledVector(fwd, (0.06 - sg * s * 0.14 * moving) * HEIGHT).addScaledVector(right, sg * 0.04 * HEIGHT);
-        hand.y -= 0.24 * HEIGHT;
-        pose.hands[i] = hand;
+      return st >= 1.4;
+    };
+    switch (a.stage) {
+      case 'fetch':
+        // both pairs from just inside the door
+        pose.crouch = 0.8 * Math.sin(Math.PI * Math.min(1, a.st / 1.4));
+        if (a.st > 0.7) this.carrySkis = 2;
+        if (a.st > 1.4) {
+          const side = this.tmp.set(-S.doorOut.y, 0, S.doorOut.x);
+          this.goToStage(a, this.tmp2.copy(T.meet).addScaledVector(side, -0.03), T.meet, 'give');
+        }
+        return;
+      case 'give': {
+        // after the loop: his pair handed back to the one carrying them home
+        if (!fetcher) {
+          handOver();
+          if (a.st > 1) (this.carrySkis = 0), (T.handedBack = true), end();
+          return;
+        }
+        // at the meeting spot: waits for the other, then holds a pair out
+        const there = oa?.stage === 'wait' && oa.phase === 'act';
+        if (!there) {
+          if (other) pose.look = other.body.head;
+          // nobody coming: off alone
+          if (a.st > 40) (T.stage = 'handed'), stage('on');
+          return;
+        }
+        handOver();
+        if (a.st > 1.2) (T.stage = 'handed'), (this.carrySkis = 1), stage('on');
+        return;
       }
-      // tracks: two grooves under the skis, and the pole holes
-      if (snow && this.speed > 0.005) {
+      case 'wait':
+        if (other) pose.look = other.body.head;
+        if (T.stage === 'handed' || T.stage === 'tour') stage('take');
+        if (a.st > 60) end();
+        return;
+      case 'take':
+        handOver();
+        if (a.st > 0.5) (this.carrySkis = 1), stage('on');
+        return;
+      case 'on':
+        // the two put them on together: the one who handed them over waits for the other to have them
+        if (fetcher && oa?.stage === 'take') {
+          a.st = 0;
+          pose.look = other!.body.head;
+          return;
+        }
+        if (bindings(true)) stage('ready');
+        return;
+      case 'ready': {
+        // off together: the one who fetched them leads
+        const both = !oa || oa.stage === 'ready' || oa.stage === 'tour';
+        if (fetcher && both && T.stage !== 'tour') {
+          T.tour = [];
+          for (let i = 0; i < 3; i++) {
+            const p = this.meadowSpot();
+            if (p) T.tour.push(p);
+          }
+          T.tour.push(T.meet.clone());
+          T.stage = 'tour';
+          T.tourAt = this.clock;
+        }
+        // the follower sets off a moment after the leader
+        if (T.stage === 'tour' && (fetcher || this.clock - T.tourAt > 1.3)) {
+          this.tour = T.tour.map((p, i) => (!fetcher && i === T.tour.length - 1 ? p.clone().add(this.tmp.set(-S.doorOut.y * 0.03, 0, S.doorOut.x * 0.03)) : p));
+          a.throws = 0;
+          stage('tour');
+          if (!this.nextLeg(a)) stage('off');
+        }
+        if (a.st > 30) stage('off');
+        return;
+      }
+      case 'tour': {
+        // gliding along: the stride follows the distance covered; the leader eases off when the other falls
+        // behind, the follower when close behind
+        let pace = 1;
+        if (other && oa?.stage === 'tour') {
+          const d = other.body.pos.distanceTo(b.pos);
+          if (fetcher && d > 0.14) pace = 0.3;
+          if (!fetcher && d < 0.06) pace = 0.5;
+        }
+        const arrived = this.steer(dt, 0.085 * pace * (1 - 0.6 * this.widen));
+        this.stride += (this.speed * dt) / (0.55 * HEIGHT) * Math.PI;
+        const s = Math.sin(this.stride), fwd = b.forward, right = b.right;
+        pose.glide = true;
+        pose.lean = 0.28;
+        pose.crouch = 0.25;
+        const moving = Math.min(1, this.speed / 0.04);
         for (let i = 0; i < 2; i++) {
-          const f = b.footPositions[i];
-          snow.stamp(f.x + fwd.x * 0.1 * HEIGHT, f.z + fwd.z * 0.1 * HEIGHT, b.heading, 0.3 * HEIGHT, 0.02 * HEIGHT, 0.75);
+          const sg = i ? 1 : -1;
+          const foot = this.sitFeet[i].copy(b.pos).addScaledVector(right, sg * 0.06 * HEIGHT).addScaledVector(fwd, sg * s * 0.13 * HEIGHT * moving);
+          pose.feet[i] = foot;
+          // the opposite arm reaches forward and plants its pole
+          const hand = this.handGoal[i].copy(b.shoulder[i]).addScaledVector(fwd, (0.06 - sg * s * 0.14 * moving) * HEIGHT).addScaledVector(right, sg * 0.04 * HEIGHT);
+          hand.y -= 0.24 * HEIGHT;
+          pose.hands[i] = hand;
         }
-        if (Math.abs(s) > 0.95) {
-          const i = s > 0 ? 0 : 1;
-          const tip = this.poleTip(i);
-          snow.stamp(tip.x, tip.z, 0, 0.0022, 0.0022, 0.9);
+        // tracks: two grooves under the skis, and the pole holes
+        if (snow && this.speed > 0.005) {
+          for (let i = 0; i < 2; i++) {
+            const f = b.footPositions[i];
+            snow.stamp(f.x + fwd.x * 0.1 * HEIGHT, f.z + fwd.z * 0.1 * HEIGHT, b.heading, 0.3 * HEIGHT, 0.02 * HEIGHT, 0.75);
+          }
+          if (Math.abs(s) > 0.95) {
+            const tip = this.poleTip(s > 0 ? 0 : 1);
+            snow.stamp(tip.x, tip.z, 0, 0.0022, 0.0022, 0.9);
+          }
         }
+        if (arrived && !this.nextLeg(a)) stage('off');
+        return;
       }
-      if (arrived && !this.nextLeg(a)) {
-        a.stage = 'off';
-        a.st = 0;
+      case 'off':
+        if (!bindings(false)) return;
+        // the one who fetched them takes the other's pair back; the other hands it over
+        if (fetcher) stage('collect');
+        else if (oa?.stage === 'collect' || oa?.stage === 'off') stage('give');
+        // nobody to take them: back to the door with his own
+        else this.goToStage(a, this.tmp2.set(S.door.x + S.doorOut.x * 0.035, 0, S.door.z + S.doorOut.y * 0.035), S.door, 'stow');
+        return;
+      case 'collect': {
+        // waits for the other's pair (or carries his own alone)
+        const handing = oa?.stage === 'give' && oa.phase === 'act';
+        if (handing) handOver();
+        else if (other) pose.look = other.body.head;
+        if (T.handedBack || !oa || a.st > 20) {
+          if (T.handedBack) this.carrySkis = 2;
+          this.goToStage(a, this.tmp2.set(S.door.x + S.doorOut.x * 0.035, 0, S.door.z + S.doorOut.y * 0.035), S.door, 'stow');
+        }
+        return;
       }
+      case 'stow':
+        // back by the door, just inside
+        pose.crouch = 0.8 * Math.sin(Math.PI * Math.min(1, a.st / 1.4));
+        if (a.st > 0.7) this.carrySkis = 0;
+        if (a.st > 1.4) {
+          if (fetcher || !oa) {
+            T.stage = 'off';
+            V.endEvent('ski');
+          }
+          end();
+        }
+        return;
     }
+  }
+
+  /** His part in a ski outing about to start: fetching the skis (first), or going along (once they are). */
+  private skiRole(): 'fetch' | 'mate' | null {
+    const V = this.village, T = V.skiTrip;
+    if (T.stage === 'off' && V.free('ski:fetch', this)) return 'fetch';
+    if (T.stage === 'gather' && V.free('ski:mate', this) && V.holder('ski:fetch') !== this) return 'mate';
+    return null;
+  }
+
+  /** Walks to (near) `to` for the next stage of an activity, facing `face` there; leaves if there is no way. */
+  private goToStage(a: Activity, to: THREE.Vector3, face: THREE.Vector3, next: Activity['stage']): void {
+    const b = this.body;
+    const f = this.nav.nearestFree(to.x, to.z, 0.06);
+    const r = f && this.nav.findPath(b.pos.x, b.pos.z, f[0], f[1]);
+    if (!r) return this.phase(a, 'leave');
+    this.setRoute(r);
+    a.goal.set(f![0], 0, f![1]);
+    a.face = face.clone();
+    a.stage = next;
+    a.st = 0;
+    this.phase(a, 'travel');
+  }
+
+  /** Pairs of skis (with their poles) he carries on his shoulder: 0, 1 or 2. */
+  carrySkis = 0;
+  private skiLoad: THREE.Group | null = null;
+
+  /** The skis he carries, upright against his shoulder, a pair to each bundle. */
+  private poseSkiLoad(): void {
+    if (!this.skiLoad) {
+      const wood = mat('#7a5a3c'), dark = mat('#3a3330');
+      this.skiLoad = new THREE.Group();
+      for (let p = 0; p < 2; p++) {
+        const pair = new THREE.Group();
+        for (let i = 0; i < 2; i++) {
+          const ski = new THREE.Mesh(new THREE.BoxGeometry(0.028 * HEIGHT, 1.05 * HEIGHT, 0.008 * HEIGHT), wood);
+          ski.position.x = (i - 0.5) * 0.03 * HEIGHT;
+          const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.006 * HEIGHT, 0.006 * HEIGHT, 0.95 * HEIGHT, 5), dark);
+          pole.position.set((i - 0.5) * 0.05 * HEIGHT, -0.04 * HEIGHT, 0.02 * HEIGHT);
+          ski.castShadow = pole.castShadow = true;
+          pair.add(ski, pole);
+        }
+        pair.position.x = (p ? -0.06 : 0.06) * HEIGHT;
+        this.skiLoad.add(pair);
+      }
+      this.object.add(this.skiLoad);
+    }
+    const g = this.skiLoad, b = this.body;
+    g.visible = this.carrySkis > 0 && !this.indoors && !this.tumble && this.object.visible;
+    if (!g.visible) return;
+    g.children[0].visible = true;
+    g.children[1].visible = this.carrySkis > 1;
+    // upright beside him, leaning back over the shoulder
+    g.position.copy(b.shoulder[1]).addScaledVector(b.right, 0.04 * HEIGHT).addScaledVector(b.forward, 0.03 * HEIGHT);
+    g.position.y -= 0.12 * HEIGHT;
+    g.rotation.set(-0.25, b.heading, 0, 'YXZ');
   }
 
   /** On to the next spot of the ski loop; false when there is none left. */
