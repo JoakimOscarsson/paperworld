@@ -83,8 +83,8 @@ device.
 50. [ ] **Real time and date**: the world follows the clock and the calendar (seasons, holidays).
 51. [ ] **Real weather** at the user's location: rain, snow and wind match outside (needs permission and a
     weather service).
-52. [ ] **The phone's own motion** (when the phone holds the camera): walking around the card reveals the
-    back of the cabin, and the people turn to look at the viewer.
+52. [ ] **The user in the webcam's view** (face detection next to the card): the people turn to look at the
+    viewer; when the user leaves the frame, they relax and go about their day.
 53. [ ] **Being away**: when the page has not been open for a while, things have changed — the field has
     grown, there is snow, the woodpile is low — and the people are glad to see you.
 54. [ ] **Looking at someone** (the screen's centre lingering on a character): they notice and wave, or get shy
