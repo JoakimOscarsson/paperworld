@@ -33,7 +33,7 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
-import { STYLE, UNIFIED } from './style';
+import { LIGHT, STYLE, UNIFIED } from './style';
 import { groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -46,6 +46,20 @@ const CLOSE_S = 0.8;
 export function setupRenderer(renderer: THREE.WebGLRenderer): void {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
+  if (LIGHT >= 2) {
+    // (mock-up, style.ts) shadows with soft edges, deepest by what casts them and fading with the distance
+    // from it: the variance map knows how far in front of a surface its caster is
+    renderer.shadowMap.type = THREE.VSMShadowMap;
+    const chunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+    if (!chunk.includes('casterGap'))
+      THREE.ShaderChunk.shadowmap_pars_fragment = chunk
+        .replace(
+          'shadow = max( hard_shadow, p_max );',
+          'shadow = max( hard_shadow, p_max );\n\t\t\t\t\tfloat casterGap = max( 0.0, abs( d ) - 0.004 );\n\t\t\t\t\tshadow = mix( 1.0, shadow, 0.4 + 0.6 * exp( - casterGap * 9.0 ) );',
+        )
+        // (less of the variance map's own greying of lit surfaces)
+        .replace('p_max = clamp( ( p_max - 0.3 ) / 0.65, 0.0, 1.0 );', 'p_max = clamp( ( p_max - 0.12 ) / 0.5, 0.0, 1.0 );');
+  }
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;

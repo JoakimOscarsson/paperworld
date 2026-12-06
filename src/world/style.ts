@@ -24,8 +24,15 @@ const asked = params?.get('style') ?? null;
 export const STYLE: Style = asked === 'faceted' || asked === 'soft' || asked === 'luminous' ? asked : 'now';
 /** The unified palette (`?style=unified`, or `&unified` with any of the looks): colour only, see above. */
 export const UNIFIED = asked === 'unified' || !!params?.has('unified');
+/**
+ * Lighting options (`&light=1..3`), on top of any look:
+ *  1: a stronger sun against much less of the light that reaches everywhere (clear lit and shaded sides)
+ *  2: the same, and shadows with soft edges that are deepest by what casts them and fade with distance from it
+ *  3: stronger still, with those shadows
+ */
+export const LIGHT = Math.max(0, Math.min(3, Math.round(Number(params?.get('light') ?? 0)) || 0));
 /** Nothing of the mock-ups: as it is. */
-export const PLAIN = STYLE === 'now' && !UNIFIED;
+export const PLAIN = STYLE === 'now' && !UNIFIED && !LIGHT;
 
 /**
  * (`luminous`.) Lets the sun through a material's leaves or blades: lit from behind they glow yellow-green,

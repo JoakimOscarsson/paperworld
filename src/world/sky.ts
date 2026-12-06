@@ -7,10 +7,19 @@
  */
 import * as THREE from 'three';
 import { smooth } from './terrain';
-import { STYLE, UNIFIED, PLAIN } from './style';
+import { LIGHT, STYLE, UNIFIED, PLAIN } from './style';
 
 /** (Mock-ups, style.ts.) More sun against less of the light that reaches everywhere: sides in shade are darker. */
-const CONTRAST = PLAIN ? { sun: 1, fill: 1, bounce: 1 } : STYLE === 'luminous' ? { sun: 1.12, fill: 0.45, bounce: 1 } : { sun: 1.18, fill: 0.5, bounce: 0.75 };
+const CONTRAST =
+  LIGHT === 3
+    ? { sun: 1.8, fill: 0.1, bounce: 0.45, hemi: 0.78 }
+    : LIGHT
+      ? { sun: 1.45, fill: 0.26, bounce: 0.6, hemi: 0.9 }
+      : PLAIN
+        ? { sun: 1, fill: 1, bounce: 1, hemi: 1 }
+        : STYLE === 'luminous'
+          ? { sun: 1.12, fill: 0.45, bounce: 1, hemi: 1 }
+          : { sun: 1.18, fill: 0.5, bounce: 0.75, hemi: 1 };
 /** (`luminous`.) Warm sun against blue shade, by day. */
 const LUM = UNIFIED
   ? { sun: new THREE.Color('#ffdfae'), sky: new THREE.Color('#a4bfe6'), ground: new THREE.Color('#8f8a70') }
@@ -129,6 +138,13 @@ export class Sky {
     l.shadow.mapSize.set(2048, 2048);
     l.shadow.bias = -0.0006;
     l.shadow.normalBias = 0.008;
+    if (LIGHT >= 2) {
+      // (mock-up) soft shadows: blurred wide
+      l.shadow.radius = 3.5;
+      l.shadow.blurSamples = 12;
+      l.shadow.bias = -0.004;
+      l.shadow.normalBias = 0.012;
+    }
     l.target.position.copy(this.centre);
   }
 
@@ -244,7 +260,7 @@ export class Sky {
       h.color.lerp(LUM.sky, 0.6 * day);
       h.groundColor.lerp(LUM.ground, 0.6 * day);
     }
-    h.intensity = 0.45 + 0.95 * smooth(-0.15, 0.25, e);
+    h.intensity = (0.45 + 0.95 * smooth(-0.15, 0.25, e)) * CONTRAST.hemi;
 
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
