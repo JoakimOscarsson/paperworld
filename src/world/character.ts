@@ -686,7 +686,8 @@ export class Character implements Agent {
     const b = this.body;
     // coming out of the house first
     if (this.indoors) {
-      if (kind !== 'home') this.exit = { phase: 'open', t: 0, next: kind };
+      // (a fresh start: they stay in until the world is open and someone is looking)
+      if (kind !== 'home' && !this.village.keepIn) this.exit = { phase: 'open', t: 0, next: kind };
       return;
     }
     const V = this.village;

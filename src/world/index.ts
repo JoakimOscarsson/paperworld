@@ -784,6 +784,7 @@ export function createWorld(): World {
       // they go on with their day while the world is folded (opened again, things have moved on)
       if (!dormant) village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
       villageShown.visible = p >= 0.97;
+      village.watched(p >= 0.97 && pinned === null, dt);
       if (p < 0.97) for (const l of village.lights.children) (l as THREE.PointLight).intensity = 0;
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
       const sun = (1 - sky.night) * (1 - clouds.overcast);

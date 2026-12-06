@@ -67,6 +67,8 @@ export type SkiStage = 'off' | 'gather' | 'handed' | 'tour';
 
 export interface VillageState {
   width: number;
+  /** A fresh start not yet seen (everyone stays in until it is). */
+  keepIn?: boolean;
   fuel: number;
   peeks: number;
   /** Events with the seconds left of them and until they may come again. */
@@ -240,6 +242,7 @@ export class Village {
     for (const [name, e] of this.events) events.push({ name, left: e.until - this.clock, rest: e.next - this.clock });
     return {
       width: this.width,
+      keepIn: this.keepIn,
       fuel: this.fuel,
       peeks: this.peeks,
       events,
@@ -253,6 +256,7 @@ export class Village {
    * whoever is now off the slab (or was on the rope) starts at home.
    */
   loadState(s: VillageState): void {
+    this.keepIn = s.keepIn ?? false;
     this.fuel = s.fuel ?? this.fuel;
     this.peeks = s.peeks ?? 0;
     this.events.clear();
@@ -270,6 +274,7 @@ export class Village {
    * the rest carry on.
    */
   settle(): void {
+    this.keepIn = true;
     for (const p of this.people) p.goHome();
     this.dog.goHome();
     this.claims.clear();
@@ -283,6 +288,18 @@ export class Village {
     this.stick.holder = null;
     this.stickThrown = false;
     this.poseThings(0);
+  }
+
+  /**
+   * A fresh start (a new world, or after a long time away): everyone stays in (the dog in its kennel) until
+   * the world has been open a moment, so the day is seen to begin with them coming out.
+   */
+  keepIn = true;
+  private openFor = 0;
+  /** Call with whether the world is open now. */
+  watched(open: boolean, dt: number): void {
+    this.openFor = open ? this.openFor + dt : 0;
+    if (this.keepIn && this.openFor > 1.2) this.keepIn = false;
   }
 
   /** How much deep snow slows walking here (1: not at all). */
@@ -364,6 +381,7 @@ export class Village {
       if (i === 1) Object.assign(p.needs, { rest: 0.75, chores: 0.3, roam: 0.3, social: 0.2 });
     });
     this.dog.layout(stand, solids);
+    this.keepIn = true;
     this.poseThings(0);
   }
 

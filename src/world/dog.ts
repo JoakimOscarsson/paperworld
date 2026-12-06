@@ -646,6 +646,7 @@ export class Dog implements Agent {
   private startTask(kind: DogActivity, who?: Character): void {
     const K = this.village.kennel!, b = this.body;
     // out of the kennel first
+    if (this.indoors && kind !== 'kennel' && this.village.keepIn) return;
     if (this.indoors && kind !== 'kennel') {
       this.indoors = false;
       b.place(K.inside.x, K.inside.z, Math.atan2(K.out.x, K.out.y));
