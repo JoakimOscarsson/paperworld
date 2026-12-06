@@ -446,6 +446,8 @@ class Walls {
 export const groundTime = { value: 0 };
 /** How much of the shade under things shows (0..1): it comes with the things, as the world unfolds. */
 export const groundShade = { value: 1 };
+/** How wet the ground is (0..1, wet.ts): soaked, puddles stand on it. The world sets it. */
+export const groundWet = { value: 0 };
 
 function groundMaterial(): THREE.MeshStandardMaterial {
   const T = textures().ground;
@@ -455,10 +457,11 @@ function groundMaterial(): THREE.MeshStandardMaterial {
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uGroundTime = groundTime;
     shader.uniforms.uGroundShade = groundShade;
+    shader.uniforms.uGroundWet = groundWet;
     shader.vertexShader = shader.vertexShader
       .replace('void main() {', 'attribute vec3 aGrass;\nattribute vec4 aBare;\nattribute float aWater;\nattribute float aShade;\nvarying float vShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvoid main() {\n\tvGrass = aGrass;\n\tvBare = aBare;\n\tvWater = aWater;\n\tvShade = aShade;')
     shader.fragmentShader = shader.fragmentShader
-      .replace('void main() {', 'uniform float uGroundTime;\nuniform float uGroundShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nvoid main() {')
+      .replace('void main() {', 'uniform float uGroundTime;\nuniform float uGroundShade;\nvarying vec3 vGrass;\nvarying vec4 vBare;\nvarying float vWater;\nvarying float vShade;\nuniform float uGroundWet;\nfloat groundBare = 0.0;\nfloat groundWater = 0.0;\nfloat groundPuddle = 0.0;\nvoid main() {')
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
@@ -476,7 +479,9 @@ function groundMaterial(): THREE.MeshStandardMaterial {
 		// the stream runs: two layers of ripples slide down it (towards the viewer) at their own speeds
 		float ripple = texture2D( map, vMapUv * vec2( 3.1, 1.4 ) - vec2( 0.0, uGroundTime * 0.11 ) ).b * 0.6 + texture2D( map, vMapUv * vec2( 6.3, 2.2 ) + vec2( 0.31, -uGroundTime * 0.19 ) ).b * 0.4;
 		vec3 waterC = mix( vec3( ${rgb(C.water)} ), vec3( ${rgb(C.waterLight)} ) * 1.25, smoothstep( 0.42, 0.62, ripple ) );
-		diffuseColor.rgb *= mix( mix( grassC, bareC, groundBare ), waterC, groundWater );
+		// soaked, water stands in the hollows (more readily on trodden earth): dark, flat, mirroring the sky
+		groundPuddle = smoothstep( 0.6, 0.68, gWide.b * 0.7 + gWide.a * 0.3 + 0.12 * groundBare ) * smoothstep( 0.55, 1.0, uGroundWet ) * ( 1.0 - groundWater );
+		diffuseColor.rgb *= mix( mix( grassC, bareC, groundBare ), waterC, groundWater ) * ( 1.0 - 0.5 * groundPuddle );
 	}`,
       )
       .replace(
@@ -484,11 +489,13 @@ function groundMaterial(): THREE.MeshStandardMaterial {
         /* glsl */ `
 	{
 		vec4 gN = texture2D( normalMap, vNormalMapUv * ${FINE} );
-		vec2 nxy = ( mix( gN.rg, gN.ba, groundBare ) * 2.0 - 1.0 ) * normalScale * ( 1.0 - groundWater );
+		vec2 nxy = ( mix( gN.rg, gN.ba, groundBare ) * 2.0 - 1.0 ) * normalScale * ( 1.0 - max( groundWater, groundPuddle ) );
 		normal = normalize( tbn * vec3( nxy, sqrt( max( 0.0, 1.0 - dot( nxy, nxy ) ) ) ) );
 	}`,
       )
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );')
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.12, groundWater );\n\troughnessFactor = mix( roughnessFactor, 0.07, groundPuddle );')
+      // (nothing is drawn round the world for water to mirror: the sky's light, most at a glancing angle)
+      .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\n#if NUM_HEMI_LIGHTS > 0\n\t{\n\t\tfloat glance = 1.0 - saturate( dot( geometryNormal, geometryViewDir ) );\n\t\treflectedLight.indirectSpecular += hemisphereLights[ 0 ].skyColor * ( max( groundPuddle, groundWater ) * ( 0.015 + 0.22 * glance * glance * glance ) );\n\t}\n#endif')
       // shade under things (Land.shade): mostly the sky's light, some of the sun's (a soft contact shadow)
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\tfloat shadeK = mix( 1.0, vShade, uGroundShade );\n\treflectedLight.indirectDiffuse *= shadeK;\n\treflectedLight.directDiffuse *= 0.45 + 0.55 * shadeK;');
   };

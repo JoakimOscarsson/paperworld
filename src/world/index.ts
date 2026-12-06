@@ -33,7 +33,7 @@ import { Rain } from './rain';
 import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
-import { groundShade, groundTime, smooth } from './terrain';
+import { groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
 
@@ -874,6 +874,7 @@ export function createWorld(): World {
       sky.year = seasons.t;
       sky.update(dt);
       groundTime.value = (groundTime.value + dt) % 3600;
+      groundWet.value = wetness.ground.value;
       updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);
