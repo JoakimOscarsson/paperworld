@@ -243,6 +243,8 @@ export class Village {
     // prints in the snow: boots and paws
     for (const p of this.people) p.body.onStep = (at, yaw) => this.snow?.stamp(at.x, at.z, yaw, 0.068 * HEIGHT, 0.032 * HEIGHT, 0.9);
     this.dog.body.onStep = (at, yaw) => this.snow?.stamp(at.x, at.z, yaw, 0.0032, 0.0028, 0.75);
+    // bounding through deep snow: a hole the size of its body where it comes down
+    this.dog.body.onPlunge = (at, yaw) => this.snow?.stamp(at.x, at.z, yaw, 0.012, 0.0055, 0.9);
   }
 
   /** What to keep across a reload or a new layout: the people, the dog, the fire, the well, the events. */

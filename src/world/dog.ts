@@ -69,6 +69,9 @@ export interface KennelSite {
 export type DogActivity = 'kennel' | 'lie' | 'follow' | 'wander' | 'greet' | 'pet' | 'game' | 'chase';
 
 const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
+/** Bounding through deep snow: one bound's length (s), and the share of it in the air. */
+const LEAP_S = 0.55;
+const AIR = 0.5;
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 const follow = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 const Y = new THREE.Vector3(0, 1, 0);
@@ -219,6 +222,12 @@ export class DogBody {
   }
   /** Called when a paw comes down (a paw print). */
   onStep: ((at: THREE.Vector3, yaw: number) => void) | null = null;
+  /** How deep the snow lies here (card units), if the body should mind it; and where it lands from a bound. */
+  snowAt: ((x: number, z: number) => number) | null = null;
+  onPlunge: ((at: THREE.Vector3, yaw: number) => void) | null = null;
+  /** 0..1: bounding through deep snow instead of trotting; and how far through the bound (0..1). */
+  private bound = 0;
+  private leap = 0;
 
   place(x: number, z: number, heading: number): void {
     this.pos.set(x, this.ground(x, z), z);
@@ -250,6 +259,21 @@ export class DogBody {
     const fwd = this.forward, right = this.right;
     const speed = Math.hypot(this.vel.x, this.vel.z);
     this.pos.y = this.ground(this.pos.x, this.pos.z);
+    // ── deep snow: walking would leave it wading chest-deep with its head in the snow, so it bounds: a leap
+    // up and forward over the snow, legs stretched, head held high; a plunge back into it, the legs gathered
+    // under it for the next (a hole the size of its body where it lands)
+    const SH = this.d.SHOULDER_H;
+    const depth = this.snowAt ? this.snowAt(this.pos.x, this.pos.z) : 0;
+    const bounding = (speed > 0.012 ? 1 : 0) * smooth(0.35 * SH, 0.6 * SH, depth) * (1 - sm.lie) * (1 - sm.sit);
+    this.bound += (bounding - this.bound) * follow(4, dt);
+    const B = this.bound;
+    let arc = 0;
+    if (B > 0.02) {
+      const was = this.leap;
+      this.leap = (this.leap + dt / LEAP_S) % 1;
+      if (was < AIR && this.leap >= AIR) this.onPlunge?.(this.pos, this.heading);
+      arc = this.leap < AIR ? Math.sin((Math.PI * this.leap) / AIR) : 0;
+    } else this.leap = 0;
     // its axis leans with gravity (it stands upright on a slope, a little into it)
     _a.copy(Y).lerp(this.gravityUp, 0.7).normalize();
     this.up.lerp(_a, follow(6, dt)).normalize();
@@ -266,7 +290,7 @@ export class DogBody {
     }
     const Ts = p.scrabble > 0 ? 0.09 : THREE.MathUtils.clamp(0.22 - speed * 0.7, 0.1, 0.22);
     const swinging = (g: number) => this.feet[g === 0 ? 0 : 1].swing || this.feet[g === 0 ? 3 : 2].swing;
-    for (let g = 0; g < 2; g++) {
+    for (let g = 0; g < 2 && B < 0.5; g++) {
       const pair = g === 0 ? [0, 3] : [1, 2];
       if (swinging(g) || swinging(1 - g)) continue;
       const reach = p.scrabble > 0 ? 0.01 * this.h : speed > 0.01 ? Math.max(0.05 * this.h, speed * Ts * 0.9) : 0.06 * this.h;
@@ -291,6 +315,21 @@ export class DogBody {
       }
     }
 
+    // bounding: the legs reach out in the leap (front forward, hind back) and gather under it in the snow
+    if (B > 0.02) {
+      const airy = this.leap < AIR ? 1 : 0;
+      for (let i = 0; i < 4; i++) {
+        const f = this.feet[i], front = i < 2, side = i % 2 ? 1 : -1;
+        if (airy) {
+          // stretched out nearly level: the front pair reaching ahead, the hind pair kicked back
+          _b.copy(front ? this.shoulder : this.hips).addScaledVector(fwd, (front ? 0.22 : -0.24) * this.h).addScaledVector(right, side * 0.04 * this.h).addScaledVector(this.up, (front ? -0.07 : -0.06) * this.h);
+        } else this.stance(i, _b).addScaledVector(fwd, (front ? 0.02 : 0.12) * this.h);
+        _c.lerpVectors(f.pos, _b, B);
+        f.pos.lerp(_c, follow(16, dt));
+        if (B > 0.5) f.swing = false;
+      }
+    }
+
     // ── shoulders and hips over the feet
     const bob = speed > 0.02 ? Math.abs(Math.sin(this.time * 14)) * 0.015 * this.h : 0;
     const sh = this.d.SHOULDER_H * (1 - 0.4 * sm.crouch - 0.7 * sm.lie) - bob;
@@ -301,6 +340,16 @@ export class DogBody {
     _b.copy(this.pos).addScaledVector(fwd, -this.d.HALF + 0.05 * this.h * sm.sit);
     _b.y = this.ground(_b.x, _b.z);
     const Hp = _b.addScaledVector(U, hh);
+    if (B > 0.02) {
+      // in the snow up to its chest between leaps; at the top of a leap clear of it, the front rising first
+      const lift = (base: THREE.Vector3, h0: number, k: number) => {
+        const g = this.ground(base.x, base.z);
+        const low = g + 0.62 * h0, high = g + depth + 0.4 * h0 + 0.07 * this.h;
+        base.y += (low + (high - low) * k - base.y) * B;
+      };
+      lift(S, sh, arc);
+      lift(Hp, hh, this.leap < AIR ? Math.sin((Math.PI * Math.max(0, this.leap - 0.06)) / AIR) : 0);
+    }
     if (!this.shoulder.lengthSq()) this.shoulder.copy(S), this.hips.copy(Hp);
     this.shoulder.lerp(S, follow(18, dt));
     this.hips.lerp(Hp, follow(18, dt));
@@ -333,7 +382,8 @@ export class DogBody {
 
     // ── neck and head: looking at something, nose to the ground, or resting on its paws
     const neckBase = new THREE.Vector3().copy(this.shoulder).addScaledVector(back, 0.04 * this.h).addScaledVector(U, 0.04 * this.h);
-    const want = new THREE.Vector3().copy(back).multiplyScalar(0.5).addScaledVector(U, 0.85);
+    // (bounding through snow, the head is held high, out of it)
+    const want = new THREE.Vector3().copy(back).multiplyScalar(0.5 - 0.3 * this.bound).addScaledVector(U, 0.85 + 0.6 * this.bound);
     if (p.look) {
       const to = _a.subVectors(p.look, neckBase);
       // it can not look behind itself
@@ -430,6 +480,7 @@ export class Dog implements Agent {
 
   constructor(private village: Village) {
     this.body = new DogBody((x, z) => this.standAt(x, z));
+    this.body.snowAt = (x, z) => this.village.snow?.depthAt(x, z) ?? 0;
     this.object.add(this.body.object);
     this.object.visible = false;
   }
