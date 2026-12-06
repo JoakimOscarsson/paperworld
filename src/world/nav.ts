@@ -150,18 +150,25 @@ export class NavGrid {
     return { raw, path: this.pull(raw) };
   }
 
+  private sg = new Float32Array(0);
+  private sfrom = new Int32Array(0);
+  private sclosed = new Uint8Array(0);
+
   private astar(start: number, goal: number): number[] | null {
     const N = this.nx * this.nz, nx = this.nx;
-    const g = new Float32Array(N).fill(Infinity);
-    const from = new Int32Array(N).fill(-1);
-    const closed = new Uint8Array(N);
+    // scratch arrays kept between searches (a search is often several a frame)
+    if (this.sg.length !== N) (this.sg = new Float32Array(N)), (this.sfrom = new Int32Array(N)), (this.sclosed = new Uint8Array(N));
+    const g = this.sg.fill(Infinity), from = this.sfrom.fill(-1), closed = this.sclosed.fill(0);
     const heap = new Heap();
-    const [gx, gz] = this.centre(goal);
+    const gi = goal % nx, gj = (goal - gi) / nx;
+    const cx = this.width / nx, cz = DEPTH / this.nz;
+    // octile distance at the cheapest cost, weighted a little (a slightly longer route is fine: string
+    // pulling straightens it; the search is much quicker)
+    const hk = this.minCost * 1.25;
     const h = (k: number) => {
-      const [x, z] = this.centre(k);
-      const dx = Math.abs(x - gx), dz = Math.abs(z - gz);
-      // octile distance at the cheapest cost: never more than the true cost, so A* stays exact
-      return (Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz)) * this.minCost;
+      const i = k % nx, j = (k - i) / nx;
+      const dx = Math.abs(i - gi) * cx, dz = Math.abs(j - gj) * cz;
+      return (Math.max(dx, dz) + (Math.SQRT2 - 1) * Math.min(dx, dz)) * hk;
     };
     const step = this.width / this.nx;
     g[start] = 0;

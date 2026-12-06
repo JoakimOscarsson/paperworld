@@ -1,7 +1,7 @@
 /**
  * Snow: falling (rain.ts draws the flakes), lying, drifting in the wind, melting, and trodden.
  *
- * On the ground it is a depth field over the slab (a grid of 0.012 cells, slab space), simulated ten times a
+ * On the ground it is a depth field over the slab (a grid of 0.016 cells, slab space), simulated ten times a
  * second:
  *  - snowfall adds to it, less under tree crowns and nothing under roofs or on solid things
  *  - melting takes it away when it is mild (faster in sunshine, and around the fire)
@@ -24,7 +24,7 @@
 import * as THREE from 'three';
 import { mat } from './build';
 
-const CELL = 0.012;
+const CELL = 0.016;
 const PCELL = 0.0025;
 /** The deepest snow can get (card units; a drift against a wall), ~half his height. */
 export const SNOW_MAX = 0.04;
@@ -79,6 +79,8 @@ export class Snow {
   private blocked = new Uint8Array(1);
   private h = new Float32Array(1);
   private shadow = new Float32Array(1);
+  /** The ground's slope along the wind per cell (rising downwind > 0), with the shadow. */
+  private slope = new Float32Array(1);
   private pnx = 1;
   private pnz = 1;
   private prints = new Uint8Array(1);
@@ -90,6 +92,8 @@ export class Snow {
   private printsDirty = false;
   private shadowDir = new THREE.Vector2(0, 0);
   private refill = 0;
+  /** The region of the prints field that has any prints (so refilling does not scan all of it). */
+  private pb = { i0: 1e9, i1: -1, j0: 1e9, j1: -1 };
   private refillT = 0;
 
   constructor() {
@@ -154,6 +158,7 @@ export class Snow {
     this.blocked = new Uint8Array(n);
     this.h = new Float32Array(n);
     this.shadow = new Float32Array(n);
+    this.slope = new Float32Array(n);
     this.shadowDir.set(0, 0);
     for (let j = 0; j < nz; j++)
       for (let i = 0; i < nx; i++) {
@@ -166,6 +171,7 @@ export class Snow {
     this.pnx = Math.ceil(width / PCELL);
     this.pnz = Math.ceil(depth / PCELL);
     this.prints = new Uint8Array(this.pnx * this.pnz);
+    Object.assign(this.pb, { i0: 1e9, i1: -1, j0: 1e9, j1: -1 });
     this.depthTex.dispose();
     this.printTex.dispose();
     this.depthTex = this.makeTex(new Uint8Array(n), nx, nz);
@@ -231,6 +237,11 @@ export class Snow {
     const i0 = Math.max(0, Math.floor((x - r + this.width / 2) / PCELL)), i1 = Math.min(this.pnx - 1, Math.ceil((x + r + this.width / 2) / PCELL));
     const j0 = Math.max(0, Math.floor((z - r) / PCELL)), j1 = Math.min(this.pnz - 1, Math.ceil((z + r) / PCELL));
     const a = 255 * amount;
+    const B = this.pb;
+    B.i0 = Math.min(B.i0, i0);
+    B.i1 = Math.max(B.i1, i1);
+    B.j0 = Math.min(B.j0, j0);
+    B.j1 = Math.max(B.j1, j1);
     for (let j = j0; j <= j1; j++)
       for (let i = i0; i <= i1; i++) {
         const px = -this.width / 2 + (i + 0.5) * PCELL - x, pz = (j + 0.5) * PCELL - z;
@@ -248,6 +259,7 @@ export class Snow {
     this.d.fill(0);
     this.air.fill(0);
     this.prints.fill(0);
+    Object.assign(this.pb, { i0: 1e9, i1: -1, j0: 1e9, j1: -1 });
     this.props.value = 0;
     this.mean = 0;
     this.writeDepth();
@@ -278,8 +290,16 @@ export class Snow {
       this.refillT = 0;
       const k = Math.floor(this.refill);
       this.refill -= k;
-      const P = this.prints;
-      for (let i = 0; i < P.length; i++) if (P[i]) P[i] = Math.max(0, P[i] - k);
+      const P = this.prints, B = this.pb, w = this.pnx;
+      let any = false;
+      for (let j = B.j0; j <= B.j1; j++)
+        for (let i = B.i0, r = j * w; i <= B.i1; i++)
+          if (P[r + i]) {
+            P[r + i] = Math.max(0, P[r + i] - k);
+            any = true;
+          }
+      // all filled in: nothing to scan any more
+      if (!any) Object.assign(B, { i0: 1e9, i1: -1, j0: 1e9, j1: -1 });
       this.printsDirty = true;
     }
     this.printAcc += dt;
@@ -326,8 +346,8 @@ export class Snow {
         for (let i = 1; i < nx - 1; i++) {
           const k = j * nx + i;
           if (blocked[k] || d[k] <= 0) continue;
-          const slope = (this.hAt(i + dx, j + dz) - this.hAt(i - dx, j - dz)) / (2 * CELL);
-          const exposed = THREE.MathUtils.clamp(1 + 6 * slope, 0.2, 2.5) * (1 - this.shadow[k]);
+          const slope = this.slope[k];
+          const exposed = Math.min(2.5, Math.max(0.2, 1 + 6 * slope)) * (1 - this.shadow[k]);
           const lift = Math.min(d[k], 0.09 * strong * d[k] * exposed * dt + 0.00002 * strong * exposed * dt);
           d[k] -= lift;
           air[k] += lift;
@@ -354,7 +374,7 @@ export class Snow {
           }
           const ii = Math.round(i + dx), jj = Math.round(j + dz);
           const against = ii >= 0 && jj >= 0 && ii < nx && jj < nz && blocked[jj * nx + ii];
-          const slope = (this.hAt(i + dx, j + dz) - this.hAt(i - dx, j - dz)) / (2 * CELL);
+          const slope = this.slope[k];
           const rate = against ? 25 : 1.4 + 8 * this.shadow[k] + 12 * Math.max(0, -slope);
           const dep = A[k] * Math.min(1, rate * dt);
           A[k] -= dep;
@@ -390,6 +410,7 @@ export class Snow {
           }
         }
         shadow[k] = s;
+        this.slope[k] = (this.hAt(i + dx, j + dz) - this.hAt(i - dx, j - dz)) / (2 * CELL);
       }
   }
 
@@ -405,8 +426,8 @@ export class Snow {
   }
 
   private writeDepth(): void {
-    const t = this.depthTex.image.data as Uint8Array;
-    for (let k = 0; k < this.d.length; k++) t[k] = Math.min(255, Math.round((this.d[k] / SNOW_MAX) * 255));
+    const t = this.depthTex.image.data as Uint8Array, d = this.d, k255 = 255 / SNOW_MAX;
+    for (let k = 0; k < d.length; k++) t[k] = d[k] * k255 + 0.5;
     this.depthTex.needsUpdate = true;
   }
 
