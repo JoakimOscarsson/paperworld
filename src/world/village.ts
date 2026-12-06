@@ -55,6 +55,13 @@ interface EventDef {
   when: (v: Village) => boolean;
 }
 
+/**
+ * The outings start only with this much daylight left (seconds, as the clock runs): a whole climb takes
+ * ~90 s, a ski outing ~60 s, and fetching and putting the gear away may run into the dusk.
+ */
+const CLIMB_NEEDS_S = 95;
+const SKI_NEEDS_S = 65;
+
 /** How far the shared ski outing has got: one is fetching the skis; handed over; on the loop. */
 export type SkiStage = 'off' | 'gather' | 'handed' | 'tour';
 
@@ -75,7 +82,36 @@ export class Village {
   private eventDefs: EventDef[] = [];
   private eventCheck = 0;
   /** Conditions the world knows (set each frame): daylight, snow, rain, night. */
-  readonly world = { day: 1, night: 0, rain: 0, snow: 0, overcast: 0 };
+  readonly world = { day: 1, night: 0, rain: 0, snow: 0, overcast: 0, hours: 14, daylightLeftS: Infinity };
+
+  /** Days gone by (counted at 2:00, when everyone is asleep), for each day's own bedtimes. */
+  private dayNo = 0;
+  private lastHours = -1;
+
+  /**
+   * Whether `who` is up and about now by the clock, 0 (asleep) .. 1, not by the sun: a dark winter evening
+   * is still spent outside, with a lantern. Awake about 16 h in winter (2/3 of the day) and up to 18 h at
+   * midsummer, around 14:00; each person's day is a little different (up to ±15% longer or shorter, a
+   * little earlier or later), so they do not always turn in together.
+   */
+  awake(who: object): number {
+    const i = Math.max(0, this.people.indexOf(who as Character));
+    const rand = (k: number) => {
+      const x = Math.sin(this.dayNo * 12.9898 + i * 78.233 + k * 37.719) * 43758.5453;
+      return (x - Math.floor(x)) * 2 - 1;
+    };
+    // the length of the day: from the year (longest at midsummer)
+    const summer = 0.5 + 0.5 * Math.sin(2 * Math.PI * (this.seasonT - 0.054));
+    const A = (16 + 2 * summer) * (1 + 0.15 * rand(1));
+    const mid = 14 + 0.6 * rand(2);
+    const h = ((this.world.hours - mid + 36) % 24) - 12;
+    return THREE.MathUtils.smoothstep(h, -A / 2 - 0.25, -A / 2 + 0.25) * (1 - THREE.MathUtils.smoothstep(h, A / 2 - 0.25, A / 2 + 0.25));
+  }
+
+  /** Whether anyone is up (for the dog). */
+  get anyoneAwake(): number {
+    return Math.max(...this.people.map((p) => this.awake(p)));
+  }
 
   /** Registers something that happens now and then. */
   addEvent(def: EventDef): void {
@@ -177,13 +213,20 @@ export class Village {
       chance: 0.15,
       span: 400,
       rest: 900,
-      when: (v) => v.peeks >= 3 && !!v.sites?.climbTree && v.world.day > 0.75 && v.world.rain < 0.1 && (v.snow?.mean ?? 0) < 0.002,
+      when: (v) =>
+        v.peeks >= 3 &&
+        !!v.sites?.climbTree &&
+        v.seasonT >= 0.125 &&
+        v.seasonT < 0.625 &&
+        v.world.daylightLeftS > CLIMB_NEEDS_S &&
+        v.world.rain < 0.1 &&
+        (v.snow?.mean ?? 0) < 0.002,
     });
     // thunderstorms now and then in heavy rain under an overcast sky
     this.addEvent({ name: 'storm', chance: 0.12, span: 70, rest: 240, when: (v) => v.world.overcast > 0.5 && v.world.rain > 0.35 && (v.snow?.mean ?? 0) < 0.003 });
     // skiing is an outing they take now and then when there is snow, not every time they go out
     // (the outing itself ends the event, when the skis are back by the door)
-    this.addEvent({ name: 'ski', chance: 0.08, span: 300, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.day > 0.6 && v.world.rain < 0.2 });
+    this.addEvent({ name: 'ski', chance: 0.15, span: 300, rest: 360, when: (v) => (v.snow?.mean ?? 0) > 0.005 && v.world.daylightLeftS > SKI_NEEDS_S && v.world.rain < 0.2 });
     this.dog = new Dog(this);
     this.stick.state = 'block';
     // prints in the snow: boots and paws
@@ -326,6 +369,10 @@ export class Village {
 
   update(dt: number, env: CharacterEnv, active: boolean, rise: number): void {
     if (!this.sites) return;
+    // a new day at 2:00
+    const h2 = (this.world.hours - 2 + 24) % 24;
+    if (this.lastHours >= 0 && h2 < this.lastHours - 12) this.dayNo++;
+    this.lastHours = h2;
     // everyone is solid for the others' limbs
     for (const a of this.agents) {
       const moving: SolidShape[] = [];

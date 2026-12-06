@@ -579,7 +579,10 @@ export class Character implements Agent {
 
   private score(env: CharacterEnv): Record<ActivityKind, number> {
     const n = this.needs;
+    // daylight (for the outings and looking over the edge), and whether he is up by the clock (for the rest:
+    // dark winter afternoons and evenings are spent outside too, with a lantern)
     const day = 1 - smooth(0.35, 0.6, env.night);
+    const up = this.village.awake(this);
     const dry = 1 - smooth(0.08, 0.3, env.rain);
     const evening = smooth(0.1, 0.3, env.night) * (1 - smooth(0.5, 0.7, env.night));
     const V = this.village;
@@ -590,16 +593,16 @@ export class Character implements Agent {
     const cur = this.activity?.kind;
     const s: Record<ActivityKind, number> = {
       // once in, he settles: stays until rested
-      home: (V.event('storm') ? 1.6 : 0) + (env.night > 0.55 ? 2 : 0) + (env.rain > 0.6 ? 1.4 : 0) + 0.05 + 1.5 * n.rest * n.rest + (othersOut ? 0.3 * n.rest : 0) + (this.indoors ? 0.9 * smooth(0.15, 0.45, n.rest) : 0),
+      home: (V.event('storm') ? 1.6 : 0) + 2.5 * (1 - up) + (env.rain > 0.6 ? 1.4 : 0) + 0.05 + 1.5 * n.rest * n.rest + (othersOut ? 0.3 * n.rest : 0) + (this.indoors ? 0.9 * smooth(0.15, 0.45, n.rest) : 0),
       shelter: env.rain > 0.15 ? 1 + env.rain : 0,
       fire: (0.1 + n.warmth + evening * 0.6 + (this.company() ? 0.3 * n.social : 0)) * dry * (cur === 'fire' || this.freeSeat() >= 0 ? 1 : 0),
-      chop: n.chores * day * dry * (V.free('chop', this) ? 1 : 0),
-      meadow: n.roam * day * dry * (1 - 0.3 * env.wind),
+      chop: n.chores * up * dry * (V.free('chop', this) ? 1 : 0),
+      meadow: n.roam * up * dry * (1 - 0.3 * env.wind),
       goto: this.gotoTarget || cur === 'goto' ? 5 : 0,
       fetch: 0,
       // company: a word with the other villager, a scratch for the dog, a stick thrown for it
-      talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * day * dry : 0,
-      pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
+      talk: cur === 'talk' ? 1 : this.talkable() ? n.social * 1.1 * up * dry : 0,
+      pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * up * dry * (1 - 0.6 * n.rest) : 0,
       // with snow on the ground, getting out means skiing rather than strolling
       // the outings they take together (skiing, climbing) come before everything else while they are on
       ski: cur === 'ski' ? OUTING : V.event('ski') && (V.snow?.mean ?? 0) > 0.005 && this.skiRole() ? OUTING * smooth(0.1, 0.4, day) * (1 - smooth(0.1, 0.4, env.rain)) : 0,
@@ -607,11 +610,11 @@ export class Character implements Agent {
       // bothers; in the evening, at night and in the cold they do
       peek: cur === 'peek' ? 1.5 : V.event('peek') && V.free('peek', this) && !V.people.some((o) => o !== this && o.activity?.kind === 'peek') ? 1.6 * day * dry : 0,
       climb: cur === 'climb' ? OUTING : V.event('climb') && this.climbRole() ? OUTING * smooth(0.1, 0.4, day) * smooth(0.1, 0.4, dry) : 0,
-      farm: cur === 'farm' ? 1.1 : this.farmRow() ? (0.3 + 0.75 * n.chores) * day * dry : 0,
-      water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * day * dry : 0,
+      farm: cur === 'farm' ? 1.1 : this.farmRow() ? (0.3 + 0.75 * n.chores) * up * dry : 0,
+      water: cur === 'water' ? 1.1 : this.sites?.well && this.sites.barrel && V.free('well', this) ? (0.1 + 0.9 * n.water * n.water) * up * dry : 0,
       tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,
-      forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * day * dry : 0,
-      play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * day * dry * (1 - 0.6 * n.rest) : 0,
+      forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * up * dry : 0,
+      play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * up * dry * (1 - 0.6 * n.rest) : 0,
     };
     if ((V.snow?.mean ?? 0) > 0.005 && cur !== 'meadow') s.meadow *= 0.4;
     // a cold fire is no place to warm up
@@ -626,7 +629,7 @@ export class Character implements Agent {
     // if it is lost, he takes the spare from the cabin when he next wants to chop
     const axe = this.tool.state;
     if (V.free('fetch', this)) {
-      if (axe === 'loose') s.fetch = Math.max(0.6, s.chop) * day * dry;
+      if (axe === 'loose') s.fetch = Math.max(0.6, s.chop) * up * dry;
       else if (axe === 'house') s.fetch = s.chop;
     }
     if (axe !== 'block' && !(axe === 'held' && this.tool.holder === this)) s.chop = 0;
@@ -658,7 +661,7 @@ export class Character implements Agent {
     // going in: see it through
     if ((cur?.kind === 'home' || cur?.kind === 'fetch') && (cur.phase === 'open' || cur.phase === 'enter' || cur.phase === 'close')) return;
     // playing with the dog: see the game through (it ends itself)
-    if (cur?.kind === 'play' && cur.phase === 'act' && !(env.rain > 0.3 || env.night > 0.5) && !this.village.event('ski') && !this.village.event('climb')) return;
+    if (cur?.kind === 'play' && cur.phase === 'act' && !(env.rain > 0.3 || this.village.awake(this) < 0.5) && !this.village.event('ski') && !this.village.event('climb')) return;
     let best: ActivityKind = 'home';
     for (const k of Object.keys(s) as ActivityKind[]) if (s[k] > s[best]) best = k;
     // a new debug destination while walking to the last one

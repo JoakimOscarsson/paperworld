@@ -34,7 +34,7 @@ const SAVE_EVERY_MS = 15000;
 const LIVE_UNSEEN_S = 60;
 
 /** A full day-night cycle takes this many seconds when the cycle runs. */
-const DAY_S = 90;
+const DAY_S = 240;
 const DAY_HOURS_PER_S = 24 / DAY_S;
 
 /**

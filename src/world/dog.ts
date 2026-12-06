@@ -618,9 +618,9 @@ export class Dog implements Agent {
     const out = V.people.filter((c) => !c.indoors && !c.exit);
     const down = V.people.find((c) => c.tumble && !c.indoors);
     const seated = V.people.find((c) => c.activity?.kind === 'fire' && c.activity.phase === 'act');
-    const night = env.night;
     const s: Record<DogActivity, number> = {
-      kennel: (V.event('storm') ? 2.5 : 0) + (night > 0.55 ? 2 : 0) + (env.rain > 0.35 ? 1.3 + env.rain : 0) + 1.3 * n.tired * n.tired + (out.length === 0 ? 0.7 : 0),
+      // it keeps their hours: to the kennel once they are all asleep
+      kennel: (V.event('storm') ? 2.5 : 0) + 2 * (1 - V.anyoneAwake) + (env.rain > 0.35 ? 1.3 + env.rain : 0) + 1.3 * n.tired * n.tired + (out.length === 0 ? 0.7 : 0),
       lie: 0.6 * n.tired + (seated ? 0.45 : 0),
       follow: out.length ? 0.25 + 0.7 * n.company : 0,
       wander: 0.35 + 0.2 * n.play,

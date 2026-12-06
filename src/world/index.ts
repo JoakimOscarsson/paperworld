@@ -23,7 +23,7 @@ import { Storm } from './storm';
 import { Fauna } from './fauna';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
-import { Sky } from './sky';
+import { Sky, sunDirection } from './sky';
 import { PaperTint } from './paper';
 import { Smoke, type SmokeSource } from './smoke';
 import { WorldSolids } from './solids';
@@ -472,6 +472,16 @@ export function createWorld(): World {
   }
 
   let fireAt: THREE.Vector3 | null = null;
+  /** The clock's speed (hours a second, measured), and the daylight left today in seconds at that speed. */
+  let hoursPerS = 0, lastHours = 14, daylightLeftS = Infinity, daylightAt = 0;
+  const sunTmp = new THREE.Vector3();
+  function daylightLeft(): number {
+    // full daylight (as the people count it): the sun a little above the horizon
+    let h = 0;
+    while (h < 24 && sunDirection(sky.hours + h, sunTmp, seasons.t).y > 0.03) h += 0.1;
+    if (h === 0) return 0;
+    return hoursPerS > 1e-4 ? h / hoursPerS : Infinity;
+  }
   /** How long the world has been folded away, and whether its life stopped meanwhile (see update). */
   let foldedFor = 0;
   let stale = false;
@@ -647,6 +657,7 @@ export function createWorld(): World {
       const notes: string[] = [];
       const people = ['peek', 'climb', 'ski'].includes(name);
       if (people && sky.night > 0.4) notes.push('they only go by day');
+      if (name === 'climb' && (seasons.t < 0.125 || seasons.t >= 0.625)) notes.push('(by itself, only from late spring to early autumn)');
       if (people && village.world.rain > 0.15) notes.push('not in the rain');
       if (name === 'ski' && snow.mean <= 0.005) notes.push('needs snow on the ground');
       if (name === 'climb' && snow.mean >= 0.002) notes.push('not with snow about');
@@ -745,7 +756,17 @@ export function createWorld(): World {
       // the life on the slab goes on as if it were open (folded, the slab is turned into the card, and they
       // would feel it as a 90° slope): up and the wind on the open slab, which sits unrotated in card space
       village.windVec.copy(windCard);
-      Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast });
+      // how fast the clock runs (the host drives it), and so how many seconds of daylight are left
+      if (dt > 0) {
+        const dh = ((((sky.hours - lastHours) % 24) + 36) % 24) - 12;
+        if (Math.abs(dh) < 2) hoursPerS += (dh / dt - hoursPerS) * Math.min(1, dt / 2);
+        lastHours = sky.hours;
+      }
+      if ((daylightAt -= dt) <= 0) {
+        daylightAt = 1;
+        daylightLeftS = daylightLeft();
+      }
+      Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast, hours: sky.hours, daylightLeftS });
       // they go on with their day while the world is folded (opened again, things have moved on)
       if (!dormant) village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
       villageShown.visible = p >= 0.97;

@@ -233,7 +233,7 @@ renderer.setAnimationLoop((now: number) => {
     card.rotation.z += Math.sin(t * 0.33) * 0.05;
     card.position.set(Math.sin(t * 0.6) * 0.03, Math.sin(t * 0.8 + 2) * 0.02, 0);
   }
-  if (cycle.checked) setTime((world.timeOfDay + (dt * 24) / 30) % 24);
+  if (cycle.checked) setTime((world.timeOfDay + (dt * 24) / 240) % 24);
   showSeason();
   // the scene's frame stands in for the real world (y up); the world wants real → card
   card.updateMatrixWorld();
