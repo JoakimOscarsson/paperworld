@@ -50,6 +50,13 @@ export class Outfit {
   private fresh = true;
   private tmp = new THREE.Vector3();
   private tmp2 = new THREE.Vector3();
+  /** scratch, so the simulation makes nothing new each frame */
+  private s1 = new THREE.Vector3();
+  private s2 = new THREE.Vector3();
+  private s3 = new THREE.Vector3();
+  private s4 = new THREE.Vector3();
+  private anchor = new THREE.Vector3();
+  private zAxis = new THREE.Vector3(0, 0, 1);
 
   constructor(private body: Body, private look: Look, private wear: Wardrobe) {
     const R = DIMS.HEAD_R;
@@ -130,12 +137,12 @@ export class Outfit {
     // the loop round the neck
     const neck = this.tmp.copy(b.neck).addScaledVector(spine, -0.035 * H);
     this.ring.position.copy(neck);
-    this.ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), spine);
+    this.ring.quaternion.setFromUnitVectors(this.zAxis, spine);
     const down = this.tmp2.copy(b.gravityUp).multiplyScalar(-G);
     for (let t = 0; t < 2; t++) {
       const T = this.tails[t];
       // hanging from the front of the loop, a little to one side
-      const anchor = new THREE.Vector3().copy(neck).addScaledVector(fwd, 0.06 * H).addScaledVector(right, (t ? 1 : -1) * 0.025 * H);
+      const anchor = this.anchor.copy(neck).addScaledVector(fwd, 0.06 * H).addScaledVector(right, (t ? 1 : -1) * 0.025 * H);
       if (this.fresh) {
         for (let i = 0; i < NODES; i++) {
           T.p[i].copy(anchor).addScaledVector(b.gravityUp, -SEG * i);
@@ -145,8 +152,8 @@ export class Outfit {
       // Verlet: inertia, gravity, the wind dragging it (relative to how it moves already)
       for (let i = 1; i < NODES; i++) {
         const p = T.p[i], prev = T.q[i];
-        const v = new THREE.Vector3().subVectors(p, prev).divideScalar(dt);
-        const drag = new THREE.Vector3().copy(wind).multiplyScalar(0.9 + 0.25 * Math.sin(i * 1.7 + performance.now() * 0.004 + t)).sub(v).multiplyScalar(1.6);
+        const v = this.s1.subVectors(p, prev).divideScalar(dt);
+        const drag = this.s2.copy(wind).multiplyScalar(0.9 + 0.25 * Math.sin(i * 1.7 + performance.now() * 0.004 + t)).sub(v).multiplyScalar(1.6);
         prev.copy(p);
         p.addScaledVector(v, dt * 0.985).addScaledVector(down, dt * dt).addScaledVector(drag, dt * dt);
       }
@@ -155,17 +162,17 @@ export class Outfit {
       for (let it = 0; it < 4; it++) {
         for (let i = 1; i < NODES; i++) {
           const a = T.p[i - 1], c = T.p[i];
-          const d = new THREE.Vector3().subVectors(c, a);
+          const d = this.s1.subVectors(c, a);
           const l = d.length() || 1e-9;
           c.copy(a).addScaledVector(d, SEG / l);
         }
         // out of his body: a capsule along the spine, a bit fuller than the chest
         for (let i = 1; i < NODES; i++) {
           const c = T.p[i];
-          const rel = new THREE.Vector3().subVectors(c, b.pelvis);
+          const rel = this.s1.subVectors(c, b.pelvis);
           const along = THREE.MathUtils.clamp(rel.dot(spine), 0, b.neck.distanceTo(b.pelvis));
-          const axis = new THREE.Vector3().copy(b.pelvis).addScaledVector(spine, along);
-          const off = new THREE.Vector3().subVectors(c, axis);
+          const axis = this.s3.copy(b.pelvis).addScaledVector(spine, along);
+          const off = this.s4.subVectors(c, axis);
           const r = 0.12 * H, dl = off.length();
           if (dl < r) c.copy(axis).addScaledVector(dl > 1e-6 ? off.divideScalar(dl) : fwd, r);
         }

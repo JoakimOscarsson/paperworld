@@ -57,6 +57,12 @@ const KEYS = {
   summerBloom: [0, 0.1, 1, 0.85, 0.25, 0, 0, 0] as K8,
 };
 
+const KEY_NAMES = Object.keys(KEYS) as (keyof typeof KEYS)[];
+/** The colour keyframes, parsed once. */
+const COLORS = Object.fromEntries(
+  KEY_NAMES.filter((k) => typeof KEYS[k][0] === 'string').map((k) => [k, (KEYS[k] as C8).map((c) => new THREE.Color(c))]),
+) as Record<string, THREE.Color[]>;
+
 export interface SeasonState {
   birchLeaf: number;
   birchTurn: number;
@@ -151,14 +157,15 @@ export class Seasons {
     const i0 = ((Math.floor(x) % 8) + 8) % 8, i1 = (i0 + 1) % 8;
     const f = ease(x - Math.floor(x));
     const S = this.state as unknown as Record<string, number | THREE.Color>;
-    for (const [k, v] of Object.entries(KEYS)) {
+    for (const k of KEY_NAMES) {
+      const v = KEYS[k];
       if (typeof v[0] === 'number') {
         const n = v as K8;
         S[k] = n[i0] + (n[i1] - n[i0]) * f;
       } else {
-        const c = v as C8;
+        const c = COLORS[k];
         const out = (S[k] as THREE.Color) ?? new THREE.Color();
-        S[k] = out.set(c[i0]).lerp(new THREE.Color(c[i1]), f);
+        S[k] = out.copy(c[i0]).lerp(c[i1], f);
       }
     }
     const s = this.state, u = this.u;
