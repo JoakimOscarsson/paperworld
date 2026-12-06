@@ -505,25 +505,31 @@ export function cherry(): Prop {
     const a = R() * 6.28, d = 0.012 + R() * 0.03, r = 0.027 + R() * 0.014;
     const c: [number, number, number, number] = [Math.cos(a) * d, 0.112 + R() * 0.035, Math.sin(a) * d, r];
     centres.push(c);
-    const g = new THREE.IcosahedronGeometry(1, 2);
-    // lumpy, not smooth balls
+    // a few big facets each, like the other trees' pads: lighter on top, darker underneath and from lump to lump
+    const g = mergeVertices(new THREE.IcosahedronGeometry(1, 1).deleteAttribute('normal').deleteAttribute('uv'));
     const p = g.attributes.position;
     for (let k = 0; k < p.count; k++) {
-      const v = new THREE.Vector3().fromBufferAttribute(p, k);
-      v.multiplyScalar(0.85 + 0.3 * Math.abs(Math.sin(v.x * 7.1 + i) * Math.cos(v.y * 6.3 + v.z * 5.7)));
-      p.setXYZ(k, v.x, v.y, v.z);
+      const j = 0.82 + 0.36 * R();
+      p.setXYZ(k, p.getX(k) * j, p.getY(k) * j, p.getZ(k) * j);
     }
-    g.computeVertexNormals();
-    lumps.push(g.scale(r, r * 0.8, r).translate(c[0], c[1], c[2]).toNonIndexed());
+    const flat = g.toNonIndexed().rotateY(R() * 6.28);
+    flat.computeVertexNormals();
+    const shade = 0.86 + 0.22 * R(), fp = flat.attributes.position;
+    const col = new Float32Array(fp.count * 3);
+    for (let k = 0; k < fp.count; k++) col.fill(shade * (0.9 + 0.2 * Math.max(-1, Math.min(1, fp.getY(k)))), k * 3, k * 3 + 3);
+    flat.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    lumps.push(flat.scale(r, r * 0.8, r).translate(c[0], c[1], c[2]));
   }
   const leafGeo = mergeGeometries(lumps)!;
   const blossomGeo = leafGeo.clone().translate(0, -0.125, 0).scale(1.05, 1.05, 1.05).translate(0, 0.125, 0);
   const leafMat = mat('#5d8a3e', { map: T.grass, roughness: 0.9 });
-  Object.assign(leafMat.userData, { season: 'cherry', leafCell: 420, porosity: 0.35, wetGloss: 0.7 });
+  Object.assign(leafMat.userData, { season: 'cherry', leafCell: 170, porosity: 0.35, wetGloss: 0.7 });
+  leafMat.vertexColors = true;
   const blossomMat = mat('#f4cbd8', { map: T.grass, roughness: 0.8 });
-  Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 460, porosity: 0.2 });
+  Object.assign(blossomMat.userData, { season: 'blossom', leafCell: 190, porosity: 0.2 });
+  blossomMat.vertexColors = true;
   const crown = new THREE.Group();
-  for (const [geo, m, kind, cell] of [[leafGeo, leafMat, 'cherry', 420], [blossomGeo, blossomMat, 'blossom', 460]] as const) {
+  for (const [geo, m, kind, cell] of [[leafGeo, leafMat, 'cherry', 170], [blossomGeo, blossomMat, 'blossom', 190]] as const) {
     const mesh = new THREE.Mesh(geo, m);
     mesh.castShadow = mesh.receiveShadow = true;
     const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -1031,14 +1037,25 @@ export function forest(): (Scatter & { kind: TreeKind })[] {
   return out;
 }
 
-/** A boulder: a lumpy ball, flat underneath (`detail` 2, or 1 for the light one). */
+/**
+ * A boulder: a block of stone broken along a few planes, flat underneath: big flat faces meeting in hard
+ * edges, like everything else here (`detail` 1, or 0 for the light one).
+ */
 function boulder(detail: number): THREE.BufferGeometry {
   const geo = mergeVertices(new THREE.IcosahedronGeometry(1, detail).deleteAttribute('normal').deleteAttribute('uv'));
   const pos = geo.attributes.position;
+  const R = rng(5 + detail);
+  // where it broke: planes that cut the ball's lumps off, most of them on its upper half
+  const cuts: [THREE.Vector3, number][] = [];
+  for (let i = 0; i < (detail ? 7 : 3); i++) cuts.push([new THREE.Vector3(R() - 0.5, R() * 0.9 - 0.15, R() - 0.5).normalize(), 0.62 + 0.26 * R()]);
+  const v = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const k = 1 + 0.18 * Math.sin(x * 3.1 + y * 1.7) * Math.cos(z * 2.3 - y) + 0.08 * Math.sin(x * 7 + z * 5);
-    pos.setXYZ(i, x * k, Math.max(y * k, -0.4), z * k);
+    v.fromBufferAttribute(pos, i).multiplyScalar(0.88 + 0.3 * R());
+    for (const [n, d] of cuts) {
+      const over = v.dot(n) - d;
+      if (over > 0) v.addScaledVector(n, -over);
+    }
+    pos.setXYZ(i, v.x, Math.max(v.y, -0.4), v.z);
   }
   geo.computeVertexNormals();
   // the stone's grain laid on each face from the side it mostly faces (a wrap round the whole rock tears
@@ -1108,7 +1125,7 @@ export function rocks(): Scatter {
     if (b.on > 0.05 || roll > b.talus * 1.6 + 0.05) continue;
     add(lx, lz, 0.018 + size * (0.025 + 0.07 * b.talus), 0.55 + W() * 0.15, W);
   }
-  return new Scatter([{ geo: boulder(2), lite: boulder(1), mat: mat('#ffffff', { map: T.stone, roughness: 0.95 }), shadow: true }], items, 0.15);
+  return new Scatter([{ geo: boulder(1), lite: boulder(0), mat: mat('#ffffff', { map: T.stone, roughness: 0.95 }), shadow: true }], items, 0.15);
 }
 
 /**
