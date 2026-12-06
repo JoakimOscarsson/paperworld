@@ -41,6 +41,7 @@ export const GRASS_SWAY: SwayParams = { flexGravity: 0.55, flexWind: 1.3, omega:
 
 const header = /* glsl */ `
 attribute vec3 aBend;
+attribute vec2 aBranch;
 uniform vec3 uWind;
 uniform float uTime;
 uniform float uFlutter;
@@ -67,6 +68,14 @@ vec3 base = vec3( 0.0 );
   float ft = uTime * uFreq * ( 0.75 + 0.5 * seed );
   vec3 flutter = ( dir * sin( ft + seed * 6.28 ) + side * 0.7 * sin( ft * 1.37 + seed * 3.1 ) ) * uFlutter * speed * t;
   vec3 d = ( aBend + flutter ) * k * hScale;
+  // limbs (trees.ts: weight 0 at the trunk .. 1 at the tip): each bobs and swings on its own in the
+  // wind, and lags behind the trunk's bending (so they swing out more when the card turns or a gust hits)
+  float bw = aBranch.y;
+  if ( bw > 0.0 ) {
+    float bt = uTime * uFreq * 0.55 + aBranch.x + seed * 6.28;
+    vec3 swingL = ( dir * ( 0.6 + 0.4 * sin( bt ) ) + side * 0.5 * sin( bt * 1.31 + 1.0 ) + vec3( 0.0, 0.45 * sin( bt * 1.7 + 2.0 ), 0.0 ) ) * speed * 0.09;
+    d += ( swingL + aBend * 0.5 ) * bw * bw * hScale;
+  }
   mvPosition.xyz += d;
   // keep the plant roughly its length as it bends
   mvPosition.y -= dot( d, d ) / max( 1e-4, 2.0 * hScale ) * t;
