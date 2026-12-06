@@ -328,6 +328,17 @@ export class Character implements Agent {
     this.think = 0;
   }
 
+  /** Back at home, doing nothing yet (after a long time unseen). */
+  goHome(): void {
+    this.activity = null;
+    this.route = null;
+    this.exit = null;
+    this.tumble = null;
+    this.climbing = false;
+    this.carryingRope = false;
+    this.indoors = true;
+  }
+
   /** Debug: walk to (x, z) and stand there a while. */
   goTo(x: number, z: number): void {
     this.gotoTarget = new THREE.Vector3(x, 0, z);

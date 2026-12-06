@@ -17,11 +17,17 @@ const ASPECT_LOCK_AT = 0.3;
  */
 const RELAYOUT_OVER = 0.025;
 const RELAYOUT_SAMPLES = 5;
-/** At most this much of the time the page was closed is lived through on load (the rest is summed up). */
+/**
+ * The time the page was closed is lived through on load up to this long (the world's own limit, see
+ * LIVE_UNSEEN_S in world/index.ts); away longer, only the clock and the year have gone on.
+ */
 const CATCH_UP_S = 60;
 
-/** Lets the page paint (the loading bar) between steps. */
-const breathe = () => new Promise<void>((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+/**
+ * Lets the page paint (the loading bar) between steps. A timeout, not an animation frame: a page loading in a
+ * background tab gets no frames and would wait until it is shown.
+ */
+const breathe = () => new Promise<void>((r) => setTimeout(r, 0));
 
 export class ArLayer {
   readonly canvas: HTMLCanvasElement;
@@ -68,19 +74,26 @@ export class ArLayer {
    * and renders the open world once off to the side to upload the geometry, textures and shadow maps.
    * `report` gets 0..1 as it goes; the page can paint between steps.
    */
-  async prepare(state: WorldState | null, report: (f: number) => void = () => {}): Promise<void> {
+  async prepare(state: WorldState | null, report: (f: number) => void = () => {}, hoursPerSecond = 0): Promise<void> {
     const W = this.world;
+    const awayS = state ? Math.max(0, (Date.now() - state.saved) / 1000) : 0;
     if (state) {
       try {
         W.loadState(state);
+        // the clock (when it runs by itself) and the year have gone on all the while
+        if (hoursPerSecond > 0 && state.hours !== undefined) {
+          W.setTimeOfDay(state.hours);
+          W.passTime(awayS * hoursPerSecond);
+        }
       } catch (e) {
         console.warn('saved world not restored', e);
       }
     }
     report(0.15);
     await breathe();
-    // the time it was away (up to a minute), at 30 steps a second, a slice at a time
-    const away = state ? Math.min(CATCH_UP_S, Math.max(2, (Date.now() - state.saved) / 1000)) : 2;
+    // the time it was away, lived through at 30 steps a second, a slice at a time; away longer than that,
+    // they are at home again (loadState) and a couple of seconds warm the code up
+    const away = awayS > CATCH_UP_S ? 2 : Math.max(2, awayS);
     const steps = Math.round(away * 30);
     for (let i = 0; i < steps; ) {
       const t0 = performance.now();

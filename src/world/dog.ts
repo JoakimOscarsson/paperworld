@@ -490,6 +490,14 @@ export class Dog implements Agent {
     this.sliding = false;
   }
 
+  /** Back in the kennel (after a long time unseen). */
+  goHome(): void {
+    this.indoors = true;
+    this.task = { kind: 'kennel', goal: null, t: 0, going: false, step: 'in' };
+    this.route = null;
+    this.sliding = false;
+  }
+
   /** What to keep of it across a reload or a new layout. */
   saveState(): DogState {
     return { indoors: this.indoors, x: this.body.pos.x, z: this.body.pos.z, heading: this.body.heading, needs: { ...this.needs } };

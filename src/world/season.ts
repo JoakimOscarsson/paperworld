@@ -146,6 +146,13 @@ export class Seasons {
     this.compute();
   }
 
+  /** `hours` go by at once (any number, unlike `update`'s small steps); `now` is the clock after. */
+  pass(hours: number, now: number): void {
+    this.t = (((this.t + hours / 24 / DAYS_PER_YEAR) % 1) + 1) % 1;
+    this.lastHours = now;
+    this.compute();
+  }
+
   set(t: number): void {
     this.t = ((t % 1) + 1) % 1;
     this.compute();

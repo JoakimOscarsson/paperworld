@@ -210,6 +210,26 @@ export class Village {
     if (s.dog) this.dog.loadState(s.dog);
   }
 
+  /**
+   * A long time has gone by unseen: everyone is at home (the dog in its kennel), the campfire has gone out
+   * and the tools are back in their place. What they were doing is forgotten; their needs, the events and
+   * the rest carry on.
+   */
+  settle(): void {
+    for (const p of this.people) p.goHome();
+    this.dog.goHome();
+    this.claims.clear();
+    this.climb.clear();
+    this.door = 0;
+    this.fuel = 0;
+    this.axe.state = 'block';
+    this.axe.holder = null;
+    this.stick.state = 'block';
+    this.stick.holder = null;
+    this.stickThrown = false;
+    this.poseThings(0);
+  }
+
   /** How much deep snow slows walking here (1: not at all). */
   wade(x: number, z: number): number {
     const d = this.snow ? this.snow.depthAt(x, z) : 0;

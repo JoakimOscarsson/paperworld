@@ -30,6 +30,8 @@ export interface ContentTarget {
 /** Where the world is kept between visits, and how often it is saved. */
 const STATE_KEY = 'rt-world-state';
 const SAVE_EVERY_MS = 15000;
+/** Longer than this away (a hidden tab), the world's life stood still: everyone starts from home. */
+const LIVE_UNSEEN_S = 60;
 
 /** A full day-night cycle takes this many seconds when the cycle runs. */
 const DAY_S = 90;
@@ -57,10 +59,19 @@ export class ContentHost {
 
   /** Call once per processed frame; `target` is null while nothing is tracked. */
   update(target: ContentTarget | null, time: number): void {
-    const dt = this.lastTime === null ? 0 : Math.min(0.1, Math.max(0, (time - this.lastTime) / 1000));
+    // real time since the last frame: long after a hidden tab (the frames stop), when the clock and the year
+    // still go on but the rest of the world stood still
+    const gap = this.lastTime === null ? 0 : Math.max(0, (time - this.lastTime) / 1000);
     this.lastTime = time;
-    if (this.cycle && dt > 0) {
-      this.hours = (this.hours + dt * DAY_HOURS_PER_S) % 24;
+    const W = this.layer?.world;
+    if (W && gap > LIVE_UNSEEN_S) W.settle();
+    if (this.cycle && gap > 0) {
+      const h = gap * DAY_HOURS_PER_S;
+      // a big jump: the world moves the clock and the season on together
+      if (W && h > 6) {
+        W.passTime(h);
+        this.hours = W.timeOfDay;
+      } else this.hours = (this.hours + h) % 24;
       this.onTimeOfDay?.(this.hours);
     }
     if (!this.layer) {
@@ -134,10 +145,16 @@ export class ContentHost {
       report(0.02);
       const { ArLayer } = await import('./ar/arLayer');
       report(0.1);
-      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      await new Promise((r) => setTimeout(r, 0));
       const layer = new ArLayer(this.stage);
       report(0.2);
-      await layer.prepare(this.readState(), (f) => report(0.2 + 0.8 * f));
+      const state = this.readState();
+      await layer.prepare(state, (f) => report(0.2 + 0.8 * f), this.cycle ? DAY_HOURS_PER_S : 0);
+      // with the day cycle on, the clock carries on from where it was (plus the time away)
+      if (this.cycle && state?.hours !== undefined) {
+        this.hours = layer.world.timeOfDay;
+        this.onTimeOfDay?.(this.hours);
+      }
       layer.world.setTimeOfDay(this.hours);
       layer.setVisible(this.visible);
       this.layer = layer;

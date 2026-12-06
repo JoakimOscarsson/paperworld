@@ -92,6 +92,14 @@ export interface World {
    */
   saveState(): WorldState;
   loadState(state: WorldState): void;
+  /**
+   * A long time has gone by unseen (more than a minute away): everyone is at home, the campfire is out. The
+   * world does this itself when it has been folded that long, and on `loadState` of an old save; a host calls
+   * it after a long gap it knows of (a hidden tab).
+   */
+  settle(): void;
+  /** Hours go by at once: the clock and the time of year move on (for time away; the rest stands still). */
+  passTime(hours: number): void;
   /** Advance animations. `dt` in seconds (hosts clamp it). */
   update(dt: number): void;
   dispose(): void;
@@ -108,4 +116,6 @@ export interface WorldState {
   field: { rows: string[]; progress: number[]; fromEnd: boolean[] };
   village: VillageState;
   snow: SnowState;
+  /** The clock when saved (a host running the day cycle carries on from it). */
+  hours?: number;
 }

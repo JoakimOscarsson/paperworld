@@ -73,6 +73,9 @@ interface Placed {
   inside: boolean;
 }
 
+/** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
+const LIVE_UNSEEN_S = 60;
+
 export function createWorld(): World {
   const root = new THREE.Group();
   root.name = 'world';
@@ -469,6 +472,9 @@ export function createWorld(): World {
   }
 
   let fireAt: THREE.Vector3 | null = null;
+  /** How long the world has been folded away, and whether its life stopped meanwhile (see update). */
+  let foldedFor = 0;
+  let stale = false;
   /** How hard it rains where they are (see update). */
   let rainFelt = 0;
   let aspect = 0;
@@ -531,7 +537,22 @@ export function createWorld(): World {
       field: { rows: [...field.rows], progress: [...field.progress], fromEnd: [...field.fromEnd] },
       village: village.saveState(),
       snow: snow.saveState(),
+      hours: sky.hours,
     };
+  }
+
+  /** A long time unseen: everyone home, the campfire out, the wild animals gone (see Village.settle). */
+  function settle(): void {
+    village.settle();
+    fauna.reset();
+  }
+
+  /** Hours go by at once: the clock and the time of year move on (the rest of the world does not). */
+  function passTime(hours: number): void {
+    if (!(hours > 0)) return;
+    sky.hours = (((sky.hours + hours) % 24) + 24) % 24;
+    seasons.pass(hours, sky.hours);
+    sky.year = seasons.t;
   }
 
   function loadState(s: WorldState): void {
@@ -551,6 +572,8 @@ export function createWorld(): World {
     village.loadState(s.village);
     village.fuel = Math.max(0, village.fuel - away / 240);
     if (s.snow) snow.loadState(s.snow);
+    // longer than the world lives on unseen: they are at home again, and the fire is out
+    if (away > LIVE_UNSEEN_S) settle();
   }
 
   function apply(p: number): void {
@@ -659,6 +682,8 @@ export function createWorld(): World {
     },
     saveState,
     loadState,
+    settle,
+    passTime,
     setSeason(t) {
       seasons.set(t);
       sky.year = seasons.t;
@@ -675,6 +700,15 @@ export function createWorld(): World {
       time += dt;
       if (open) progress = Math.min(1, progress + dt / OPEN_S);
       else progress = Math.max(0, progress - dt / CLOSE_S);
+      // folded away for long, the life on the slab stops (only the clock and the year go on); opened again,
+      // they start from home
+      foldedFor = (pinned ?? progress) === 0 ? foldedFor + dt : 0;
+      const dormant = foldedFor > LIVE_UNSEEN_S;
+      if (dormant) stale = true;
+      else if (stale) {
+        stale = false;
+        settle();
+      }
       seasons.update(sky.hours);
       sky.snowGlow = Math.min(1, snow.mean / 0.006) * 0.8 + 0.2 * snow.props.value;
       sky.year = seasons.t;
@@ -713,7 +747,7 @@ export function createWorld(): World {
       village.windVec.copy(windCard);
       Object.assign(village.world, { day: 1 - sky.night, night: sky.night, rain: rainFelt, snow: snow.mean, overcast: clouds.overcast });
       // they go on with their day while the world is folded (opened again, things have moved on)
-      village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
+      if (!dormant) village.update(dt, { night: sky.night, rain: rainFelt * (1 - 0.75 * snowing), wind: wind.strength, up: sky.up }, true, bridge.rise);
       villageShown.visible = p >= 0.97;
       if (p < 0.97) for (const l of village.lights.children) (l as THREE.PointLight).intensity = 0;
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
@@ -723,7 +757,7 @@ export function createWorld(): World {
       rain.snow = snowy;
       const melt = THREE.MathUtils.clamp((0.5 - cold) * 3, 0, 1);
       const fallen = rainFelt;
-      snow.update(dt, { fall: fallen * snowy, melt, sun, wind: windCard, windStrength: wind.strength, fires: fireAt && village.fireLevel > 0.1 ? [fireAt] : [] });
+      if (!dormant) snow.update(dt, { fall: fallen * snowy, melt, sun, wind: windCard, windStrength: wind.strength, fires: fireAt && village.fireLevel > 0.1 ? [fireAt] : [] });
       // melting snow wets the ground
       const wetFrom = fallen * (1 - snowy) + (melt > 0 && snow.mean > 0.001 ? 0.4 : 0) + (melt > 0 && snow.props.value > 0.05 ? 0.3 : 0);
       wetness.update(dt, wetFrom, sun, wind.strength);
@@ -745,7 +779,7 @@ export function createWorld(): World {
       );
       flowers.object.visible = bushes.object.visible = leaves.object.visible = p > 0.5;
       fauna.object.visible = p >= 0.97;
-      fauna.update(dt, {
+      if (!dormant) fauna.update(dt, {
           nav: village.nav,
           width: bridge.width,
           depth: DEPTH,
