@@ -77,8 +77,8 @@ const M = {
   door: mat('#4f3c2b', { map: T.wood, tile: 12 }),
   // roofs are boards, each its own shade (roofSlope)
   roof: mat('#5f544b'),
-  roof2: mat('#6a5d51'),
-  roof3: mat('#534943'),
+  roof2: mat('#675b50'),
+  roof3: mat('#574d45'),
   roofDark: mat('#3a332e'),
   stone: mat('#8d8880', { map: T.stone, tile: 12 }),
   stone2: mat('#77736c', { map: T.stone, tile: 12 }),
@@ -95,26 +95,29 @@ const M = {
 const roofR = rng(19);
 /**
  * One slope of a roof, in the frame it lies in: x across it (`w` wide), z down it (`len` long, the eave at
- * z = `down` · len / 2), y out of it. Courses of boards, each lapping over the course below with its lower
- * end tipped up, every board its own width, length and shade: the roof has the same chunky make as the walls
- * under it, and its courses catch the light and throw their small shadows.
+ * z = `down` · len / 2), y out of it. Wooden shingles: small, thin, many. Each course shows about half the
+ * length of its shingles (the rest is under the course above), sits half a shingle across from the one below
+ * so the joints never line up, and ends in a slightly ragged line; every shingle has its own width and one of
+ * three close shades. What reads is the fine stepped texture of the courses, not single pieces.
  */
-function roofSlope(b: Builder, w: number, len: number, th: number, down: number): void {
-  const cl = len / Math.max(2, Math.round(len / Math.min(0.024, Math.max(0.011, len / 3))));
-  const courses = Math.round(len / cl);
-  const across = Math.max(2, Math.round(w / Math.min(0.034, Math.max(0.012, w / 5))));
-  // (a dark sheet under them, so no gap between boards shows through)
-  b.add(box(w * 0.985, th * 0.4, len * 0.985), M.roofDark, xf([0, -th * 0.3, 0]));
+function roofSlope(b: Builder, w: number, len: number, _th: number, down: number): void {
+  const show = len / Math.max(3, Math.round(len / Math.min(0.0125, len / 3)));
+  const courses = Math.round(len / show);
+  const wide = Math.min(0.017, w / 4), thick = show * 0.16;
+  // (a dark sheet under them, so no gap between shingles shows through)
+  b.add(box(w * 0.99, thick, len * 0.99), M.roofDark, xf([0, -thick * 0.5, 0]));
   for (let i = 0; i < courses; i++) {
-    const zc = down * (-len / 2 + (i + 0.5) * cl);
-    const ws = Array.from({ length: across }, () => 0.7 + 0.6 * roofR());
-    const sum = ws.reduce((a, c) => a + c, 0);
-    let x = -w / 2;
-    for (const k of ws) {
-      const bw = (k / sum) * w, extra = roofR() * 0.22 * cl, l = cl * 1.28 + extra;
-      const m = [M.roof, M.roof2, M.roof3][Math.floor(roofR() * 3)];
-      b.add(box(Math.max(0.002, bw - 0.0012), th * 0.75, l), m, xf([x + bw / 2, th * 0.45, zc + down * (extra / 2 - cl * 0.06)], [-down * 0.085, 0, 0]));
+    // from the eave up, so each course lies on the one below it
+    const zc = down * (len / 2 - (i + 0.5) * show);
+    let x = -w / 2 - (i % 2 ? wide * 0.5 : 0) - roofR() * wide * 0.3;
+    while (x < w / 2) {
+      const bw = wide * (0.7 + 0.6 * roofR()), x0 = Math.max(x, -w / 2), x1 = Math.min(x + bw, w / 2);
       x += bw;
+      if (x1 - x0 < wide * 0.25) continue;
+      const ragged = (roofR() - 0.5) * 0.3 * show, l = show * 1.9;
+      const m = [M.roof, M.roof2, M.roof3][Math.floor(roofR() * 3)];
+      // its lower end out over the course below, its upper end under the course above
+      b.add(box(x1 - x0 - 0.0006, thick, l), m, xf([(x0 + x1) / 2, thick * 0.9, zc - down * (l / 2 - show / 2 - ragged)], [-down * 0.11, 0, 0]));
     }
   }
 }
