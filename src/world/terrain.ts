@@ -13,7 +13,6 @@
  * block, the frame, the chains, the clouds and rain) are in card units.
  */
 import * as THREE from 'three';
-import { GROUND, STYLE, UNIFIED } from './style';
 import { clamp01 } from './anim';
 import { textures } from './textures';
 
@@ -462,10 +461,8 @@ function groundMaterial(): THREE.MeshStandardMaterial {
   const T = textures().ground;
   const m = new THREE.MeshStandardMaterial({ roughness: 0.95, map: T.pack, normalMap: T.normal });
   m.normalScale.set(0.7, 0.7);
-  // (mock-up, style.ts) faceted: no relief, hardly any grain, and the wide variation in a few flat steps like painted patches
-  const painted = STYLE === 'faceted';
-  const clean = STYLE === 'luminous';
-  if (painted || clean) m.normalScale.set(0, 0);
+  // no relief, hardly any grain, and the wide variation in a few flat steps, like painted patches
+  m.normalScale.set(0, 0);
   Object.assign(m.userData, { wetGroup: 'ground', porosity: 0.85, season: 'ground' });
   m.onBeforeCompile = (shader) => {
     shader.uniforms.uGroundTime = groundTime;
@@ -484,10 +481,12 @@ function groundMaterial(): THREE.MeshStandardMaterial {
 		float rag = ( gFine.b - 0.5 ) * 0.3 + ( gWide.b - 0.5 ) * 0.55;
 		groundBare = smoothstep( 0.4, 0.56, vBare.a * 1.2 - 0.1 + rag );
 		groundWater = smoothstep( 0.45, 0.55, vWater + rag * 0.4 );
-		${painted ? 'gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.12 ); gWide.r = floor( gWide.r * 4.0 + 0.5 ) / 4.0; gWide.g = floor( gWide.g * 3.0 + 0.5 ) / 3.0;' : ''}
-		${clean ? 'gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.04 ); gWide.rg = mix( vec2( 0.5 ), gWide.rg, 0.6 );' : ''}
-		vec3 grassC = vGrass * ( 0.42 + 1.0 * gFine.r ) * ( 0.78 + 0.44 * gWide.r )${clean ? ' * vec3( 0.92, 1.22, 0.55 )' : ''};
-		${UNIFIED ? 'grassC = mix( vec3( dot( grassC, vec3( 0.3, 0.59, 0.11 ) ) ), grassC, 0.72 ) * 0.74;' : ''}
+		gFine.rg = mix( vec2( 0.5 ), gFine.rg, 0.12 );
+		gWide.r = floor( gWide.r * 4.0 + 0.5 ) / 4.0;
+		gWide.g = floor( gWide.g * 3.0 + 0.5 ) / 3.0;
+		vec3 grassC = vGrass * ( 0.42 + 1.0 * gFine.r ) * ( 0.78 + 0.44 * gWide.r );
+		// (darker and greyer than its own colours, towards the trees' and the buildings')
+		grassC = mix( vec3( dot( grassC, vec3( 0.3, 0.59, 0.11 ) ) ), grassC, 0.72 ) * 0.74;
 		grassC *= mix( vec3( 1.1, 1.0, 0.78 ), vec3( 0.92, 1.0, 1.06 ), gFine.a * 0.6 + gWide.a * 0.4 );
 		vec3 bareC = vBare.rgb * ( 0.36 + 0.95 * gFine.g ) * ( 0.85 + 0.3 * gWide.g );
 		// worn edges: the grass thins out and yellows towards bare ground
@@ -601,7 +600,7 @@ export class Land {
     const Z = (j: number) => (D * j) / nz;
     const hs = new Float32Array((nx + 1) * (nz + 1));
     this.grid = { hs, nx, nz, w: W, d: D };
-    // (mock-up `&ground`: the heights as a texture, for what blends into the ground, groundBlend.ts)
+    // (the heights as a texture, for what blends into the ground, groundBlend.ts)
     groundHeight.value?.dispose();
     const ht = new THREE.DataTexture(hs, nx + 1, nz + 1, THREE.RedFormat, THREE.FloatType);
     ht.magFilter = ht.minFilter = THREE.LinearFilter;
@@ -707,7 +706,7 @@ export class Land {
       const rot = round ? 0 : t.rot ?? 0;
       const c = Math.cos(rot), sn = Math.sin(rot);
       // small things shade less: a trunk a little, a house deeply
-      const depth = Math.min(0.6, 0.3 + size * 4) * (GROUND ? 1.3 : 1);
+      const depth = Math.min(0.6, 0.3 + size * 4) * 1.3;
       const i0 = Math.max(0, Math.floor((t.x - ext + w / 2) / dx)), i1 = Math.min(nx, Math.ceil((t.x + ext + w / 2) / dx));
       const j0 = Math.max(0, Math.floor((t.z - ext) / dz)), j1 = Math.min(nz, Math.ceil((t.z + ext) / dz));
       for (let j = j0; j <= j1; j++) {
@@ -729,7 +728,7 @@ export class Land {
   }
 
   /**
-   * (Mock-up `&ground`.) The ground takes on what stands on it (slab space): needle litter under conifers,
+   * The ground takes on what stands on it (slab space): needle litter under conifers,
    * a little shade-thinned grass under birches, moss at the foot of rocks, worn earth where people stand,
    * a bare strip along foundations, chips round the chopping block.
    */
@@ -798,7 +797,7 @@ export class Land {
     const { nx, nz } = this.grid, n = (nx + 1) * (nz + 1);
     const data = new Uint8Array(n * 4);
     // (as the shader draws it, about: the texture's mean and, in the unified palette, its dulling)
-    const k = UNIFIED ? 0.7 : 0.92;
+    const k = 0.7;
     for (let i = 0; i < n; i++) {
       const a = Math.min(1, b[i * 4 + 3] * 1.2);
       for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.min(255, 255 * k * (g[i * 3 + c] * (1 - a) + b[i * 4 + c] * a));

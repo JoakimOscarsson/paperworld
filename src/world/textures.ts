@@ -3,7 +3,6 @@
  * the texture only adds grain; that keeps one palette across wood, stone, soil and grass.
  */
 import * as THREE from 'three';
-import { STYLE } from './style';
 
 function hash(x: number, y: number, seed: number): number {
   let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(seed, 1442695041);
@@ -94,12 +93,12 @@ function make(size: number, px: (u: number, v: number) => Texel, relief = 0): TH
       hgt[y * size + x] = h;
     }
   }
-  if (STYLE === 'faceted' || STYLE === 'luminous') {
+  {
     // nearly flat colour: what grain is left is a hint, and nothing catches the light
     let mean = 0;
     for (let k = 0; k < col.length; k += 4) mean += col[k] + col[k + 1] + col[k + 2];
     mean /= (col.length / 4) * 3;
-    for (let k = 0; k < col.length; k += 4) for (let c = 0; c < 3; c++) col[k + c] = mean + (col[k + c] - mean) * (STYLE === 'luminous' ? 0.1 : 0.3);
+    for (let k = 0; k < col.length; k += 4) for (let c = 0; c < 3; c++) col[k + c] = mean + (col[k + c] - mean) * 0.3;
     relief = 0;
   }
   const t = canvas(col, true);

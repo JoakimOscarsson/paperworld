@@ -1,5 +1,5 @@
 /**
- * (Mock-up `&ground`, style.ts.) Things blend into the ground they stand in.
+ * Things blend into the ground they stand in.
  *
  * Where a wall, a trunk or a rock meets the ground there is otherwise one clean line with the thing's own
  * colour on one side and the ground's on the other. Here the lowest part of everything on the land takes the
@@ -8,7 +8,7 @@
  * pixels fade by that.
  */
 import * as THREE from 'three';
-import { BOUNCE, lively } from './style';
+import { lively } from './style';
 
 export class GroundBlend {
   /** Scene → slab space (the land layer's inverse world matrix), refreshed before each render. */
@@ -20,7 +20,7 @@ export class GroundBlend {
   private uniforms: Record<string, { value: unknown }>;
 
   /** `height`: the terrain's heights as a texture; `rect`: the slab's (width, depth) in land units. */
-  /** (`&bounce`.) The sun's light reaching level ground (colour × strength, linear): what the ground has to throw back. */
+  /** The sun's light reaching level ground (colour × strength, linear): what the ground has to throw back. */
   readonly sun = new THREE.Vector3();
 
   constructor(height: { value: THREE.Texture | null }, rect: { value: THREE.Vector2 }, colour: { value: THREE.Texture | null }) {
@@ -58,7 +58,7 @@ export class GroundBlend {
 		vec3 gbP = ( uGbToSlab * worldPosition ).xyz;
 		vec2 gbUv = clamp( vec2( gbP.x / uGbRect.x + 0.5, gbP.z / uGbRect.y ), 0.0, 1.0 );
 		vGb = vec3( gbP.x, gbP.y - texture2D( uGbHeight, gbUv ).r, gbP.z );
-		${BOUNCE ? 'vGbGround = texture2D( uGbGround, gbUv ).rgb;' : ''}
+		vGbGround = texture2D( uGbGround, gbUv ).rgb;
 	}
 #endif`,
         );
@@ -81,13 +81,12 @@ void main() {`,
 		float gbN = gbNoise( ( vGb.xz + vGb.y * 0.7 ) * 85.0 ), gbN2 = gbNoise( vGb.xz * 23.0 + 7.0 );
 		// up to a finger's height, higher here and lower there
 		float gbT = ( 1.0 - smoothstep( 0.001, 0.007 + 0.016 * gbN2, vGb.y + ( gbN - 0.5 ) * 0.008 ) ) * uGbK * step( - 0.012, vGb.y );
-		vec3 gbBase = ${BOUNCE ? 'vGbGround' : 'uGbColor'};
+		vec3 gbBase = vGbGround;
 		vec3 gbC = mix( gbBase, gbBase * vec3( 1.25, 0.95, 0.8 ), gbN );
 		diffuseColor.rgb = mix( diffuseColor.rgb, gbC, 0.88 * gbT );
 	}`,
         );
-      if (BOUNCE)
-        shader.fragmentShader = shader.fragmentShader.replace(
+      shader.fragmentShader = shader.fragmentShader.replace(
           '#include <lights_fragment_end>',
           `#include <lights_fragment_end>
 #if NUM_HEMI_LIGHTS > 0
@@ -108,7 +107,7 @@ void main() {`,
 }
 
 /**
- * (`&bounce`.) What the sun lights directly is a little warmer and more vivid, what it does not a little
+ * What the sun lights directly is a little warmer and more vivid, what it does not a little
  * cooler and duller: every standard material under `root` works out how much of its light is the sun's and
  * grades its colour by that.
  */

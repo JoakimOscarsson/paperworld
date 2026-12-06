@@ -34,7 +34,7 @@ import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
 import { GroundBlend, sunAndShade } from './groundBlend';
-import { BOUNCE, GRASS, GROUND, STYLE, UNIFIED, lively } from './style';
+import { lively } from './style';
 import { groundColour, groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -142,9 +142,9 @@ export function createWorld(): World {
   const minZoomFor = (a: number) => minZoom(bridge.widthFor(a));
   const trees = forest();
   const stones = rocks();
-  // (mock-up `&ground`) what tall grass grows up against: buildings, the well, bare trunks, stones
+  // what tall grass grows up against: buildings, the well, bare trunks, stones
   const fringe: Fringe[] = [];
-  if (GROUND) {
+  {
     // (a building's box is its roof's outline: the walls are well inside the eaves)
     for (const i of [0, 1, 3, 4, 8]) fringe.push(landBox(placed[i], i < 2 ? -0.042 : -0.004));
     fringe.push({ lx: SITES.well.x, lz: SITES.well.z, r: 0.016 }, { lx: SITES.cherry.x, lz: SITES.cherry.z, r: 0.009 });
@@ -152,8 +152,8 @@ export function createWorld(): World {
     for (const it of stones.all) if (Math.abs(it.lx) < 1.4 && it.s[0] > 0.012) fringe.push({ lx: it.lx, lz: it.lz, r: Math.max(it.s[0], it.s[2]) * 0.8 });
   }
   const grass = tufts(fringe);
-  const lawn = GROUND && GRASS !== 'lawn' ? turf() : null;
-  const scatters: Scatter[] = [...trees, stones, cliff(), grass, ...(lawn ? [lawn] : [])];
+  const lawn = turf();
+  const scatters: Scatter[] = [...trees, stones, cliff(), grass, lawn];
 
   // ── trees and grass bend under gravity and in the wind (see sway.ts); wind also carries the smoke
   const treeSway = new Sway(TREE_SWAY);
@@ -171,7 +171,7 @@ export function createWorld(): World {
     crown.customDepthMaterial = depth;
   }
   grassSway.apply(grass);
-  if (lawn) grassSway.apply(lawn);
+  grassSway.apply(lawn);
   const wind = new Wind();
   /** Gravity, wind and light as seen from the bridge surface, where the props and plants live. */
   const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3(), season: seasons.state, fire: 1 };
@@ -216,7 +216,7 @@ export function createWorld(): World {
   const wetness = new Wetness();
   // the fire's and the lanterns' light, added by the materials themselves (glow.ts)
   const glow = new GlowLights();
-  // (mock-up `&ground`) things blend into the ground they stand in
+  // things blend into the ground they stand in (groundBlend.ts)
   const groundBlend = new GroundBlend(groundHeight, groundRect, groundColour);
   shadowSync.onBeforeRender = (_r, _s, camera) => {
     groundBlend.toSlab.copy(bridge.ground.matrixWorld).invert();
@@ -357,7 +357,7 @@ export function createWorld(): World {
     bushes.layout(bushAt);
     // the ground is shaded under and round what stands on it
     bridge.land.shade(obstacles);
-    if (GROUND) {
+    {
       const dress: Dress[] = [];
       scatters.forEach((sc) => {
         if (sc === grass || sc === lawn) return;
@@ -383,7 +383,7 @@ export function createWorld(): World {
       spot(placed[1], 0, 0.1, 0.032, 'wear'); // at the foot of the storehouse's ladder
       bridge.land.dress(dress);
     }
-    if (BOUNCE) bridge.land.bakeColour();
+    bridge.land.bakeColour();
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -745,16 +745,14 @@ export function createWorld(): World {
     // paper-coloured while folded; the real colours come in as it swings out
     paper.mix.value = 1 - smooth(0, 0.22, p);
     paper.grade.set(sky.grade.r, sky.grade.g, sky.grade.b);
-    // (the grade is white at midday and furthest from it when the sun is on the horizon)
-    paper.vivid.value = 1 + (UNIFIED ? 0 : STYLE === 'luminous' ? 0.4 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
     groundShade.value = smooth(0.6, 0.95, p);
     paper.lift.value = 1 + 0.6 * sky.lift;
-    groundBlend.k.value = GROUND ? smooth(0.85, 1, p) : 0;
+    groundBlend.k.value = smooth(0.85, 1, p);
     groundBlend.sun.set(sky.light.color.r, sky.light.color.g, sky.light.color.b).multiplyScalar(sky.light.intensity * sky.sunOnGround * smooth(0.85, 1, p));
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
-    hazeC.copy(sky.hemi.color).lerp(WHITE, STYLE === 'luminous' ? 0.25 : 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
+    hazeC.copy(sky.hemi.color).lerp(WHITE, 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
-    paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * ((STYLE === 'luminous' ? 0.42 : 0.24) + 0.12 * clouds.overcast + 0.1 * sky.cover + 0.25 * rainFelt));
+    paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * (0.24 + 0.12 * clouds.overcast + 0.1 * sky.cover + 0.25 * rainFelt));
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
@@ -783,8 +781,8 @@ export function createWorld(): World {
     const n = mesh.geometry.attributes.position?.count ?? 0;
     mesh.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3).fill(1), 3));
   });
-  if (GROUND || BOUNCE) groundBlend.apply(bridge.ground);
-  if (BOUNCE) sunAndShade(root);
+  groundBlend.apply(bridge.ground);
+  sunAndShade(root);
   glow.apply(root);
   paper.apply(root);
   cloudShadows.apply(root);
@@ -927,8 +925,8 @@ export function createWorld(): World {
       sky.update(dt);
       groundTime.value = (groundTime.value + dt) % 3600;
       groundWet.value = wetness.ground.value;
-      // (mock-up `&bounce`) lively at midsummer, muted in midwinter and under a closed sky
-      lively.value = BOUNCE ? Math.max(0, Math.min(1, 0.55 + 0.45 * Math.cos(2 * Math.PI * (seasons.t - 0.3)))) * (1 - 0.8 * Math.max(sky.cover, 0.6 * clouds.overcast)) : 1;
+      // lively at midsummer, muted in midwinter and under a closed sky
+      lively.value = Math.max(0, Math.min(1, 0.55 + 0.45 * Math.cos(2 * Math.PI * (seasons.t - 0.3)))) * (1 - 0.8 * Math.max(sky.cover, 0.6 * clouds.overcast));
       updateEnv(dt);
       const p = pinned ?? progress;
       apply(p);

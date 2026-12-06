@@ -9,7 +9,6 @@ import { easeOutBack, segment } from './anim';
 import { Builder, box, cyl, mat, rng, xf } from './build';
 import { BLUFF, LAND, LAND_WIDTH, SITES, STREAM, bluffAt, cliffZ, ground, pathDist, streamDist, streamX, wildness, woods, type View } from './terrain';
 import { textures } from './textures';
-import { GROUND } from './style';
 import type { SeasonState } from './season';
 import { birchTree, birchTreeLite, pineTree, pineTreeLite, spruceTree, spruceTreeLite, type TreeGeo } from './trees';
 
@@ -1035,7 +1034,7 @@ export function rocks(): Scatter {
   const greys = GREYS;
   const items: ScatterItem[] = [];
   const add = (lx: number, lz: number, size: number, appearAt: number, R0 = R) =>
-    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: GROUND ? 0.28 + 0.3 * hash2(lz, lx) : 0.3, color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
+    items.push({ lx, lz, rot: R0() * 6.28, s: [size * (1 + R0() * 0.5), size * 0.6, size], r: size * 1.3, appearAt, sink: 0.28 + 0.3 * hash2(lz, lx), color: greys[Math.floor(R0() * 4)], minZoom: Math.min(1, ROCK_SPECK / size) });
   // the outcrop
   for (let i = 0; i < 10; i++) add(SITES.outcrop.x + (R() - 0.5) * 0.22, SITES.outcrop.z + (R() - 0.5) * 0.2, 0.03 + R() * 0.04, 0.5 + R() * 0.08);
   // boulders in the meadow
@@ -1130,7 +1129,7 @@ export function cliff(): Scatter {
  * darkens the foot of the blades) instead of flashing with every blade's own facing.
  */
 /**
- * (Mock-up `&ground`.) The meadow's own short grass: very many small blades over the ground people keep to,
+ * The meadow's own short grass: very many small blades over the ground people keep to,
  * so the ground has some body and the foot of things stands in it. None on the path or trodden earth. They do
  * not sway (too many for a spring each, and too short to show it).
  */
@@ -1227,10 +1226,10 @@ export function tufts(fringe: Fringe[] = []): Scatter {
     items.push({ lx, lz, rot: R0() * 6.28, s: [h * 0.9, h, h * 0.9], r: 0.01, appearAt: 0.58 + R0() * 0.2, sink: 0.1, color: greens[Math.floor(R0() * 4)], minZoom: Math.sqrt(hash2(lx, lz)) * 0.98 });
   for (let t = 0; items.length < MANY && t < MANY * 9; t++) {
     const lx = (R() - 0.5) * 2.4, lz = -0.3 + R() * 0.95;
-    // (mock-up `&ground`, K: no cleared rings round things, only what is under them)
-    const K = GROUND ? 0.55 : 1;
-    if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) || near(lx, lz, SITES.store, GROUND ? 0 : 0.08)) continue;
-    if (Math.abs(lx) < (GROUND ? 0.175 : 0.19) && Math.abs(lz) < (GROUND ? 0.128 : 0.15)) continue; // under the cabin
+    // (K: no cleared rings round things, only what is under them)
+    const K = 0.55;
+    if (pathDist(lx, lz) < 0.035 || near(lx, lz, SITES.fire, 0.09) ) continue;
+    if (Math.abs(lx) < 0.175 && Math.abs(lz) < 0.128) continue; // under the cabin
     if (near(lx, lz, SITES.woodpile, 0.06 * K) || near(lx, lz, SITES.door, 0.06) || near(lx, lz, SITES.well, 0.045 * K) || near(lx, lz, SITES.barrel, 0.03 * K) || near(lx, lz, SITES.mill, 0.05 * K)) continue;
     if (Math.abs(lx - SITES.field.x) < 0.11 && Math.abs(lz - SITES.field.z) < 0.08) continue; // the field
     if (ground(lx, lz).h > 0.11 && R() < 0.6) continue; // sparser on the ridge, where the trees are

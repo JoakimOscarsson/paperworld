@@ -7,25 +7,11 @@
  */
 import * as THREE from 'three';
 import { smooth } from './terrain';
-import { BOUNCE, LIGHT, STYLE, UNIFIED, PLAIN } from './style';
 
-/** (Mock-ups, style.ts.) More sun against less of the light that reaches everywhere: sides in shade are darker. */
-const CONTRAST =
-  LIGHT === 3
-    ? { sun: 1.8, fill: 0.1, bounce: 0.45, hemi: 0.78 }
-    : LIGHT
-      ? { sun: 1.45, fill: 0.26, bounce: 0.6, hemi: 0.9 }
-      : PLAIN
-        ? { sun: 1, fill: 1, bounce: 1, hemi: 1 }
-        : STYLE === 'luminous'
-          ? { sun: 1.12, fill: 0.45, bounce: 1, hemi: 1 }
-          : { sun: 1.18, fill: 0.5, bounce: 0.75, hemi: 1 };
-/** (`luminous`.) Warm sun against blue shade, by day. */
-const LUM = UNIFIED
-  ? { sun: new THREE.Color('#ffdfae'), sky: new THREE.Color('#a4bfe6'), ground: new THREE.Color('#8f8a70') }
-  : STYLE === 'luminous'
-    ? { sun: new THREE.Color('#ffe7a8'), sky: new THREE.Color('#86b8ff'), ground: new THREE.Color('#7f9c3c') }
-    : null;
+/** A strong sun against little of the light that reaches everywhere: sides in shade are clearly darker. */
+const CONTRAST = { sun: 1.45, fill: 0.26, bounce: 0.6, hemi: 0.9 };
+/** By day: a warm sun, a cool sky, and what the land throws back. */
+const LUM = { sun: new THREE.Color('#ffdfae'), sky: new THREE.Color('#a4bfe6'), ground: new THREE.Color('#8f8a70') };
 
 /** Smoothing time constant for the orientation (s): hides pose jitter, reads as the light settling. */
 const SMOOTH_S = 0.08;
@@ -154,13 +140,6 @@ export class Sky {
     l.shadow.mapSize.set(2048, 2048);
     l.shadow.bias = -0.0006;
     l.shadow.normalBias = 0.008;
-    if (LIGHT >= 2) {
-      // (mock-up) soft shadows: blurred wide
-      l.shadow.radius = 3.5;
-      l.shadow.blurSamples = 12;
-      l.shadow.bias = -0.004;
-      l.shadow.normalBias = 0.012;
-    }
     l.target.position.copy(this.centre);
   }
 
@@ -265,7 +244,7 @@ export class Sky {
       const gold = smooth(0.06, 0.16, e) * low;
       l.color.lerp(LOW.sun, 0.55 * gold);
       if (this.hours > 12) l.color.lerp(LOW.red, 0.45 * (1 - smooth(0.03, 0.16, e)));
-      if (LUM) l.color.lerp(LUM.sun, 0.55 * smooth(0.1, 0.4, e));
+      l.color.lerp(LUM.sun, 0.55 * smooth(0.1, 0.4, e));
       l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * gold + 0.25 * (low - gold)) * strength * (1 - 0.6 * this.overcast * (1 - this.cover)) * (1 - 0.9 * this.cover);
     } else {
       l.color.copy(SKY.moon);
@@ -287,7 +266,7 @@ export class Sky {
       // the picture's lift: most when the sun is a hand above the horizon, little when it is on it
       this.lift = smooth(-0.02, 0.15, e) * (1 - smooth(0.15, 0.34, e));
     }
-    if (LUM) {
+    {
       const day = smooth(0.05, 0.35, e) * (1 - Math.max(this.overcast, this.cover));
       h.color.lerp(LUM.sky, 0.6 * day);
       h.groundColor.lerp(LUM.ground, 0.6 * day);
@@ -297,7 +276,7 @@ export class Sky {
     // daylight bounced off the sunlit ground (∝ how much sun the ground gets) and scattered all round
     const sunOnGround = sunUp ? strength * smooth(0, 0.7, e) : 0;
     this.bounce.color.copy(SKY.bounce).lerp(l.color, 0.4);
-    this.bounce.intensity = 1.15 * CONTRAST.bounce * (BOUNCE ? 0.35 : 1) * sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
+    this.bounce.intensity = 1.15 * CONTRAST.bounce * 0.35 * sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
     this.sunOnGround = sunOnGround * (1 - 0.6 * this.overcast) * (1 - 0.88 * this.cover);
     // the fill carries the afterglow a little past sunset
     sample(FILL, e, this.fill.color).lerp(SKY.overcast, Math.max(this.overcast * 0.4, this.cover * 0.8));

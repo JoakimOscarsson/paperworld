@@ -9,7 +9,7 @@
  *    starts is indistinguishable from the paper; as it unfolds the tint fades and the real materials show.
  */
 import * as THREE from 'three';
-import { BOUNCE, UNIFIED, lively } from './style';
+import { lively } from './style';
 
 const tmpM = new THREE.Matrix4();
 
@@ -28,7 +28,7 @@ export class PaperTint {
   readonly haze = new THREE.Vector4(0.9, 0.93, 0.96, 0);
   private hazePlane = new THREE.Vector4(0, 0, 0, 0);
   /** How much more colour than the lights give (1 = as lit): a little by day; none at sunrise and sunset, which are deep enough. */
-  readonly vivid = { value: 1.14 };
+  readonly vivid = { value: 1 };
   /** A lift of the whole picture (1 = none): the eye's own adjusting to the dimmer light of a low sun. */
   readonly lift = { value: 1 };
   private uniforms = { uPaper: { value: this.color }, uPaperMix: this.mix, uLift: this.lift, uLively: lively, uVivid: this.vivid, uGrade: { value: this.grade }, uHaze: { value: this.haze }, uHazePlane: { value: this.hazePlane } };
@@ -74,8 +74,8 @@ export class PaperTint {
           '#include <dithering_fragment>',
           // (a little more colour than the lights alone give: a small world reads better vivid)
           '#include <dithering_fragment>\n\tgl_FragColor.rgb = gl_FragColor.rgb * uLift / ( 1.0 + ( uLift - 1.0 ) * gl_FragColor.rgb );\n\tgl_FragColor.rgb = mix( vec3( dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ) ), gl_FragColor.rgb, uVivid );' +
-            // (mock-up, style.ts `unified`: every colour a little towards one warm tone of its own brightness, and towards the middle)
-            (UNIFIED ? '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), ' + (BOUNCE ? 'mix( 0.24, 0.1, uLively )' : '0.24') + ' * pow( min( uGrade.r, min( uGrade.g, uGrade.b ) ), 2.0 )' + ' ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }' : '') +
+            // the palette drawn together: every colour a little towards one warm tone of its own brightness, and towards the middle
+            '\n\t{ float uniL = dot( gl_FragColor.rgb, vec3( 0.299, 0.587, 0.114 ) ); gl_FragColor.rgb = mix( gl_FragColor.rgb, uniL * vec3( 1.07, 1.0, 0.84 ), mix( 0.24, 0.1, uLively ) * pow( min( uGrade.r, min( uGrade.g, uGrade.b ) ), 2.0 )' + ' ); gl_FragColor.rgb = mix( vec3( 0.46, 0.44, 0.4 ), gl_FragColor.rgb, 0.86 ); }' +
             '\n\tgl_FragColor.rgb = mix( mix( gl_FragColor.rgb, uHaze.rgb, vHaze * vHaze * uHaze.w ) * uGrade, uPaper, uPaperMix );',
         );
     };

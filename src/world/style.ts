@@ -1,25 +1,12 @@
 /**
- * The look of the world, as chosen from the style mock-ups (December 2026; they are kept on the branch
- * `style-mockups`): faceted surfaces in nearly flat colour, one palette drawn together, a strong sun against
- * little fill, a ground with body that things blend into, thin-bladed grass, colour carried by the light.
+ * The look of the world (chosen from the style mock-ups of December 2026, kept on the branch `style-mockups`):
+ * faceted surfaces in nearly flat colour (build.ts, textures.ts), one palette drawn together (paper.ts), a
+ * strong sun against little fill (sky.ts), a ground with body that things blend into (terrain.ts,
+ * groundBlend.ts), thin-bladed grass that bends as one field (scenery.ts, sway.ts), and colour carried by
+ * the light: the ground's own thrown back up, warm sun against cool shade (groundBlend.ts).
  *
- * These constants are what is left of the mock-ups' switches while their branches are folded into the code:
- * each names one decision, and the code still asks them.
+ * What of it changes while the world runs is here.
  */
-export type Style = 'now' | 'faceted' | 'soft' | 'luminous';
-export const STYLE = 'faceted' as Style;
-/** The unified palette. */
-export const UNIFIED = true as boolean;
-/** A stronger sun against much less of the light that reaches everywhere. */
-export const LIGHT = 1 as number;
-/** The ground shows what stands on it, and things blend into it. */
-export const GROUND = true as boolean;
-export type Grass = 'spikes' | 'blades' | 'cards' | 'lawn';
-export const GRASS = 'blades' as Grass;
-/** Colour carried by the light: the ground's own thrown back up, warm sun against cool shade. */
-export const BOUNCE = true as boolean;
-/** Nothing of the new look (false: it is the look). */
-export const PLAIN = false as boolean;
 
 /**
  * How lively the colour is, 0 (muted, drawn together) .. 1 (warm sun, cool shade, full colour). The world sets

@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { STYLE, UNIFIED } from './style';
 
 type V3 = [number, number, number];
 
@@ -18,8 +17,8 @@ export function mat(
   // a texture's relief comes with it (textures.ts)
   const normal = rest.map?.userData.normal as THREE.Texture | undefined;
   if (normal && !rest.normalMap) m.normalMap = normal;
-  // (mock-up, style.ts: everything in facets)
-  if (STYLE === 'faceted') m.flatShading = true;
+  // everything is in facets: the look is flat planes of colour, not rounded and grained surfaces
+  m.flatShading = true;
   m.userData.tile = tile ?? 8;
   return m;
 }
@@ -126,7 +125,7 @@ export class Builder {
         const pos = merged.attributes.position;
         const col = new Float32Array(pos.count * 3);
         for (let i = 0; i < pos.count; i++) {
-          const k = (1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H)) * (UNIFIED ? 1.22 : 1);
+          const k = (1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H)) * 1.22;
           col[i * 3] = tint.r * k;
           col[i * 3 + 1] = tint.g * k;
           col[i * 3 + 2] = tint.b * k;
