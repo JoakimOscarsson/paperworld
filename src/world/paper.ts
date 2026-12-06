@@ -64,7 +64,7 @@ export class PaperTint {
       shader.vertexShader = shader.vertexShader
         .replace('void main() {', 'uniform vec4 uHazePlane;\nvarying float vHaze;\nvoid main() {\n\tvHaze = 0.0;')
         // (at the end, where every material has its view-space position, whatever else was patched in)
-        .replace('#include <fog_vertex>', '#include <fog_vertex>\n\tvHaze = clamp( dot( uHazePlane, vec4( mvPosition.xyz, 1.0 ) ), 0.0, 1.0 );');
+        .replace('#include <fog_vertex>', m.userData.noHaze ? '#include <fog_vertex>' : '#include <fog_vertex>\n\tvHaze = clamp( dot( uHazePlane, vec4( mvPosition.xyz, 1.0 ) ), 0.0, 1.0 );');
       shader.fragmentShader =
         'uniform vec3 uPaper;\nuniform float uPaperMix;\nuniform vec3 uGrade;\nuniform vec4 uHaze;\n' +
         // (declared already where the sun-and-shade grading is patched in)

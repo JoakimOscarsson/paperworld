@@ -26,6 +26,7 @@ import { HEIGHT } from './body';
 import { ObstacleGrid, type Obstacle } from './nav';
 import { Sky, sunDirection } from './sky';
 import { PaperTint } from './paper';
+import { Beyond } from './beyond';
 import { Smoke, type SmokeSource } from './smoke';
 import { WorldSolids } from './solids';
 import { BIRCH_SWAY, GRASS_SWAY, GrassField, Sway, TREE_SWAY } from './sway';
@@ -103,6 +104,8 @@ function landBox(it: { prop: Prop; at: { x: number; z: number }; rot: number }, 
 /** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
 const LIVE_UNSEEN_S = 60;
 
+const beyondHorizon = new THREE.Color(), beyondZenith = new THREE.Color();
+let dtNow = 0;
 const hazeC = new THREE.Color(), WHITE = new THREE.Color(1, 1, 1), hazeRGB = { r: 1, g: 1, b: 1 };
 
 export function createWorld(): World {
@@ -121,6 +124,9 @@ export function createWorld(): World {
   root.add(bridge.group);
   /** The window of the landscape on the slab (terrain.ts `View`): set by each layout. */
   let view = bridge.view;
+  // the land beyond the paper, seen through the frame (beyond.ts); added to the root once the slab's own
+  // materials are patched (it has its own haze, and no cloud shadows, wetness or snow out there)
+  const beyond = new Beyond();
 
   const place = (prop: Prop, at: { x: number; z: number }, rot: number, r: number, appearAt: number): Placed =>
     ({ prop, at, rot, r, appearAt, x: 0, y: 0, z: 0, inside: false });
@@ -650,6 +656,7 @@ export function createWorld(): World {
     zoom = z;
     pan = p;
     view = bridge.view;
+    beyond.layout(a, view);
     yield;
     // the slab on the card (card units), and the land on it (land units)
     const W = bridge.width;
@@ -781,6 +788,13 @@ export function createWorld(): World {
     hazeC.copy(sky.hemi.color).lerp(WHITE, 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
     hazeC.getRGB(hazeRGB, THREE.SRGBColorSpace);
     paper.haze.set(hazeRGB.r, hazeRGB.g, hazeRGB.b, smooth(0.5, 0.9, p) * (0.24 + 0.12 * clouds.overcast + 0.1 * sky.cover + 0.25 * rainFelt));
+    // out beyond the paper: the same air, the sky's own colour overhead (deeper than the haze)
+    beyondHorizon.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b);
+    beyondZenith.copy(sky.hemi.color).multiplyScalar(0.25 + 0.75 * (1 - sky.night)).getRGB(hazeRGB, THREE.SRGBColorSpace);
+    // (the sky light is pale: overhead it is drawn deeper, away from the haze, less so under cloud)
+    beyondZenith.setRGB(hazeRGB.r, hazeRGB.g, hazeRGB.b).lerp(beyondHorizon, -1.4 * (1 - Math.max(sky.cover, clouds.overcast)));
+    beyondZenith.setRGB(Math.max(0, beyondZenith.r), Math.max(0, beyondZenith.g), Math.min(1, beyondZenith.b));
+    beyond.update(dtNow, { rise: bridge.rise, horizon: beyondHorizon, zenith: beyondZenith, up: sky.up, sun: sky.lightDir, sunColor: sky.light.color, wind: windCard, night: sky.night });
     for (const it of placed) {
       const s = easeOutElastic(segment(p, it.appearAt, 0.3));
       const o = it.prop.object;
@@ -817,6 +831,10 @@ export function createWorld(): World {
   wetness.apply(root);
   snow.apply(root);
   seasons.apply(root);
+  root.add(beyond.object);
+  sunAndShade(beyond.object);
+  paper.apply(beyond.object);
+  root.userData.debug.beyond = beyond;
   root.userData.debug.seasons = seasons;
   root.userData.debug.wetness = wetness;
   apply(0);
@@ -952,6 +970,7 @@ export function createWorld(): World {
     },
     update(dt) {
       time += dt;
+      dtNow = dt;
       if (open) progress = Math.min(1, progress + dt / OPEN_S);
       else progress = Math.max(0, progress - dt / CLOSE_S);
       // folded away for long, the life on the slab stops (only the clock and the year go on); opened again,

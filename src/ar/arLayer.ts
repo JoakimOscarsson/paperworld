@@ -143,7 +143,7 @@ export class ArLayer {
     this.canvas.className = 'ar-layer';
     this.canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none';
     stage.appendChild(this.canvas);
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, alpha: true, antialias: true, stencil: true });
     this.renderer.setClearColor(0x000000, 0);
     setupRenderer(this.renderer);
     this.anchor.matrixAutoUpdate = false;

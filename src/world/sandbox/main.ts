@@ -11,7 +11,7 @@ import { CharMap } from './charMap';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 setupRenderer(renderer);
 
@@ -30,7 +30,14 @@ scene.add(card);
 const paperTex = new THREE.CanvasTexture(document.createElement('canvas'));
 paperTex.colorSpace = THREE.SRGBColorSpace;
 paperTex.anisotropy = 8;
-const paper = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: paperTex, toneMapped: false }));
+const paper = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+    map: paperTex,
+    toneMapped: false,
+    // open inside the frame, where the world marks its window onto the land beyond the paper (beyond.ts)
+    stencilWrite: true,
+    stencilRef: 1,
+    stencilFunc: THREE.NotEqualStencilFunc,
+  }));
 paper.position.z = -0.001;
 card.add(paper);
 const PAD = 0.35; // paper margin around the rectangle, card units
@@ -155,6 +162,12 @@ world.setClouds(parseFloat(cloudsIn.value));
 const rainIn = $<HTMLInputElement>('rain');
 rainIn.oninput = () => {
   world.setRain(parseFloat(rainIn.value));
+// (experiment: the haze over the land beyond the paper, beyond.ts)
+const farHaze = $<HTMLInputElement>('farHaze');
+farHaze.oninput = () => {
+  (world.root.userData.debug.beyond as { air: number }).air = parseFloat(farHaze.value);
+  $('farHazeOut').textContent = parseFloat(farHaze.value).toFixed(2);
+};
   $('rainOut').textContent = parseFloat(rainIn.value).toFixed(2);
 };
 world.setRain(parseFloat(rainIn.value));
