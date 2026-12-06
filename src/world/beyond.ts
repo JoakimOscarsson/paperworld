@@ -12,12 +12,14 @@
  *   the hinge, x centred on the slab, z negative going away behind the paper. Near the paper the ground is
  *   the landscape's own (terrain.ts `ground`), so it carries on from the slab's back edge; further out it
  *   eases into a gently rolling plain with a few low hills far off.
- * - **The air**: `LAYERS` are veils of haze standing across the plain at growing distances, each thickest at
- *   the ground and thinning upwards, its top edge billowing with noise that drifts with the wind. Each
- *   material works out, per pixel, which veils its ray passes (where it crosses each veil, and how much of
- *   the veil is there), so a veil is soft where it meets the ground instead of a cut through it. The last
- *   veil is opaque at the ground: nothing beyond it is seen. Behind it, the sky: a backdrop whose colour
- *   goes from the haze at the horizon to the sky's own colour overhead, with a glow towards the sun.
+ * - **The air**: aerial perspective, continuous along every ray (no layers): for each pixel the air between
+ *   the paper and what is seen there, thickest at the ground and thinning upwards (an exponential with
+ *   height, integrated along the ray), patchy (a drifting noise over the ground), and thickening faster than
+ *   the distance (`AIR.curve`), so the near plain is clear and by `FAR` the ground is gone. Seen through
+ *   a little air things take the sky's blue; through much, the pale haze of the horizon; towards the sun the
+ *   air is brighter and warmer (forward scattering). It starts as thick as the slab's own haze is at its back
+ *   edge (paper.ts), so the two meet without a step. Behind it all, the sky: a backdrop from the haze at the
+ *   horizon to the sky's colour overhead, with a glow round the sun.
  */
 import * as THREE from 'three';
 import { rng } from './build';
@@ -27,41 +29,65 @@ import { birchTreeLite, pineTreeLite, spruceTreeLite, type TreeGeo } from './tre
 /** Where the soil's top meets the paper (card units): the slab's hinge. */
 const HINGE_Y = -0.5 + INSET;
 
+/** Where the sky's backdrop stands (land units behind the paper): nothing on the ground is seen beyond it. */
+const FAR = 11;
 /**
- * The veils of haze (land units): `d` how far behind the paper, `a` how thick at the ground, `h` how quickly
- * it thins upwards (the height where it is down to about a third). The last hides everything behind it.
+ * The air (land units): `density` at the ground, `height` over which it thins to a third, `thin` the little
+ * there is high up, `curve` how much faster than the distance it thickens (1: as real air).
  */
-export const LAYERS = [
-  { d: 1.1, a: 0.26, h: 0.3 },
-  { d: 2.4, a: 0.36, h: 0.55 },
-  { d: 4.2, a: 0.46, h: 0.95 },
-  { d: 7, a: 0.6, h: 1.5 },
-  { d: 11, a: 1.8, h: 2.4 },
-]
-const FAR = LAYERS[LAYERS.length - 1].d;
-/** The plain reaches this far behind the last veil (it is hidden there; no gap at the backdrop). */
+const AIR = { density: 0.22, height: 4, thin: 0.03, curve: 1.6 };
+/** The land reaches this far behind the backdrop (no gap under it). */
 const GROUND_END = FAR + 0.6;
 /** Half the plain's width (land units): wide enough to look into it at a slant through the frame. */
 const HALF = 34;
 
-/** Low hills far off, for the veils to show against (land units). */
-const HILLS = [
-  { x: -5.5, z: -5.2, r: 1.8, h: 0.35 },
-  { x: 4.8, z: -6.4, r: 2.6, h: 0.5 },
-  { x: -4, z: -9.6, r: 3.2, h: 0.8 },
-  { x: 9.5, z: -9, r: 3, h: 0.9 },
-  { x: -12, z: -8, r: 3.6, h: 1.1 },
-  { x: 2.5, z: -3.2, r: 1.1, h: 0.12 },
-]
+/**
+ * Ridges across the view, one behind another (land units): `z` the crest's distance behind the paper, `h` its
+ * height, `w` how wide it is front to back. Each stands a little higher than the one before, so its crest
+ * shows over it from where a card is usually seen (a little above the land, looking across it): overlapping ridgelines, each a step further into the air.
+ */
+const RIDGES = [
+  { z: -1.5, h: 0.1, w: 0.45 },
+  { z: -2.7, h: 0.16, w: 0.65 },
+  { z: -4.2, h: 0.24, w: 0.9 },
+  { z: -6.0, h: 0.38, w: 1.15 },
+  { z: -8.0, h: 0.6, w: 1.4 },
+  { z: -10.2, h: 0.95, w: 1.7 },
+];
 
-/** The plain's own height (land units), before it is eased into the landscape near the paper. */
+/** How far up a ridge (0 at the valley floor, 1 at its crest) a point is, for the woods on it. */
+function ridgeShare(x: number, z: number): number {
+  let best = 0;
+  for (const r of RIDGES) best = Math.max(best, ridgeAt(r, x, z) / r.h);
+  return best;
+}
+
+/** One ridge's height at (x, z): its crest wandering front to back, rising into tops and dipping into saddles. */
+function ridgeAt(r: (typeof RIDGES)[number], x: number, z: number): number {
+  const k = -r.z;
+  const crest = r.z + 0.25 * r.w * fbm(x * (0.9 / k) + k, k);
+  const d = (z - crest) / r.w;
+  const along = 0.7 + 0.45 * fbm(x * (1.4 / Math.sqrt(k)) - 2 * k, 3.7 * k);
+  // (a steeper face towards the viewer, a longer back slope)
+  return r.h * along * Math.exp(-(d > 0 ? 3.2 : 1.6) * d * d);
+}
+
+/** The land's own height out here (land units): a valley floor, and the ridges over it (the higher wins, softly). */
 function plain(x: number, z: number): number {
-  let h = 0.03 + 0.035 * fbm(x * 0.45 + 3, z * 0.45 - 1) + 0.012 * fbm(x * 1.7, z * 1.7);
-  for (const k of HILLS) {
-    const d2 = ((x - k.x) ** 2 + (z - k.z) ** 2) / (k.r * k.r);
-    h += k.h * Math.exp(-2.2 * d2) * (1 + 0.25 * fbm(x * 0.9, z * 0.9));
+  let h = 0.02 + 0.015 * fbm(x * 1.7, z * 1.7);
+  for (const r of RIDGES) {
+    const v = ridgeAt(r, x, z);
+    h = Math.max(h, v) + 0.06 * Math.min(h, v);
   }
   return h;
+}
+
+/** The woods' colour seen from afar (as the trees' own greens, two shades). */
+const CANOPY = [new THREE.Color('#3a5433'), new THREE.Color('#44603a')];
+
+/** The ground out here where it is the plain's alone: the ridges, and over their woods a lumpy canopy. */
+function farHeight(x: number, z: number): number {
+  return plain(x, z) + 0.06 * smooth(0.2, 0.6, ridgeShare(x, z)) * (0.5 + 0.5 * fbm(x * 9, z * 9)) * smooth(-0.6, -1.6, z);
 }
 
 /** How much of the plain (rather than the landscape) there is at distance z behind the paper. */
@@ -70,10 +96,7 @@ const toPlain = (z: number) => smooth(-0.02, -0.5, z);
 /** The noise texture's lattice: cells across it at its coarsest octave (it tiles). */
 const NOISE_CELLS = 16;
 
-/**
- * Tiling value noise in three octaves (as the veils' tops billow), two independent ones in R and G: one texture
- * read where the shader would otherwise hash and blend a dozen lattice values.
- */
+/** Tiling value noise in three octaves, two independent ones in R and G (cheaper than noise in the shader). */
 function noiseTexture(size = 256): THREE.DataTexture {
   const data = new Uint8Array(size * size * 4);
   const octave = (cells: number, seed: number) => {
@@ -109,12 +132,9 @@ function noiseTexture(size = 256): THREE.DataTexture {
   return t;
 }
 
-/** How the air out there is drawn (dev, to compare): `soft` veils worked out per pixel, or `sheets`. */
-export type HazeStyle = 'soft' | 'sheets';
-
 const GLSL_COMMON = /* glsl */ `
 uniform vec3 uBEye;
-uniform vec4 uBLayer[${LAYERS.length}];
+uniform vec4 uBAirK;
 uniform vec3 uBHorizon;
 uniform vec3 uBZenith;
 uniform vec3 uBUp;
@@ -122,18 +142,9 @@ uniform vec3 uBSun;
 uniform vec3 uBSunCol;
 uniform vec2 uBDrift;
 uniform float uBAir;
-varying vec3 vBeyond;
+uniform float uBStart;
 uniform sampler2D uBNoise;
-uniform float uBSoft;
-// one veil's thickness at a point X on it (land units, the land beyond's frame): thickest at the ground,
-// thinning upwards, its top edge billowing (noise from a small tiling texture, drifting with the wind)
-float beyondVeil( vec4 L, float fk, vec3 X ) {
-	vec2 q = X.xy / ( 0.35 + 0.12 * L.x ) + uBDrift * ( 1.0 + 0.35 * fk ) + fk * 17.0;
-	float n = texture2D( uBNoise, q * ${1 / NOISE_CELLS} ).r;
-	float m = texture2D( uBNoise, q * ${0.37 / NOISE_CELLS} + 0.31 ).g;
-	float top = max( X.y - ( n - 0.45 ) * L.z * 0.9, 0.0 );
-	return L.y * exp( - top / L.z ) * mix( 0.8, 1.2, m );
-}
+varying vec3 vBeyond;
 // the sky in a direction (as on screen, sRGB): haze at the horizon, the sky's colour overhead, a glow round the sun
 vec3 beyondSky( vec3 dir ) {
 	float e = dot( dir, uBUp );
@@ -141,24 +152,30 @@ vec3 beyondSky( vec3 dir ) {
 	float s = max( dot( dir, uBSun ), 0.0 );
 	return c + uBSunCol * ( 0.55 * pow( s, 60.0 ) + 0.18 * pow( s, 7.0 ) );
 }
-// the veils between the eye and this point: how much of the point is still seen through them
-float beyondClear() {
+// the air between the paper and this point, over its colour (as on screen)
+vec3 beyondAir( vec3 col ) {
 	vec3 ray = vBeyond - uBEye;
-	float clear = 1.0;
-	// (the soft veils; with the sheets, those are drawn as sheets of their own instead)
-	if ( uBSoft < 0.5 ) return 1.0;
-	for ( int k = 0; k < ${LAYERS.length}; k ++ ) {
-		vec4 L = uBLayer[ k ];
-		float past = - L.x - vBeyond.z;
-		if ( past <= 0.0 || ray.z >= 0.0 ) continue;
-		// where the ray crosses this veil
-		vec3 X = uBEye + ray * ( ( - L.x - uBEye.z ) / ray.z );
-		float dens = beyondVeil( L, float( k ), X );
-		// soft where it meets what stands just behind it (no line where it cuts the ground)
-		dens *= smoothstep( 0.0, 0.1 * L.x, past );
-		clear *= 1.0 - clamp( dens * uBAir, 0.0, 1.0 );
-	}
-	return clear;
+	float len = length( ray );
+	// the part of the ray behind the paper: from where it passes the paper (z = 0) to the point
+	float t0 = ray.z < 0.0 ? clamp( - uBEye.z / ray.z, 0.0, 1.0 ) : 1.0;
+	vec3 S = uBEye + ray * t0;
+	float L = len * ( 1.0 - t0 );
+	// the air thins upwards: its density integrated along the ray, over the ray's length (1 at the ground)
+	float H = uBAirK.y;
+	float yS = max( S.y, - 0.3 ), yP = max( vBeyond.y, - 0.3 ), dy = yP - yS;
+	float low = abs( dy ) > 1e-3 ? H * ( exp( - yS / H ) - exp( - yP / H ) ) / dy : exp( - yS / H );
+	// patchy: thicker and thinner over the ground, drifting with the wind
+	vec2 mid = 0.5 * ( S.xz + vBeyond.xz );
+	float n = 0.6 * texture2D( uBNoise, mid * 0.06 + uBDrift ).r + 0.4 * texture2D( uBNoise, mid * 0.19 - 1.7 * uBDrift ).g;
+	float reach = pow( L / ${FAR.toFixed(1)}, uBAirK.w ) * ${FAR.toFixed(1)};
+	float depth = reach * ( uBAirK.x * low * mix( 0.45, 1.55, n ) + uBAirK.z ) * uBAir;
+	float seen = exp( - depth ) * ( 1.0 - uBStart );
+	// what the air adds: the sky's blue through a little of it, the horizon's haze through much; brighter and
+	// warmer towards the sun
+	float s = max( dot( ray / len, uBSun ), 0.0 );
+	vec3 air = mix( mix( uBZenith, uBHorizon, 0.2 ), uBHorizon, 1.0 - exp( - 0.45 * depth ) );
+	air += uBSunCol * ( 0.5 * pow( s, 10.0 ) + 0.18 * pow( s, 3.0 ) );
+	return mix( air, col, seen );
 }
 `;
 
@@ -172,13 +189,17 @@ export class Beyond {
   /** What rises out of the plain as the world unfolds (y scaled by the rise). */
   private land = new THREE.Group();
   private groundMesh: THREE.Mesh;
+  /** The far woods' treelines (see `buildTreelines`). */
+  private treelines: THREE.Mesh;
   private backdrop: THREE.Mesh;
   private trees: { wood: THREE.InstancedMesh; leaves: THREE.InstancedMesh; items: { x: number; z: number; s: number; w: number; rot: number }[] }[] = [];
   private view: View | null = null;
   private uniforms = {
     uViewToBeyond: { value: new THREE.Matrix4() },
     uBEye: { value: new THREE.Vector3() },
-    uBLayer: { value: LAYERS.map((l) => new THREE.Vector4(l.d, l.a, l.h, 0)) },
+    uBAirK: { value: new THREE.Vector4(AIR.density, AIR.height, AIR.thin, AIR.curve) },
+    /** How thick the slab's own haze is at its back edge, where this air starts. */
+    uBStart: { value: 0 },
     uBHorizon: { value: new THREE.Vector3(0.85, 0.88, 0.92) },
     uBZenith: { value: new THREE.Vector3(0.55, 0.68, 0.85) },
     uBUp: { value: new THREE.Vector3(0, 1, 0) },
@@ -188,21 +209,7 @@ export class Beyond {
     /** How thick the air is over all (dev: 0 clear .. 1 as designed .. more). */
     uBAir: { value: 1 },
     uBNoise: { value: noiseTexture() },
-    /** 1: the soft veils, per pixel; 0: the sheets. */
-    uBSoft: { value: 1 },
   };
-  /** The sheets of haze (`sheets` style): one a veil. */
-  private sheets: THREE.Mesh[] = [];
-  private styleNow: HazeStyle = 'soft';
-  /** How the air is drawn (dev): soft veils per pixel, or sheets standing across the plain. */
-  get style(): HazeStyle {
-    return this.styleNow;
-  }
-  set style(s: HazeStyle) {
-    this.styleNow = s;
-    this.uniforms.uBSoft.value = s === 'soft' ? 1 : 0;
-    for (const m of this.sheets) m.visible = s === 'sheets';
-  }
   /** How thick the haze is (1 = as designed). */
   get air(): number {
     return this.uniforms.uBAir.value;
@@ -252,17 +259,22 @@ export class Beyond {
     this.groundMesh.frustumCulled = false;
     this.land.add(this.groundMesh);
 
-    // ── trees, in groves and on their own at all distances, so each veil has something to stand in front of
+    // ── real trees only near the paper; further off, treelines along the ridges
     this.plantTrees();
+    const lineMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
+    this.treelines = new THREE.Mesh(new THREE.BufferGeometry(), lineMat);
+    this.treelines.frustumCulled = false;
+    this.land.add(this.treelines);
+    this.buildTreelines();
 
-    // ── the sky behind the last veil
+    // ── the sky, where the ground is lost in the air
     const sky = new THREE.MeshBasicMaterial({ color: '#ffffff' });
     this.backdrop = new THREE.Mesh(new THREE.PlaneGeometry(2 * HALF * 1.3, 60), sky);
     this.backdrop.position.set(0, 28, -FAR - 0.25);
     this.backdrop.frustumCulled = false;
     this.far.add(this.backdrop);
 
-    for (const m of [groundMat, sky, ...this.trees.flatMap((t) => [t.wood.material as THREE.Material, t.leaves.material as THREE.Material])]) {
+    for (const m of [groundMat, lineMat, sky, ...this.trees.flatMap((t) => [t.wood.material as THREE.Material, t.leaves.material as THREE.Material])]) {
       this.patch(m, m === sky ? 'sky' : 'solid');
     }
     // (drawn after the slab and everything else in front of the paper: what they hide is never shaded)
@@ -270,23 +282,6 @@ export class Beyond {
       if ((o as THREE.Mesh).isMesh) o.renderOrder = 500;
     });
 
-    // ── the sheets: each veil as a sheet of its own standing across the plain, the haze's colour, as thick
-    // as the veil is where it stands (thickest at the ground, a billowing top), the furthest drawn first
-    LAYERS.forEach((l, k) => {
-      const w = 2 * (2 + 2.4 * l.d), top = 6 * l.h + 1;
-      const geo = new THREE.PlaneGeometry(w, top + 1);
-      geo.translate(0, (top + 1) / 2 - 1, 0);
-      const m = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, depthWrite: false });
-      m.userData.veil = k;
-      this.patch(m, 'sheet');
-      const sheet = new THREE.Mesh(geo, m);
-      sheet.position.z = -l.d;
-      sheet.frustumCulled = false;
-      sheet.renderOrder = 600 + LAYERS.length - k;
-      sheet.visible = false;
-      this.sheets.push(sheet);
-      this.far.add(sheet);
-    });
   }
 
   private plantTrees(): void {
@@ -310,48 +305,17 @@ export class Beyond {
       c.offsetHSL((R() - 0.5) * 0.03, (R() - 0.5) * 0.12, (R() - 0.5) * 0.07);
       items[sp].push({ x, z, s: h, w, rot: R() * 6.28, c });
     };
-    // groves: one or two between each pair of veils (and in front of the first)
-    const groves = [
-      { z: -0.7, n: 7, r: 0.22 },
-      { z: -1.6, n: 14, r: 0.35 },
-      { z: -1.9, n: 9, r: 0.3 },
-      { z: -3.2, n: 22, r: 0.6 },
-      { z: -3.6, n: 14, r: 0.5 },
-      { z: -5.4, n: 34, r: 1.0 },
-      { z: -6.1, n: 26, r: 0.9 },
-      { z: -8.6, n: 60, r: 1.8 },
-      { z: -9.6, n: 50, r: 1.8 },
-      { z: -10.6, n: 70, r: 2.6 },
-    ];
-    for (const g of groves) {
-      const spread = 0.8 + 1.5 * -g.z;
-      const cx = (R() - 0.5) * 2 * spread;
-      for (let i = 0; i < g.n; i++) {
-        const a = R() * Math.PI * 2, d = g.r * Math.sqrt(R());
-        // (a grove is wider than it is deep: seen from the side)
-        plant(cx + Math.cos(a) * d * 1.6, g.z + Math.sin(a) * d * 0.6, 0.9 + 0.35 * (1 - d / g.r));
-      }
-    }
-    // a broken line of trees just in front of each veil (but the last), wandering a little: where a veil
-    // meets the ground (a step in the haze, drawn as sheets) it is mostly behind trees
-    LAYERS.slice(0, -1).forEach((l, k) => {
-      const reach = 0.9 + 1.6 * l.d, n = Math.round(reach * (14 - 2 * k));
-      for (let i = 0; i < n; i++) {
-        const x = (R() - 0.5) * 2 * reach;
-        // (in clumps, with gaps between)
-        if (fbm(x * (1.6 / (1 + 0.4 * l.d)) + 9 * k, k * 3.1) < -0.12) continue;
-        plant(x, -l.d + 0.05 + 0.04 * R() + 0.03 * l.d * (0.5 + 0.5 * Math.sin(x * 1.3 + k)), 0.95 + 0.3 * R());
-      }
-    });
-    // lone trees scattered over the plain, thinning out with distance
-    for (let i = 0; i < 160; i++) {
-      const z = -0.4 - (FAR - 0.3) * Math.pow(R(), 1.4);
-      plant((R() - 0.5) * 2 * (0.9 + 1.6 * -z), z, 0.85 + 0.3 * R());
-    }
-    // a band of woods far off, along the foot of the far hills
-    for (let i = 0; i < 260; i++) {
-      const z = -7.6 - R() * 1.2;
-      plant((R() - 0.5) * 2 * (0.9 + 1.6 * -z), z, 1 + 0.3 * R());
+    // woods over the ridges, thickest up their slopes; a few trees out on the valley floors. Far off the
+    // trees are too small to make out: the ground there is coloured as woods instead (buildGround)
+    const W = rng(77);
+    for (let i = 0; i < 1400; i++) {
+      const z = -0.4 - 1.4 * Math.pow(W(), 1.3);
+      const x = (W() - 0.5) * 2 * (0.9 + 1.5 * -z);
+      const share = ridgeShare(x, z);
+      const p = 0.03 + 0.9 * smooth(0.2, 0.65, share + 0.25 * fbm(x * 2.3, z * 2.3));
+      // (fewer candidates kept far off, where each covers more ground but is seen smaller)
+      if (W() > p * 0.35) continue;
+      plant(x, z, 0.95 + 0.25 * W());
     }
 
     for (const sp of Object.keys(items) as Sp[]) {
@@ -370,8 +334,54 @@ export class Beyond {
   /** The height of the ground out here (land units) at (x, z), for this view. */
   private heightAt(x: number, z: number, v: View): number {
     const k = toPlain(z);
-    const p = plain(x, z);
+    const p = farHeight(x, z);
     return k >= 1 ? p : ground(v.x0 + x, v.z0 + z).h * (1 - k) + p * k;
+  }
+
+  /**
+   * Woods too far off to draw tree by tree: along each ridge's crest and in rows down its face towards the
+   * viewer, a ribbon of flat tree shapes standing on the ground (a triangle each, facing the paper), so the
+   * ridge's edge against the sky is a treeline and its face has rows of crowns. A few thousand triangles for
+   * all of them, where trees as meshes would be some ninety each. They stand where the ground is the plain's
+   * alone (behind `toPlain`), so they are the same for every view: built once.
+   */
+  private buildTreelines(): void {
+    const R = rng(907);
+    const pos: number[] = [], col: number[] = [];
+    const c = new THREE.Color();
+    RIDGES.forEach((r, ri) => {
+      const k = -r.z;
+      const reach = 0.9 + 1.6 * (k + r.w);
+      // rows: the crest, then down the face towards the viewer (more rows on the nearer ridges)
+      const rows = 3;
+      for (let row = 0; row < rows; row++) {
+        const f = row / rows;
+        for (let x = -reach; x < reach; ) {
+          const th = 0.14 + 0.1 * R();
+          const tw = th * (0.42 + 0.12 * R());
+          x += tw * (0.55 + 0.35 * R());
+          const crest = r.z + 0.25 * r.w * fbm(x * (0.9 / k) + k, k);
+          const z = crest + f * r.w * 0.6 + (R() - 0.5) * 0.08 * r.w;
+          // only where the woods are (with clearings), and not where this ridge is hidden under another
+          const share = ridgeShare(x, z);
+          if (share + 0.25 * fbm(x * 2.3, z * 2.3) < 0.3 || ridgeAt(r, x, z) / r.h < 0.25) continue;
+          const y = farHeight(x, z) - 0.03;
+          const lean = (R() - 0.5) * 0.15 * tw;
+          pos.push(x - tw / 2, y, z, x + tw / 2, y, z, x + lean, y + th, z);
+          c.copy(CANOPY[R() < 0.5 ? 0 : 1]).offsetHSL((R() - 0.5) * 0.02, (R() - 0.5) * 0.1, (R() - 0.5) * 0.06);
+          for (let v = 0; v < 3; v++) col.push(c.r, c.g, c.b);
+        }
+      }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    // (facing the viewer, lit as the slopes they stand on are, roughly: up and towards the paper)
+    const n = new Float32Array(pos.length);
+    for (let i = 0; i < n.length; i += 3) n.set([0, 0.75, 0.66], i);
+    geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
+    this.treelines.geometry.dispose();
+    this.treelines.geometry = geo;
   }
 
   /** For a rectangle of this aspect and the slab's window of the landscape. */
@@ -409,12 +419,12 @@ export class Beyond {
         const x = Math.sign(u) * Math.pow(Math.abs(u), 2.1) * HALF;
         const h = this.heightAt(x, z, view);
         pos.set([x, h, z], n * 3);
-        // grass, drier out on the open plain, darker in hollows, a touch of rock high on the hills
+        // meadow on the valley floors, woods over the ridges (the canopy's dark green, in patches)
         const g = fbm(x * 1.3 + 5, z * 1.3) * 0.5 + 0.5;
         c.copy(PALETTE.grassLight).lerp(PALETTE.grassMid, g);
-        c.lerp(PALETTE.grassDry, 0.45 * smooth(0.1, 0.7, fbm(x * 0.5 - 2, z * 0.5 + 4)));
-        c.lerp(PALETTE.grassDark, 0.35 * smooth(0.45, 0.85, g));
-        c.lerp(PALETTE.rockDark, 0.3 * smooth(0.55, 1.0, h));
+        c.lerp(PALETTE.grassDry, 0.35 * smooth(0.1, 0.7, fbm(x * 0.5 - 2, z * 0.5 + 4)));
+        const wood = smooth(0.15, 0.55, ridgeShare(x, z) + 0.2 * fbm(x * 2.3, z * 2.3));
+        c.lerp(g > 0.5 ? CANOPY[0] : CANOPY[1], wood * 0.9);
         col.set([c.r, c.g, c.b], n * 3);
         n++;
       }
@@ -440,9 +450,10 @@ export class Beyond {
   /**
    * Each frame. `rise` is how far the land has risen (0..1); `horizon` the haze's colour as on screen (sRGB,
    * the same as the slab's own haze); `up`, `sun` (towards the sun or moon) in card space; `sunColor` the
-   * direct light (linear); `wind` the wind in card space; `night` 0..1.
+   * direct light (linear); `wind` the wind in card space; `night` 0..1; `start` how thick the slab's haze is
+   * at its back edge (paper.ts), where the air out here takes over.
    */
-  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number }): void {
+  update(dt: number, o: { rise: number; horizon: THREE.Color; zenith: THREE.Color; up: THREE.Vector3; sun: THREE.Vector3; sunColor: THREE.Color; wind: THREE.Vector3; night: number; start: number }): void {
     this.land.scale.y = Math.max(1e-3, o.rise);
     const u = this.uniforms;
     u.uBHorizon.value.set(o.horizon.r, o.horizon.g, o.horizon.b);
@@ -453,39 +464,33 @@ export class Beyond {
     this.tmpC.copy(o.sunColor).convertLinearToSRGB();
     const k = (1 - o.night) * smooth(-0.05, 0.1, o.sun.dot(o.up));
     u.uBSunCol.value.set(this.tmpC.r, this.tmpC.g, this.tmpC.b).multiplyScalar(k * 0.6);
-    // the veils drift with the wind (slowly, and a little even in still air)
-    this.drift.x -= (o.wind.x * 0.25 + 0.012) * dt;
-    this.drift.y -= o.wind.y * 0.08 * dt;
+    // the air's patches drift with the wind (slowly, and a little even in still air)
+    this.drift.x -= (o.wind.x * 0.02 + 0.001) * dt;
+    this.drift.y -= o.wind.z * 0.02 * dt;
     u.uBDrift.value.copy(this.drift);
+    u.uBStart.value = o.start;
   }
 
   /**
-   * Haze into a material, before the world's own last step (paper.ts): `solid` things out here are hazed by
-   * the veils in front of them (soft style); the `sky` is the backdrop's colour, hazed the same way; a
-   * `sheet` is one veil drawn as a sheet (its colour the haze, its opacity the veil's thickness there).
+   * The air into a material, before the world's own last step (paper.ts): `solid` things out here are seen
+   * through it; the `sky` is the backdrop's colour, seen through it the same way.
    */
-  private patch(m: THREE.Material, kind: 'solid' | 'sky' | 'sheet'): void {
+  private patch(m: THREE.Material, kind: 'solid' | 'sky'): void {
     // only through the window
     m.stencilWrite = true;
     m.stencilRef = 1;
     m.stencilFunc = THREE.EqualStencilFunc;
     m.stencilFail = m.stencilZFail = m.stencilZPass = THREE.KeepStencilOp;
-    // (the slab's haze towards the paper is for the slab; out here the veils are the haze)
+    // (the slab's haze towards the paper is for the slab; out here this air takes over)
     m.userData.noHaze = true;
-    const k = m.userData.veil as number | undefined;
-    const own = kind === 'sheet' ? { uBK: { value: k ?? 0 } } : {};
     m.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, this.uniforms, own);
+      Object.assign(shader.uniforms, this.uniforms);
       shader.vertexShader = shader.vertexShader
         .replace('void main() {', 'uniform mat4 uViewToBeyond;\nvarying vec3 vBeyond;\nvoid main() {')
         .replace('#include <fog_vertex>', '#include <fog_vertex>\n\tvBeyond = ( uViewToBeyond * vec4( mvPosition.xyz, 1.0 ) ).xyz;');
-      const body =
-        kind === 'sheet'
-          ? '\tgl_FragColor = vec4( uBHorizon, clamp( beyondVeil( uBLayer[ int( uBK ) ], uBK, vBeyond ) * uBAir, 0.0, 1.0 ) );\n'
-          : (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') +
-            '\tgl_FragColor.rgb = mix( uBHorizon, gl_FragColor.rgb, beyondClear() );\n';
+      const body = (kind === 'sky' ? '\tgl_FragColor.rgb = beyondSky( normalize( vBeyond - uBEye ) );\n' : '') + '\tgl_FragColor.rgb = beyondAir( gl_FragColor.rgb );\n';
       shader.fragmentShader = shader.fragmentShader
-        .replace('void main() {', GLSL_COMMON + (kind === 'sheet' ? 'uniform float uBK;\n' : '') + '\nvoid main() {')
+        .replace('void main() {', GLSL_COMMON + '\nvoid main() {')
         .replace('#include <dithering_fragment>', body + '#include <dithering_fragment>');
     };
     m.customProgramCacheKey = () => 'beyond-' + kind;

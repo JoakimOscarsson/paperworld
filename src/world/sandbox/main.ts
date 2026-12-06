@@ -168,13 +168,6 @@ farHaze.oninput = () => {
   (world.root.userData.debug.beyond as { air: number }).air = parseFloat(farHaze.value);
   $('farHazeOut').textContent = parseFloat(farHaze.value).toFixed(2);
 };
-// (soft veils per pixel or sheets; ?haze=sheets to start with the sheets)
-const hazeStyle = $<HTMLSelectElement>('hazeStyle');
-hazeStyle.onchange = () => ((world.root.userData.debug.beyond as { style: string }).style = hazeStyle.value);
-if (new URLSearchParams(location.search).get('haze') === 'sheets') {
-  hazeStyle.value = 'sheets';
-  hazeStyle.onchange(new Event('change'));
-}
   $('rainOut').textContent = parseFloat(rainIn.value).toFixed(2);
 };
 world.setRain(parseFloat(rainIn.value));
