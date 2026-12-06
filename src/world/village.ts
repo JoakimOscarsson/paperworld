@@ -180,11 +180,20 @@ export class Village {
       // someone down in the snow leaves the shape of a body
       const T = p.tumble;
       if (T && this.snow && active) {
-        const b = p.body, mid = this.tmp.addVectors(b.pelvis, b.neck).multiplyScalar(0.5);
-        this.snow.stamp(mid.x, mid.z, Math.atan2(b.neck.x - b.pelvis.x, b.neck.z - b.pelvis.z), 0.3 * HEIGHT, 0.13 * HEIGHT, 0.8);
+        // rolling, sliding or lying: the body, and hands and feet where they touch the ground
+        const b = p.body, mid = this.tmp.addVectors(b.pelvis, b.neck).multiplyScalar(0.5), S = this.snow;
+        const ground = (v: THREE.Vector3) => v.y - (this.sites ? p.solids.ground(v.x, v.z) : 0) - S.depthAt(v.x, v.z);
+        if (ground(mid) < 0.1 * HEIGHT) S.stamp(mid.x, mid.z, Math.atan2(b.neck.x - b.pelvis.x, b.neck.z - b.pelvis.z), 0.3 * HEIGHT, 0.13 * HEIGHT, 0.8);
+        for (const v of [b.hand[0], b.hand[1], b.ankle[0], b.ankle[1], b.head])
+          if (ground(v) < 0.06 * HEIGHT) S.stamp(v.x, v.z, 0, 0.045 * HEIGHT, 0.04 * HEIGHT, 0.85);
       }
     }
     this.dog.update(dt, env, active);
+    // the dog sliding on its belly ploughs a furrow
+    if (this.dog.sliding && this.snow && active) {
+      const d = this.dog.body;
+      this.snow.stamp(d.pos.x, d.pos.z, d.heading, 0.3 * HEIGHT, 0.1 * HEIGHT, 0.85);
+    }
     if (active) this.keepApart();
     this.sites.doorHinge.rotation.y = DOOR_OPEN * ease(this.door);
     this.poseThings(dt, env.up);

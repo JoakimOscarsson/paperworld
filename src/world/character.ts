@@ -230,6 +230,7 @@ export class Character implements Agent {
     // the skis and poles exist from the start (hidden), so every material is patched with the rest
     this.poseGear();
     this.poseLog();
+    this.poseLantern(0);
   }
 
   /**
@@ -283,6 +284,7 @@ export class Character implements Agent {
     void rise;
 
     this.growNeeds(dt, env);
+    this.night = env.night;
     this.clipping = false;
     this.contacts.length = 0;
     this.resetPose();
@@ -324,6 +326,14 @@ export class Character implements Agent {
     }
 
     if (!this.indoors) {
+      // the lantern hand held a little out from the side
+      const pose = this.body.pose;
+      if (this.lanternOn > 0.05 && this.handFree() && !pose.hands[0]) {
+        const b = this.body;
+        const h = this.handGoal[0].copy(b.shoulder[0]).addScaledVector(b.forward, 0.08 * HEIGHT).addScaledVector(b.right, -0.06 * HEIGHT);
+        h.y -= 0.27 * HEIGHT;
+        pose.hands[0] = h;
+      }
       this.body.update(dt);
       this.object.visible = true;
     } else this.object.visible = false;
@@ -339,6 +349,7 @@ export class Character implements Agent {
     this.poseStick();
     this.poseGear();
     this.poseLog();
+    this.poseLantern(dt);
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -1503,6 +1514,77 @@ export class Character implements Agent {
     }
   }
   private windUp = 0;
+  /**
+   * A lantern he carries after dark, hanging from his left hand and swinging (a pendulum under real
+   * gravity), lighting the ground around him. Its light always exists (at zero by day): adding a light later
+   * would recompile every shader.
+   */
+  private lantern: THREE.Group | null = null;
+  private lanternLight: THREE.PointLight | null = null;
+  private lanternBob = new THREE.Vector3();
+  private lanternVel = new THREE.Vector3();
+  private lanternOn = 0;
+  private night = 0;
+  private buildLantern(): void {
+    const g = new THREE.Group();
+    const frame = mat('#2e2925', { metalness: 0.4, roughness: 0.6 });
+    const glass = new THREE.MeshStandardMaterial({ color: '#ffd9a0', emissive: '#ffb050', emissiveIntensity: 0 });
+    glass.userData.lanternGlass = true;
+    const s = HEIGHT;
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.035 * s, 0.035 * s, 0.07 * s, 6), glass);
+    const top = new THREE.Mesh(new THREE.ConeGeometry(0.045 * s, 0.03 * s, 6).translate(0, 0.05 * s, 0), frame);
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.04 * s, 0.04 * s, 0.012 * s, 6).translate(0, -0.04 * s, 0), frame);
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.025 * s, 0.004 * s, 4, 8, Math.PI).translate(0, 0.065 * s, 0), frame);
+    for (const m of [body, top, base, handle]) {
+      m.castShadow = false;
+      g.add(m);
+    }
+    this.lanternLight = new THREE.PointLight('#ffb468', 0, 0.2, 1.8);
+    g.add(this.lanternLight);
+    g.visible = false;
+    this.lantern = g;
+    this.object.add(g);
+  }
+
+  /** Whether his left hand is free for the lantern now. */
+  private handFree(): boolean {
+    const a = this.activity;
+    if (this.tumble || this.indoors || this.exit) return false;
+    if (!a) return true;
+    if (a.kind === 'chop' || a.kind === 'ski' || a.kind === 'tend' || a.kind === 'pet') return false;
+    if (a.kind === 'fire' && a.phase === 'act') return true;
+    return true;
+  }
+
+  private poseLantern(dt: number): void {
+    if (!this.lantern) this.buildLantern();
+    const L = this.lantern!, b = this.body;
+    // lit at dusk when out and about; put down (out) at home
+    const want = this.night > 0.45 && !this.indoors ? 1 : 0;
+    this.lanternOn += (want - this.lanternOn) * Math.min(1, dt * 2);
+    const show = this.lanternOn > 0.05 && this.handFree() && this.object.visible;
+    L.visible = show;
+    this.lanternLight!.intensity = show ? 0.4 * this.lanternOn * (0.92 + 0.08 * Math.sin(this.clock * 13)) : 0;
+    const glass = (L.children[0] as THREE.Mesh).material as THREE.MeshStandardMaterial;
+    glass.emissiveIntensity = show ? 1.4 * this.lanternOn : 0;
+    if (!show) {
+      this.lanternBob.set(0, 0, 0);
+      return;
+    }
+    // hanging from the hand: a pendulum under real gravity, swinging as he walks
+    const hand = b.hand[0], down = this.tmp.copy(b.gravityUp).negate(), len = 0.11 * HEIGHT;
+    if (!this.lanternBob.lengthSq()) this.lanternBob.copy(hand).addScaledVector(down, len), this.lanternVel.set(0, 0, 0);
+    this.lanternVel.addScaledVector(down, 0.5 * dt).multiplyScalar(Math.exp(-2.5 * dt));
+    this.lanternBob.addScaledVector(this.lanternVel, dt);
+    const d = this.tmp2.subVectors(this.lanternBob, hand);
+    const l = d.length() || 1e-6;
+    const fixed = this.tmp2.multiplyScalar(len / l).add(hand);
+    this.lanternVel.addScaledVector(fixed.clone().sub(this.lanternBob), 1 / Math.max(dt, 1e-3));
+    this.lanternBob.copy(fixed);
+    L.position.copy(this.lanternBob);
+    L.quaternion.setFromUnitVectors(UP, this.tmp.subVectors(hand, this.lanternBob).normalize());
+  }
+
   /** A log he carries to the fire (shown between his hands). */
   private log: THREE.Mesh | null = null;
   private carrying = false;
