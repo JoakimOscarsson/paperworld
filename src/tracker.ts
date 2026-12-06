@@ -1,4 +1,4 @@
-import { ensureGray, downsample2, type Gray } from './image';
+import { ensureGray, downsample2, bilinear, type Gray } from './image';
 import type { Profiler } from './profiler';
 import { QuadDetector, type QuadCandidate } from './detect';
 import { EdgeTracker, type FitResult } from './edgeTracker';
@@ -58,6 +58,13 @@ export class RectTracker {
      * aren't exact, so the 3D estimate is unreliable at steep tilts.)
      */
     aspectTol: 1.8,
+    /**
+     * A fresh rectangle is confirmed only once one of its edges has moved at least this far (px at 640
+     * wide) from where it was first seen. The camera is taken to stand still: a card in a hand always drifts a
+     * little (the stillest in the user's recordings moved 2.5 px in half a second), a picture frame or a
+     * window in the background does not move at all (its corners wobble by noise only, a fraction of a pixel).
+     */
+    minMovePx: 0.8,
   };
   /** Metric aspect ratio measured at acquisition (paper roughly straight-on). */
   aspect0 = 0;
@@ -77,6 +84,42 @@ export class RectTracker {
   private lastGoodT = -1e9;
   private stableCount = 0;
   private stableCorners: Float64Array | null = null;
+  /** Where the stable candidate was first seen, and how far it has moved since (largest corner move). */
+  private stableStart: Float64Array | null = null;
+  private stableMoved = 0;
+  private lines0 = new Float64Array(4);
+  private lines = new Float64Array(4);
+
+  /**
+   * Where the drawn line is, edge by edge, across fixed points along the quad `c`: at 8 points along each
+   * edge, the centre of the darkness in a short section across it (±6 px), averaged; in px along the edge's
+   * normal. Compared with the same points' first reading it tells how far each edge has moved since, to a
+   * fraction of a pixel (a line that has left the section reads as moved by as much as it can).
+   */
+  private edgeLines(g: Gray, c: ArrayLike<number>, out: Float64Array): void {
+    const R = 6, STEP = 0.5, N = (2 * R) / STEP + 1;
+    for (let e = 0; e < 4; e++) {
+      const ax = c[2 * e], ay = c[2 * e + 1], bx = c[(2 * e + 2) % 8], by = c[(2 * e + 3) % 8];
+      const len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len, ny = (bx - ax) / len;
+      let sum = 0;
+      for (let p = 0; p < 8; p++) {
+        const f = 0.15 + (0.7 * p) / 7, px = ax + (bx - ax) * f, py = ay + (by - ay) * f;
+        // the paper's level: the brightest sample; darkness below it, weighted by where it is
+        let hi = 0;
+        for (let i = 0; i < N; i++) hi = Math.max(hi, bilinear(g, px + nx * (i * STEP - R), py + ny * (i * STEP - R)));
+        let w = 0, m = 0;
+        for (let i = 0; i < N; i++) {
+          const u = i * STEP - R, v = bilinear(g, px + nx * u, py + ny * u);
+          // (off the picture: nothing)
+          const d = v < 0 ? 0 : hi - v;
+          w += d;
+          m += d * u;
+        }
+        sum += w > 0 ? m / w : 0;
+      }
+      out[e] = sum / 8;
+    }
+  }
   private lowNcc = 0;
   private lastTplT = 0;
   private lastPaperT = -1e9;
@@ -93,6 +136,7 @@ export class RectTracker {
     this.template = null;
     this.stableCount = 0;
     this.stableCorners = null;
+    this.stableStart = null;
     this.lastGoodT = -1e9;
     this.lastFit = null;
     this.vel.fill(0);
@@ -275,7 +319,20 @@ export class RectTracker {
             this.stableCount++;
           else this.stableCount = 1;
           this.stableCorners = cand.corners;
-          if (this.stableCount >= this.params.initFrames) {
+          // and it must move: something that stands perfectly still is the background, not a card in a hand.
+          // (Measured on the image along its edges as first seen, to a fraction of a pixel: the candidates'
+          // own corners come from a coarser level and jump by whole steps on noise alone.)
+          if (this.stableCount === 1 || !this.stableStart) {
+            this.stableStart = Float64Array.from(cand.corners);
+            this.stableMoved = 0;
+            this.edgeLines(gray, this.stableStart, this.lines0);
+          } else {
+            this.edgeLines(gray, this.stableStart, this.lines);
+            for (let k = 0; k < 4; k++) this.stableMoved = Math.max(this.stableMoved, Math.abs(this.lines[k] - this.lines0[k]));
+          }
+          const moved = this.stableMoved >= (this.params.minMovePx * W) / 640;
+          if (this.stableCount >= this.params.initFrames && !moved) this.failReason = 'still';
+          if (this.stableCount >= this.params.initFrames && moved) {
             const same = this.template !== null && t - this.lastGoodT < this.params.reacquireMs ? this.sameAsLost(cand, gray, W, t) : null;
             if (same) {
               // the same rectangle coming back: keep corner identity and template
