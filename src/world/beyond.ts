@@ -85,9 +85,19 @@ function plain(x: number, z: number): number {
 /** The woods' colour seen from afar (as the trees' own greens, two shades). */
 const CANOPY = [new THREE.Color('#3a5433'), new THREE.Color('#44603a')];
 
+/**
+ * Where the woods are (0 meadow .. 1 woods): big patches of forest and open meadow from low-frequency noise,
+ * more of it up on the ridges than down on the valley floors, with ragged edges (a finer noise) and small
+ * clearings. One map for everything out here: the near trees, the far tree tips and the ground's colour.
+ */
+function woodsAt(x: number, z: number): number {
+  const f = 0.55 * fbm(x * 0.42 + 11, z * 0.42 - 7) + 0.22 * fbm(x * 1.5 - 4, z * 1.5 + 2) + 0.1 * fbm(x * 5, z * 5) + 0.35 * (ridgeShare(x, z) - 0.5);
+  return smooth(0.02, 0.14, f);
+}
+
 /** The ground out here where it is the plain's alone: the ridges, and over their woods a lumpy canopy. */
 function farHeight(x: number, z: number): number {
-  return plain(x, z) + 0.06 * smooth(0.2, 0.6, ridgeShare(x, z)) * (0.5 + 0.5 * fbm(x * 9, z * 9)) * smooth(-0.6, -1.6, z);
+  return plain(x, z) + 0.06 * woodsAt(x, z) * (0.5 + 0.5 * fbm(x * 9, z * 9)) * smooth(-0.6, -1.6, z);
 }
 
 /** How much of the plain (rather than the landscape) there is at distance z behind the paper. */
@@ -189,8 +199,8 @@ export class Beyond {
   /** What rises out of the plain as the world unfolds (y scaled by the rise). */
   private land = new THREE.Group();
   private groundMesh: THREE.Mesh;
-  /** The far woods' treelines (see `buildTreelines`). */
-  private treelines: THREE.Mesh;
+  /** The far woods' tree tips (see `buildFarWoods`). */
+  private farWoods: THREE.Mesh;
   private backdrop: THREE.Mesh;
   private trees: { wood: THREE.InstancedMesh; leaves: THREE.InstancedMesh; items: { x: number; z: number; s: number; w: number; rot: number }[] }[] = [];
   private view: View | null = null;
@@ -259,13 +269,13 @@ export class Beyond {
     this.groundMesh.frustumCulled = false;
     this.land.add(this.groundMesh);
 
-    // ── real trees only near the paper; further off, treelines along the ridges
+    // ── real trees only near the paper; further off, tree tips scattered through the woods
     this.plantTrees();
     const lineMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, side: THREE.DoubleSide });
-    this.treelines = new THREE.Mesh(new THREE.BufferGeometry(), lineMat);
-    this.treelines.frustumCulled = false;
-    this.land.add(this.treelines);
-    this.buildTreelines();
+    this.farWoods = new THREE.Mesh(new THREE.BufferGeometry(), lineMat);
+    this.farWoods.frustumCulled = false;
+    this.land.add(this.farWoods);
+    this.buildFarWoods();
 
     // ── the sky, where the ground is lost in the air
     const sky = new THREE.MeshBasicMaterial({ color: '#ffffff' });
@@ -305,17 +315,15 @@ export class Beyond {
       c.offsetHSL((R() - 0.5) * 0.03, (R() - 0.5) * 0.12, (R() - 0.5) * 0.07);
       items[sp].push({ x, z, s: h, w, rot: R() * 6.28, c });
     };
-    // woods over the ridges, thickest up their slopes; a few trees out on the valley floors. Far off the
-    // trees are too small to make out: the ground there is coloured as woods instead (buildGround)
+    // real trees only near the paper, where the woods map has them (and now and then one alone out on the
+    // meadow); further off the woods are tree tips and canopy (buildFarWoods, buildGround)
     const W = rng(77);
-    for (let i = 0; i < 1400; i++) {
-      const z = -0.4 - 1.4 * Math.pow(W(), 1.3);
+    for (let i = 0; i < 2600; i++) {
+      const z = -0.4 - 1.1 * Math.pow(W(), 1.2);
       const x = (W() - 0.5) * 2 * (0.9 + 1.5 * -z);
-      const share = ridgeShare(x, z);
-      const p = 0.03 + 0.9 * smooth(0.2, 0.65, share + 0.25 * fbm(x * 2.3, z * 2.3));
-      // (fewer candidates kept far off, where each covers more ground but is seen smaller)
-      if (W() > p * 0.35) continue;
-      plant(x, z, 0.95 + 0.25 * W());
+      const p = 0.015 + 0.5 * woodsAt(x, z);
+      if (W() > p) continue;
+      plant(x, z, 0.9 + 0.3 * W());
     }
 
     for (const sp of Object.keys(items) as Sp[]) {
@@ -339,40 +347,40 @@ export class Beyond {
   }
 
   /**
-   * Woods too far off to draw tree by tree: along each ridge's crest and in rows down its face towards the
-   * viewer, a ribbon of flat tree shapes standing on the ground (a triangle each, facing the paper), so the
-   * ridge's edge against the sky is a treeline and its face has rows of crowns. A few thousand triangles for
-   * all of them, where trees as meshes would be some ninety each. They stand where the ground is the plain's
-   * alone (behind `toPlain`), so they are the same for every view: built once.
+   * Woods too far off to draw tree by tree: a flat tree shape (one triangle, facing the paper) wherever the
+   * woods map has woods, scattered at random, of many heights. Candidates are spread evenly over the width
+   * the window can see at each distance, so they thin out on the ground with distance as each covers more
+   * of it (the canopy's colour fills in between, buildGround); extra ones along each ridge's crest keep its
+   * edge against the sky a ragged treeline. A triangle a tree where a mesh would be some ninety. They stand
+   * where the ground is the plain's alone (behind `toPlain`), the same for every view: built once.
    */
-  private buildTreelines(): void {
+  private buildFarWoods(): void {
     const R = rng(907);
     const pos: number[] = [], col: number[] = [];
     const c = new THREE.Color();
-    RIDGES.forEach((r, ri) => {
+    const reach = (z: number) => 0.9 + 1.6 * -z;
+    const tip = (x: number, z: number) => {
+      if (R() > woodsAt(x, z)) return;
+      const th = (0.12 + 0.1 * R() + (R() < 0.12 ? 0.08 : 0)) * (1 + 0.025 * -z);
+      const tw = th * (0.38 + 0.16 * R());
+      const y = farHeight(x, z) - 0.035;
+      const lean = (R() - 0.5) * 0.15 * tw;
+      pos.push(x - tw / 2, y, z, x + tw / 2, y, z, x + lean, y + th, z);
+      c.copy(CANOPY[R() < 0.5 ? 0 : 1]).offsetHSL((R() - 0.5) * 0.02, (R() - 0.5) * 0.12, (R() - 0.5) * 0.08);
+      for (let v = 0; v < 3; v++) col.push(c.r, c.g, c.b);
+    };
+    for (let i = 0; i < 42000; i++) {
+      const z = -1.2 - (FAR - 1.2) * R();
+      tip((R() - 0.5) * 2 * reach(z), z);
+    }
+    for (const r of RIDGES) {
       const k = -r.z;
-      const reach = 0.9 + 1.6 * (k + r.w);
-      // rows: the crest, then down the face towards the viewer (more rows on the nearer ridges)
-      const rows = 3;
-      for (let row = 0; row < rows; row++) {
-        const f = row / rows;
-        for (let x = -reach; x < reach; ) {
-          const th = 0.14 + 0.1 * R();
-          const tw = th * (0.42 + 0.12 * R());
-          x += tw * (0.55 + 0.35 * R());
-          const crest = r.z + 0.25 * r.w * fbm(x * (0.9 / k) + k, k);
-          const z = crest + f * r.w * 0.6 + (R() - 0.5) * 0.08 * r.w;
-          // only where the woods are (with clearings), and not where this ridge is hidden under another
-          const share = ridgeShare(x, z);
-          if (share + 0.25 * fbm(x * 2.3, z * 2.3) < 0.3 || ridgeAt(r, x, z) / r.h < 0.25) continue;
-          const y = farHeight(x, z) - 0.03;
-          const lean = (R() - 0.5) * 0.15 * tw;
-          pos.push(x - tw / 2, y, z, x + tw / 2, y, z, x + lean, y + th, z);
-          c.copy(CANOPY[R() < 0.5 ? 0 : 1]).offsetHSL((R() - 0.5) * 0.02, (R() - 0.5) * 0.1, (R() - 0.5) * 0.06);
-          for (let v = 0; v < 3; v++) col.push(c.r, c.g, c.b);
-        }
+      for (let i = 0; i < 1200; i++) {
+        const x = (R() - 0.5) * 2 * reach(r.z);
+        const crest = r.z + 0.25 * r.w * fbm(x * (0.9 / k) + k, k);
+        tip(x, crest + (R() - 0.35) * 0.3 * r.w);
       }
-    });
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
@@ -380,8 +388,8 @@ export class Beyond {
     const n = new Float32Array(pos.length);
     for (let i = 0; i < n.length; i += 3) n.set([0, 0.75, 0.66], i);
     geo.setAttribute('normal', new THREE.BufferAttribute(n, 3));
-    this.treelines.geometry.dispose();
-    this.treelines.geometry = geo;
+    this.farWoods.geometry.dispose();
+    this.farWoods.geometry = geo;
   }
 
   /** For a rectangle of this aspect and the slab's window of the landscape. */
@@ -423,7 +431,7 @@ export class Beyond {
         const g = fbm(x * 1.3 + 5, z * 1.3) * 0.5 + 0.5;
         c.copy(PALETTE.grassLight).lerp(PALETTE.grassMid, g);
         c.lerp(PALETTE.grassDry, 0.35 * smooth(0.1, 0.7, fbm(x * 0.5 - 2, z * 0.5 + 4)));
-        const wood = smooth(0.15, 0.55, ridgeShare(x, z) + 0.2 * fbm(x * 2.3, z * 2.3));
+        const wood = woodsAt(x, z);
         c.lerp(g > 0.5 ? CANOPY[0] : CANOPY[1], wood * 0.9);
         col.set([c.r, c.g, c.b], n * 3);
         n++;
