@@ -34,7 +34,7 @@ import { CloudLayer } from './clouds';
 import { CloudShadows } from './cloudShadow';
 import { GlowLights } from './glow';
 import { GroundBlend, sunAndShade } from './groundBlend';
-import { BOUNCE, GRASS, GROUND, LIGHT, STYLE, UNIFIED } from './style';
+import { BOUNCE, GRASS, GROUND, LIGHT, STYLE, UNIFIED, WARMTH } from './style';
 import { groundColour, groundHeight, groundRect, groundShade, groundTime, groundWet, smooth } from './terrain';
 
 export type { World, WorldState } from './types';
@@ -116,6 +116,7 @@ function landBox(it: { prop: Prop; at: { x: number; z: number }; rot: number }, 
 /** How long the life on the slab goes on unseen (folded, or the page away); after that only time passes. */
 const LIVE_UNSEEN_S = 60;
 
+const warmC = new THREE.Color();
 const hazeC = new THREE.Color(), WHITE = new THREE.Color(1, 1, 1), hazeRGB = { r: 1, g: 1, b: 1 };
 
 export function createWorld(): World {
@@ -396,6 +397,7 @@ export function createWorld(): World {
       bridge.land.dress(dress);
     }
     if (BOUNCE) bridge.land.bakeColour();
+    if (WARMTH) bridge.land.setWalls(obstacles.filter((o): o is Extract<Obstacle, { hx: number }> => 'hx' in o && o.hx > 0.03));
     // what is solid for his limbs (bodySolids.ts): props' blocks, trees as upright cylinders, rocks as ellipsoids
     const solidShapes: SolidShape[] = [];
     for (const it of placed) {
@@ -761,6 +763,8 @@ export function createWorld(): World {
     paper.vivid.value = 1 + (UNIFIED ? 0 : STYLE === 'luminous' ? 0.4 : 0.14) * Math.pow(Math.min(sky.grade.r, sky.grade.g, sky.grade.b), 3);
     groundShade.value = smooth(0.6, 0.95, p);
     groundBlend.k.value = GROUND ? smooth(0.85, 1, p) : 0;
+    // (open, the slab's frame is the card's)
+    if (WARMTH && p > 0.95) bridge.land.warm(sky.lightDir, warmC.copy(sky.light.color).multiplyScalar(sky.light.intensity * (1 - sky.night)));
     groundBlend.sun.set(sky.light.color.r, sky.light.color.g, sky.light.color.b).multiplyScalar(sky.light.intensity * sky.sunOnGround * smooth(0.85, 1, p));
     // the air: the sky's light, pale by day and deep at night; thicker under a closed sky and in rain
     hazeC.copy(sky.hemi.color).lerp(WHITE, STYLE === 'luminous' ? 0.25 : 0.45).multiplyScalar(0.3 + 0.7 * (1 - sky.night));
