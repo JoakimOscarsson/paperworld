@@ -25,7 +25,7 @@ import { DEPTH } from './terrain';
 import { mat } from './build';
 import type { Agent, Village } from './village';
 
-export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski';
+export type ActivityKind = 'home' | 'fire' | 'chop' | 'meadow' | 'shelter' | 'goto' | 'fetch' | 'talk' | 'pet' | 'play' | 'forage' | 'ski' | 'tend';
 
 /** Places he goes, in slab space. */
 export interface CharacterSites {
@@ -91,7 +91,7 @@ interface Activity {
   /** Talking: with whom. */
   partner?: Character;
   /** Playing with the dog: getting a stick, throwing it, waiting for it, picking it up. */
-  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off';
+  stage?: 'stick' | 'throw' | 'wait' | 'pick' | 'on' | 'tour' | 'back' | 'off' | 'log' | 'carry' | 'lay' | 'light';
   /** time in the stage; throws so far; where to throw */
   st?: number;
   throws?: number;
@@ -159,6 +159,7 @@ export class Character implements Agent {
     if (old && old !== a) {
       this.lastDone[old.kind] = this.clock;
       if (old.kind === 'ski') this.onSkis = false;
+      if (old.kind === 'tend') this.carrying = false;
       for (const k of old.claims) this.village.release(k, this);
       // a stick in hand is put down where he stands
       if (old.kind === 'play') {
@@ -228,6 +229,7 @@ export class Character implements Agent {
     this.object.visible = false;
     // the skis and poles exist from the start (hidden), so every material is patched with the rest
     this.poseGear();
+    this.poseLog();
   }
 
   /**
@@ -336,6 +338,7 @@ export class Character implements Agent {
     this.poseAxe();
     this.poseStick();
     this.poseGear();
+    this.poseLog();
   }
 
   /** Just got up: not thrown again by his own get-up motion until then. */
@@ -438,6 +441,14 @@ export class Character implements Agent {
     return best;
   }
 
+  /** How much he cares to keep the fire going now: little on a summer's day, much at night and in the cold. */
+  private fireCare(env: CharacterEnv): number {
+    const cold = this.village.season?.cold ?? 0.3;
+    const day = 1 - smooth(0.35, 0.6, env.night);
+    const summerDay = day * (1 - smooth(0.02, 0.3, cold));
+    return Math.max(0.15, 1 - 0.85 * summerDay + 0.3 * this.needs.warmth);
+  }
+
   /** A free place on the log (index), nearest first; -1 if all taken. */
   private freeSeat(): number {
     const S = this.sites!, b = this.body.pos;
@@ -475,10 +486,15 @@ export class Character implements Agent {
       pet: cur === 'pet' ? 1 : dogFree ? (0.25 + 0.5 * n.social + 0.4 * (1 - smooth(0.06, 0.2, dog.pos.distanceTo(this.body.pos)))) * day * dry * (1 - 0.6 * n.rest) : 0,
       // with snow on the ground, getting out means skiing rather than strolling
       ski: cur === 'ski' ? 1.1 : (V.snow?.mean ?? 0) > 0.005 ? (0.3 + 0.75 * n.roam) * day * (1 - smooth(0.05, 0.3, env.rain)) * (1 - 0.5 * n.rest) : 0,
+      // the fire: wood on when it burns low, lit again when it is out. On a summer's day hardly anyone
+      // bothers; in the evening, at night and in the cold they do
+      tend: cur === 'tend' ? 1.3 : V.free('fire', this) && V.fuel < 0.3 && env.rain < 0.6 ? (0.35 + 0.9 * (1 - V.fuel / 0.3)) * this.fireCare(env) : 0,
       forage: cur === 'forage' ? 1 : this.forageBush() >= 0 ? (0.3 + 0.6 * n.chores) * day * dry : 0,
       play: cur === 'play' ? 1.2 : dogFree && (V.stick.state === 'block' || V.stick.still) && V.free('stick', this) ? (0.2 + 0.4 * n.roam + 0.55 * dog.playful) * day * dry * (1 - 0.6 * n.rest) : 0,
     };
     if ((V.snow?.mean ?? 0) > 0.005 && cur !== 'meadow') s.meadow *= 0.4;
+    // a cold fire is no place to warm up
+    if (cur !== 'fire') s.fire *= 0.25 + 0.75 * V.fireLevel;
     // something done a moment ago is less tempting (so the day is not the same loop over and over)
     for (const k of ['fire', 'chop', 'meadow', 'talk', 'pet', 'play', 'forage', 'ski'] as ActivityKind[]) {
       if (k === cur) continue;
@@ -667,6 +683,17 @@ export class Character implements Agent {
         span = Infinity;
         break;
       }
+      case 'tend': {
+        // wood from the pile first
+        const at = this.nav.nearestFree(S.pile.x, S.pile.z, 0.12);
+        if (!at) break;
+        claims.push('fire');
+        goal = new THREE.Vector3(at[0], 0, at[1]);
+        face = S.pile.clone();
+        stage = 'log';
+        span = Infinity;
+        break;
+      }
       case 'fetch':
         claims.push('fetch');
         if (this.tool.state === 'loose') {
@@ -749,6 +776,13 @@ export class Character implements Agent {
         // slower on tilted ground; on steep ground he stops and holds on until it eases
         const arrived = this.brace > 0.6 ? (this.brake(dt), false) : this.steer(dt, (a.run ? RUN : WALK) * (1 - 0.65 * this.widen));
         if (env.rain > 0.15 && !a.run) pose.lean = 0.1; // hunched in the rain
+        // carrying a log in both hands, in front of him
+        if (this.carrying)
+          for (let s = 0; s < 2; s++) {
+            const h = this.handGoal[s].copy(b.neck).addScaledVector(b.forward, 0.13 * HEIGHT).addScaledVector(b.right, (s ? 1 : -1) * 0.055 * HEIGHT);
+            h.y -= 0.24 * HEIGHT;
+            pose.hands[s] = h;
+          }
         if (arrived) this.phase(a, 'turn');
         break;
       }
@@ -1120,6 +1154,9 @@ export class Character implements Agent {
       case 'ski':
         this.ski(a, pose, _dt);
         break;
+      case 'tend':
+        this.tend(a, pose, _dt);
+        break;
       case 'chop':
         this.chop(a, pose);
         break;
@@ -1466,6 +1503,107 @@ export class Character implements Agent {
     }
   }
   private windUp = 0;
+  /** A log he carries to the fire (shown between his hands). */
+  private log: THREE.Mesh | null = null;
+  private carrying = false;
+
+  /**
+   * Tending the fire: a log from the woodpile, carried in both hands to the fire, laid on; if it was out,
+   * crouched low striking a light and blowing on it until it catches.
+   */
+  private tend(a: Activity, pose: Body['pose'], dt: number): void {
+    const V = this.village, S = this.sites!, b = this.body, fwd = b.forward;
+    a.st = (a.st ?? 0) + dt;
+    if (a.phase === 'leave') {
+      this.carrying = false;
+      return;
+    }
+    const bend = (k: number, at: THREE.Vector3) => {
+      pose.crouch = 1.2 * k;
+      pose.lean = 0.75 * k;
+      pose.look = at;
+    };
+    switch (a.stage) {
+      case 'log': {
+        const k = Math.sin(Math.PI * Math.min(1, a.t / 1.4));
+        bend(k, S.pile);
+        for (let s = 0; s < 2; s++) pose.hands[s] = this.handGoal[s].copy(S.pile).addScaledVector(b.right, (s ? 1 : -1) * 0.05 * HEIGHT).lerp(b.shoulder[s], 1 - k);
+        if (a.t > 0.75) this.carrying = true;
+        if (a.t > 1.4) {
+          // to the fire, to the side of it facing him
+          const away = this.tmp2.subVectors(b.pos, S.fire).setY(0);
+          if (away.lengthSq() < 1e-8) away.set(1, 0, 0);
+          const at = S.fire.clone().addScaledVector(away.normalize(), 0.075);
+          const f = this.nav.nearestFree(at.x, at.z, 0.06);
+          const route = f && this.nav.findPath(b.pos.x, b.pos.z, f[0], f[1]);
+          if (!route) return this.phase(a, 'leave');
+          this.setRoute(route);
+          a.goal.set(f![0], 0, f![1]);
+          a.face = S.fire.clone();
+          a.stage = 'carry';
+          this.phase(a, 'travel');
+        }
+        break;
+      }
+      case 'carry': {
+        // arrived: lay it on
+        a.stage = 'lay';
+        a.st = 0;
+        break;
+      }
+      case 'lay': {
+        const k = Math.sin(Math.PI * Math.min(1, a.st / 1.6));
+        bend(k, S.fire);
+        for (let s = 0; s < 2; s++) pose.hands[s] = this.handGoal[s].copy(S.fire).addScaledVector(fwd, -0.03).addScaledVector(b.right, (s ? 1 : -1) * 0.04 * HEIGHT).lerp(b.shoulder[s], 1 - k);
+        if (a.st > 0.8 && this.carrying) {
+          this.carrying = false;
+          const out = V.fuel <= 0;
+          V.fuel = Math.min(1, V.fuel + 0.55);
+          // it had gone out: it needs lighting
+          if (out) {
+            V.fuel = Math.min(V.fuel, 0.001);
+            this.relight = 0.6;
+            a.stage = 'light';
+            a.st = 0;
+          }
+        }
+        if (a.st > 1.6 && a.stage === 'lay') this.phase(a, 'leave');
+        break;
+      }
+      case 'light': {
+        // low over it, striking sparks into the tinder, then blowing until it takes
+        bend(1, S.fire);
+        pose.crouch = 1.5;
+        pose.lean = 0.95;
+        const strike = a.st < 2.2;
+        for (let s = 0; s < 2; s++) {
+          const h = this.handGoal[s].copy(S.fire).addScaledVector(fwd, -0.035).addScaledVector(b.right, (s ? 1 : -1) * 0.02 * HEIGHT);
+          h.y += (0.08 + (strike ? 0.04 * Math.max(0, Math.sin(a.st * 14 + s * Math.PI)) : 0)) * HEIGHT;
+          pose.hands[s] = h;
+        }
+        if (a.st > 2.2) V.fuel = Math.min(this.relight, 0.02 + (a.st - 2.2) * 0.12);
+        if (a.st > 7) this.phase(a, 'leave');
+        break;
+      }
+    }
+    this.poseLog();
+  }
+  private relight = 0.6;
+
+  /** The log he carries, between his hands. */
+  private poseLog(): void {
+    if (!this.log) {
+      this.log = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.048, 8).rotateZ(Math.PI / 2), mat('#7c6249'));
+      this.log.castShadow = true;
+      this.object.add(this.log);
+    }
+    const b = this.body;
+    this.log.visible = this.carrying && !this.indoors && !this.tumble;
+    if (!this.log.visible) return;
+    this.log.position.addVectors(b.hand[0], b.hand[1]).multiplyScalar(0.5);
+    this.log.rotation.set(0, b.heading, 0);
+  }
+
   /** Wearing skis (they show, and he glides on the snow). */
   onSkis = false;
   private tour: THREE.Vector3[] = [];

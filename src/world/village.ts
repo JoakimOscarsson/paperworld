@@ -49,6 +49,15 @@ export class Village {
   readonly stick = new Axe('stick');
   /** The stick is in the air or lying where it was thrown (not just dropped): the dog goes after it. */
   stickThrown = false;
+  /**
+   * The campfire's fuel, 0..1: it burns down over ~4 minutes (faster in rain) and goes out; someone has to
+   * put wood on, or light it again.
+   */
+  fuel = 0.7;
+  /** How well it burns, 0 (out) .. 1. */
+  get fireLevel(): number {
+    return this.fuel <= 0 ? 0 : THREE.MathUtils.smoothstep(this.fuel, 0, 0.2) * 0.75 + 0.25 * Math.min(1, this.fuel * 2);
+  }
   /** The cabin door: 0 shut .. 1 open. */
   door = 0;
   sites: CharacterSites | null = null;
@@ -165,6 +174,7 @@ export class Village {
       if (a instanceof Character) a.solids.moving = moving;
       else this.dog.solids.moving = moving;
     }
+    if (active) this.fuel = Math.max(0, this.fuel - (dt / 240) * (1 + 2.5 * env.rain));
     for (const p of this.people) {
       p.update(dt, env, active, rise);
       // someone down in the snow leaves the shape of a body

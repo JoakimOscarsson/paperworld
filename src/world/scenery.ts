@@ -55,6 +55,8 @@ export interface PropEnv {
   wind: THREE.Vector3;
   /** the time of year's state (season.ts) */
   season?: SeasonState;
+  /** how well the campfire burns, 0 out .. 1 (village.ts) */
+  fire?: number;
 }
 
 export interface Prop {
@@ -308,7 +310,12 @@ export function campfire(): Prop {
   g.userData.spots = { seat: new THREE.Vector3(-0.075, 0.022, 0.025) };
   return {
     object: g,
-    tick(t, shown, { night, up, wind }) {
+    tick(t, shown, { night, up, wind, fire = 1 }) {
+      // burning down, or out: smaller flames, less light, the embers dim
+      flame.visible = fire > 0.02;
+      flame.scale.setScalar(Math.max(0.001, 0.35 + 0.65 * fire));
+      M.ember.emissiveIntensity = 0.12 + 0.7 * fire;
+      shown *= fire;
       // flames rise against gravity and lean with the wind (the fire is not rotated, so these are its axes)
       leanTo.copy(up).addScaledVector(wind, 1.6).normalize();
       flame.quaternion.setFromUnitVectors(Y_AXIS, leanTo);

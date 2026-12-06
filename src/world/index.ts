@@ -117,7 +117,7 @@ export function createWorld(): World {
   grassSway.apply(grass, 5);
   const wind = new Wind();
   /** Gravity, wind and light as seen from the bridge surface, where the props and plants live. */
-  const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3(), season: seasons.state };
+  const env = { night: 0, up: new THREE.Vector3(0, 1, 0), wind: new THREE.Vector3(), season: seasons.state, fire: 1 };
   const windCard = new THREE.Vector3();
   const down = new THREE.Vector3();
   const toSurface = new THREE.Quaternion();
@@ -181,7 +181,7 @@ export function createWorld(): World {
   function updateSources(p: number): void {
     for (const c of chimneys) {
       const o = c.it.prop.object;
-      c.src.active = p >= 0.97 && c.it.inside && o.visible && segment(p, c.it.appearAt, 0.3) >= 1;
+      c.src.active = p >= 0.97 && c.it.inside && o.visible && segment(p, c.it.appearAt, 0.3) >= 1 && (c.it !== placed[2] || village.fireLevel > 0.05);
       if (!c.src.active) continue;
       o.updateWorldMatrix(true, false);
       root.worldToLocal(o.localToWorld(tmp.copy(c.from)));
@@ -570,6 +570,7 @@ export function createWorld(): World {
       const rainFelt = Math.pow(Math.max(0, (clouds.wet - 0.05) / 0.95), 1.2) * Math.min(1, clouds.visibleClouds / 2.5);
       // snow does not send them running for cover the way rain does
       const snowing = smooth(0.42, 0.55, seasons.state.cold + 0.12 * sky.night - 0.1 * (1 - sky.night) * (1 - clouds.overcast));
+      env.fire = village.fireLevel;
       village.update(dt, { night: sky.night, rain: p >= 0.97 ? rainFelt * (1 - 0.75 * snowing) : 0, wind: wind.strength, up: env.up }, p >= 0.97, bridge.rise);
       // cold enough, it snows instead; mild, snow melts (season.ts: how cold; colder at night, milder in sun)
       const sun = (1 - sky.night) * (1 - clouds.overcast);
@@ -578,7 +579,7 @@ export function createWorld(): World {
       rain.snow = snowy;
       const melt = THREE.MathUtils.clamp((0.5 - cold) * 3, 0, 1);
       const fallen = p >= 0.97 ? rainFelt : 0;
-      snow.update(dt, { fall: fallen * snowy, melt, sun, wind: env.wind, windStrength: wind.strength, fires: fireAt ? [fireAt] : [] });
+      snow.update(dt, { fall: fallen * snowy, melt, sun, wind: env.wind, windStrength: wind.strength, fires: fireAt && village.fireLevel > 0.1 ? [fireAt] : [] });
       // melting snow wets the ground
       const wetFrom = fallen * (1 - snowy) + (melt > 0 && snow.mean > 0.001 ? 0.4 : 0) + (melt > 0 && snow.props.value > 0.05 ? 0.3 : 0);
       wetness.update(dt, wetFrom, sun, wind.strength);
