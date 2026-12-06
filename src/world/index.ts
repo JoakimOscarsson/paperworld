@@ -20,6 +20,7 @@ import { rng } from './build';
 import { Snow } from './snow';
 import { Field } from './field';
 import { Storm } from './storm';
+import { Fauna } from './fauna';
 import { HEIGHT } from './body';
 import type { Obstacle } from './nav';
 import { Sky } from './sky';
@@ -216,6 +217,12 @@ export function createWorld(): World {
   bridge.surface.add(snow.object);
   village.snow = snow;
   root.userData.debug.snow = snow;
+  // birds, an owl, deer and a fox now and then (fauna.ts)
+  const fauna = new Fauna((x, z) => bridge.land.sample(x, z));
+  bridge.surface.add(fauna.object);
+  village.wild = () => fauna.wild;
+  root.userData.debug.fauna = fauna;
+  let perches: THREE.Vector3[] = [], edges: THREE.Vector3[] = [];
   village.bushes = bushes;
   village.season = seasons.state;
   root.userData.debug.bushes = bushes;
@@ -413,6 +420,29 @@ export function createWorld(): World {
     }
     leaves.sources = sources;
     leaves.clear();
+    // where birds perch: roof ridges and treetops; where wild animals step out of the woods
+    perches = [];
+    for (const it of [cab, store, wel, placed[8]]) {
+      if (!it.inside) continue;
+      it.prop.object.updateWorldMatrix(true, true);
+      const box = new THREE.Box3().setFromObject(it.prop.object);
+      bridge.surface.updateWorldMatrix(true, false);
+      const inv = bridge.surface.matrixWorld.clone().invert();
+      const c = box.getCenter(new THREE.Vector3()).applyMatrix4(inv), top = box.max.clone().applyMatrix4(inv);
+      for (const dx of [-0.05, 0, 0.05]) perches.push(new THREE.Vector3(c.x + dx * (it === cab ? 1.5 : 0.3), top.y - 0.004, c.z));
+    }
+    scatters.forEach((sc) => {
+      if (!(sc as Scatter & { kind?: string }).kind) return;
+      sc.items.forEach((item, i) => {
+        const at = sc.slab[i];
+        if (at.inside && Math.random() < 0.35) perches.push(new THREE.Vector3(at.x, at.y + item.s[1] * view.zoom * 0.93, at.z));
+      });
+    });
+    edges = [];
+    for (let k = 0; k < 200 && edges.length < 6; k++) {
+      const x = (Math.random() - 0.5) * (W - 0.1), z = 0.03 + Math.random() * 0.15;
+      if (village.nav.free(x, z) && village.nav.findPath(x, z, 0, DEPTH * 0.7)) edges.push(new THREE.Vector3(x, 0, z));
+    }
     // where snow lies: not on solid things; less under roofs' eaves and tree crowns
     const inside = (o: Obstacle, x: number, z: number, grow: number) => {
       if ('r' in o) return Math.hypot(x - o.x, z - o.z) < o.r + grow;
@@ -617,6 +647,19 @@ export function createWorld(): World {
         p >= 0.97,
       );
       flowers.object.visible = bushes.object.visible = leaves.object.visible = p > 0.5;
+      fauna.object.visible = p >= 0.97;
+      if (p >= 0.97)
+        fauna.update(dt, {
+          nav: village.nav,
+          width: bridge.width,
+          depth: DEPTH,
+          ground: (x, z) => bridge.land.sample(x, z),
+          up: env.up,
+          perches,
+          edges,
+          threats: village.agents,
+          events: { birds: village.event('birds'), owl: village.event('owl'), deer: village.event('deer'), fox: village.event('fox') },
+        });
       // a closed, dark deck makes it overcast; scattered white clouds hardly dim the sun
       sky.overcast = clouds.overcast;
       // lightning: somewhere on (or just off) the ground, from the cloud base; its flash lights everything

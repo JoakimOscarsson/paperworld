@@ -123,6 +123,8 @@ export class Village {
   /** The berry bushes to forage, and the time of year (set by the world). */
   bushes: Bushes | null = null;
   snow: Snow | null = null;
+  /** Wild animals about (fauna.ts), for the dog. */
+  wild: () => { pos: THREE.Vector3; fleeing: boolean }[] = () => [];
   /** Time of year 0..1, and the wind in slab space (set by the world). */
   seasonT = 0.3;
   readonly windVec = new THREE.Vector3();
@@ -136,6 +138,11 @@ export class Village {
 
   constructor() {
     this.people = [new Character(this, 'Tor', LOOKS[0], WARDROBES[0]), new Character(this, 'Ylva', LOOKS[1], WARDROBES[1])];
+    // visitors (fauna.ts): birds by day, an owl some nights, deer at dawn and dusk, a fox at night
+    this.addEvent({ name: 'birds', chance: 0.07, span: 120, rest: 160, when: (v) => v.world.day > 0.6 && v.world.rain < 0.2 });
+    this.addEvent({ name: 'owl', chance: 0.08, span: 150, rest: 300, when: (v) => v.world.night > 0.8 && v.world.rain < 0.3 });
+    this.addEvent({ name: 'deer', chance: 0.05, span: 100, rest: 360, when: (v) => (v.world.night > 0.2 && v.world.night < 0.85) || v.people.every((p) => p.indoors) });
+    this.addEvent({ name: 'fox', chance: 0.05, span: 90, rest: 400, when: (v) => v.world.night > 0.4 });
     // thunderstorms now and then in heavy rain under an overcast sky
     this.addEvent({ name: 'storm', chance: 0.12, span: 70, rest: 240, when: (v) => v.world.overcast > 0.5 && v.world.rain > 0.35 && (v.snow?.mean ?? 0) < 0.003 });
     // skiing is an outing they take now and then when there is snow, not every time they go out

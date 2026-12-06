@@ -42,6 +42,24 @@ const G = 0.44;
 /** Steeper than this (degrees) it can not keep its footing. */
 const SLIP_DEG = 31;
 
+/** What kind of four-legged animal a body is: size, proportions, coat, ears, tail. */
+export interface Profile {
+  size: number;
+  legs: number;
+  length: number;
+  coat: string;
+  light: string;
+  dark: string;
+  ears: 'floppy' | 'pointy' | 'deer';
+  antlers?: boolean;
+  tail: number;
+  bushy?: boolean;
+  neck: number;
+}
+export const DOG: Profile = { size: 1, legs: 1, length: 1, coat: '#8b6440', light: '#d1b08a', dark: '#4e3825', ears: 'floppy', tail: 1, neck: 1 };
+export const DEER: Profile = { size: 1.25, legs: 1.75, length: 1.2, coat: '#8a5a36', light: '#e9dcc4', dark: '#4a3322', ears: 'deer', tail: 0.4, neck: 1.9 };
+export const FOX: Profile = { size: 0.8, legs: 0.95, length: 1.15, coat: '#c0612a', light: '#f0e6d6', dark: '#2a1e18', ears: 'pointy', tail: 1.6, bushy: true, neck: 0.9 };
+
 /** The kennel: where to stand in front of it, a spot inside, and which way is out (unit, xz). */
 export interface KennelSite {
   front: THREE.Vector3;
@@ -49,7 +67,7 @@ export interface KennelSite {
   out: THREE.Vector2;
 }
 
-export type DogActivity = 'kennel' | 'lie' | 'follow' | 'wander' | 'greet' | 'pet' | 'game';
+export type DogActivity = 'kennel' | 'lie' | 'follow' | 'wander' | 'greet' | 'pet' | 'game' | 'chase';
 
 const smooth = (e0: number, e1: number, x: number) => THREE.MathUtils.smoothstep(x, e0, e1);
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -113,8 +131,16 @@ export class DogBody {
     upper: Segment[]; lower: Segment[]; paw: THREE.Mesh[]; tail: Segment[];
   };
 
-  constructor(private ground: (x: number, z: number) => number) {
-    const coat = mat('#8b6440'), light = mat('#d1b08a'), dark = mat('#4e3825'), nose = mat('#1d1916');
+  /** Size (card units per "body height" unit) and proportions. */
+  readonly h: number;
+  readonly d: { SHOULDER_H: number; HIP_H: number; HALF: number; UPPER: number; LOWER: number; STANCE_W: number };
+
+  constructor(private ground: (x: number, z: number) => number, readonly profile: Profile = DOG) {
+    const P = profile;
+    this.h = HEIGHT * P.size;
+    const L = P.legs;
+    this.d = { SHOULDER_H: SHOULDER_H * L, HIP_H: HIP_H * L, HALF: HALF * P.length, UPPER: UPPER * L, LOWER: LOWER * L, STANCE_W };
+    const coat = mat(P.coat), light = mat(P.light), dark = mat(P.dark), nose = mat('#1d1916');
     this.materials = [coat, light, dark, nose];
     for (const m of [coat, light, dark]) Object.assign(m.userData, { porosity: 0.85, wetGloss: 0.35, wetSelf: this.wet });
     nose.userData.noWet = true;
@@ -132,34 +158,52 @@ export class DogBody {
     // the head: built looking along +z
     const head = new THREE.Group();
     this.object.add(head);
-    const skull = ball(0.075 * H, coat, head);
+    const skull = ball(0.075 * this.h, coat, head);
     skull.scale.set(0.95, 0.9, 1.05);
-    const muzzle = new THREE.Mesh(new THREE.CapsuleGeometry(0.038 * H, 0.06 * H, 3, 8).rotateX(Math.PI / 2), light);
-    muzzle.position.set(0, -0.022 * H, 0.085 * H);
+    const muzzle = new THREE.Mesh(new THREE.CapsuleGeometry(0.038 * this.h, 0.06 * this.h, 3, 8).rotateX(Math.PI / 2), light);
+    muzzle.position.set(0, -0.022 * this.h, 0.085 * this.h);
     muzzle.castShadow = true;
     head.add(muzzle);
-    const tip = ball(0.018 * H, nose, head);
-    tip.position.set(0, -0.012 * H, 0.15 * H);
+    const tip = ball(0.018 * this.h, nose, head);
+    tip.position.set(0, -0.012 * this.h, 0.15 * this.h);
     for (const s of [-1, 1]) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.04 * H, 8, 6), dark);
-      ear.scale.set(0.35, 1.2, 0.8);
-      ear.position.set(s * 0.068 * H, -0.01 * H, -0.01 * H);
-      ear.rotation.z = s * 0.25;
+      // floppy ears hang at the sides; a fox's stand up, pointed; a deer's are big and stick out
+      const ear = P.ears === 'floppy' ? new THREE.Mesh(new THREE.SphereGeometry(0.04 * this.h, 8, 6), dark) : new THREE.Mesh(new THREE.ConeGeometry(0.03 * this.h, (P.ears === 'deer' ? 0.11 : 0.08) * this.h, 4), P.ears === 'deer' ? coat : dark);
+      if (P.ears === 'floppy') {
+        ear.scale.set(0.35, 1.2, 0.8);
+        ear.position.set(s * 0.068 * this.h, -0.01 * this.h, -0.01 * this.h);
+        ear.rotation.z = s * 0.25;
+      } else {
+        ear.scale.set(1, 1, 0.45);
+        ear.position.set(s * 0.05 * this.h, 0.07 * this.h, -0.02 * this.h);
+        ear.rotation.z = -s * (P.ears === 'deer' ? 0.9 : 0.25);
+      }
       ear.castShadow = true;
       head.add(ear);
-      const eye = ball(0.011 * H, nose, head);
-      eye.position.set(s * 0.034 * H, 0.025 * H, 0.06 * H);
+      if (P.antlers) {
+        const ant = mat('#d8c8a8');
+        const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.006 * this.h, 0.01 * this.h, 0.16 * this.h, 4).translate(0, 0.08 * this.h, 0), ant);
+        beam.position.set(s * 0.03 * this.h, 0.06 * this.h, -0.01 * this.h);
+        beam.rotation.set(-0.3, 0, -s * 0.35);
+        const tine = new THREE.Mesh(new THREE.CylinderGeometry(0.004 * this.h, 0.007 * this.h, 0.07 * this.h, 4).translate(0, 0.035 * this.h, 0), ant);
+        tine.position.set(0, 0.08 * this.h, 0);
+        tine.rotation.set(0.8, 0, 0);
+        beam.add(tine);
+        head.add(beam);
+      }
+      const eye = ball(0.011 * this.h, nose, head);
+      eye.position.set(s * 0.034 * this.h, 0.025 * this.h, 0.06 * this.h);
     }
     this.parts = {
-      torso: seg(2 * HALF, 0.1 * H, coat, 0.88),
-      chest: ball(0.115 * H, coat),
-      rump: ball(0.1 * H, coat),
-      neck: seg(0.1 * H, 0.058 * H, coat),
+      torso: seg(2 * this.d.HALF, 0.1 * this.h, coat, 0.88),
+      chest: ball(0.115 * this.h, coat),
+      rump: ball(0.1 * this.h, coat),
+      neck: seg(0.1 * this.h * P.neck, 0.058 * this.h, coat),
       head,
-      upper: [0, 1, 2, 3].map((i) => seg(UPPER, (i < 2 ? 0.038 : 0.045) * H, coat)),
-      lower: [0, 1, 2, 3].map(() => seg(LOWER, 0.03 * H, coat)),
-      paw: [0, 1, 2, 3].map(() => ball(0.033 * H, light)),
-      tail: [0, 1].map((i) => seg(0.1 * H, (i ? 0.02 : 0.026) * H, i ? light : coat)),
+      upper: [0, 1, 2, 3].map((i) => seg(this.d.UPPER, (i < 2 ? 0.038 : 0.045) * this.h, coat)),
+      lower: [0, 1, 2, 3].map(() => seg(this.d.LOWER, 0.03 * this.h, coat)),
+      paw: [0, 1, 2, 3].map(() => ball(0.033 * this.h, light)),
+      tail: [0, 1].map((i) => seg(0.1 * this.h * P.tail, (i ? 0.02 : 0.026) * this.h * (P.bushy ? 1.9 : 1), i ? light : coat)),
     };
     this.parts.chest.scale.set(0.9, 1, 1);
   }
@@ -184,14 +228,14 @@ export class DogBody {
   private stance(i: number, out: THREE.Vector3): THREE.Vector3 {
     const P = this.sm, fwd = this.forward, right = this.right;
     const front = i < 2, side = i % 2 ? 1 : -1;
-    out.copy(this.pos).addScaledVector(fwd, front ? HALF * 1.05 : -HALF * 0.95);
-    out.addScaledVector(right, side * STANCE_W * (1 + 0.8 * this.pose.widen));
-    if (front) out.addScaledVector(fwd, 0.14 * H * P.lie);
-    else out.addScaledVector(fwd, 0.05 * H * P.sit + 0.08 * H * P.lie).addScaledVector(right, side * 0.05 * H * P.lie);
+    out.copy(this.pos).addScaledVector(fwd, front ? this.d.HALF * 1.05 : -this.d.HALF * 0.95);
+    out.addScaledVector(right, side * this.d.STANCE_W * (1 + 0.8 * this.pose.widen));
+    if (front) out.addScaledVector(fwd, 0.14 * this.h * P.lie);
+    else out.addScaledVector(fwd, 0.05 * this.h * P.sit + 0.08 * this.h * P.lie).addScaledVector(right, side * 0.05 * this.h * P.lie);
     // lead into the step
     out.addScaledVector(this.vel, 0.1);
     // paddling for grip
-    if (this.pose.scrabble > 0) out.addScaledVector(fwd, Math.sin(this.time * 22 + i * 1.7) * 0.06 * H * this.pose.scrabble);
+    if (this.pose.scrabble > 0) out.addScaledVector(fwd, Math.sin(this.time * 22 + i * 1.7) * 0.06 * this.h * this.pose.scrabble);
     out.y = this.ground(out.x, out.z);
     return out;
   }
@@ -222,7 +266,7 @@ export class DogBody {
     for (let g = 0; g < 2; g++) {
       const pair = g === 0 ? [0, 3] : [1, 2];
       if (swinging(g) || swinging(1 - g)) continue;
-      const reach = p.scrabble > 0 ? 0.01 * H : speed > 0.01 ? Math.max(0.05 * H, speed * Ts * 0.9) : 0.06 * H;
+      const reach = p.scrabble > 0 ? 0.01 * this.h : speed > 0.01 ? Math.max(0.05 * this.h, speed * Ts * 0.9) : 0.06 * this.h;
       if (!pair.some((i) => this.feet[i].pos.distanceTo(this.stance(i, _b)) > reach)) continue;
       for (const i of pair) {
         const f = this.feet[i];
@@ -237,7 +281,7 @@ export class DogBody {
       if (!f.swing) continue;
       f.t = Math.min(1, f.t + dt / Ts);
       const e = f.t * f.t * (3 - 2 * f.t);
-      f.pos.lerpVectors(f.from, f.to, e).addScaledVector(U, Math.sin(Math.PI * f.t) * 0.07 * H);
+      f.pos.lerpVectors(f.from, f.to, e).addScaledVector(U, Math.sin(Math.PI * f.t) * 0.07 * this.h);
       if (f.t >= 1) {
         f.swing = false;
         this.onStep?.(f.pos, this.heading);
@@ -245,13 +289,13 @@ export class DogBody {
     }
 
     // ── shoulders and hips over the feet
-    const bob = speed > 0.02 ? Math.abs(Math.sin(this.time * 14)) * 0.015 * H : 0;
-    const sh = SHOULDER_H * (1 - 0.4 * sm.crouch - 0.7 * sm.lie) - bob;
-    const hh = HIP_H * (1 - 0.35 * sm.crouch - 0.6 * sm.sit * (1 - sm.lie) - 0.7 * sm.lie) - bob;
-    _a.copy(this.pos).addScaledVector(fwd, HALF);
+    const bob = speed > 0.02 ? Math.abs(Math.sin(this.time * 14)) * 0.015 * this.h : 0;
+    const sh = this.d.SHOULDER_H * (1 - 0.4 * sm.crouch - 0.7 * sm.lie) - bob;
+    const hh = this.d.HIP_H * (1 - 0.35 * sm.crouch - 0.6 * sm.sit * (1 - sm.lie) - 0.7 * sm.lie) - bob;
+    _a.copy(this.pos).addScaledVector(fwd, this.d.HALF);
     _a.y = this.ground(_a.x, _a.z);
     const S = _a.addScaledVector(U, sh);
-    _b.copy(this.pos).addScaledVector(fwd, -HALF + 0.05 * H * sm.sit);
+    _b.copy(this.pos).addScaledVector(fwd, -this.d.HALF + 0.05 * this.h * sm.sit);
     _b.y = this.ground(_b.x, _b.z);
     const Hp = _b.addScaledVector(U, hh);
     if (!this.shoulder.lengthSq()) this.shoulder.copy(S), this.hips.copy(Hp);
@@ -260,32 +304,32 @@ export class DogBody {
     // shaking off water: the body twists quickly side to side, most at the shoulders
     if (p.shake > 0) {
       const w = Math.sin(this.time * 38) * p.shake;
-      this.shoulder.addScaledVector(right, w * 0.035 * H);
-      this.hips.addScaledVector(right, -w * 0.02 * H);
+      this.shoulder.addScaledVector(right, w * 0.035 * this.h);
+      this.hips.addScaledVector(right, -w * 0.02 * this.h);
     }
     const back = _c.subVectors(this.shoulder, this.hips).normalize();
     this.parts.torso.set(this.hips, this.shoulder, U);
-    this.parts.chest.position.copy(this.shoulder).addScaledVector(back, -0.02 * H).addScaledVector(U, -0.01 * H);
+    this.parts.chest.position.copy(this.shoulder).addScaledVector(back, -0.02 * this.h).addScaledVector(U, -0.01 * this.h);
     this.parts.rump.position.copy(this.hips);
     this.parts.chest.quaternion.setFromUnitVectors(Y, U);
 
     // ── legs
     for (let i = 0; i < 4; i++) {
       const front = i < 2, side = i % 2 ? 1 : -1;
-      const root = new THREE.Vector3().copy(front ? this.shoulder : this.hips).addScaledVector(right, side * 0.05 * H).addScaledVector(U, -0.045 * H);
+      const root = new THREE.Vector3().copy(front ? this.shoulder : this.hips).addScaledVector(right, side * 0.05 * this.h).addScaledVector(U, -0.045 * this.h);
       const end = new THREE.Vector3(), mid = new THREE.Vector3();
       const foot = this.feet[i].pos;
-      const target = _b.copy(foot).addScaledVector(U, 0.022 * H);
+      const target = _b.copy(foot).addScaledVector(U, 0.022 * this.h);
       // elbows point back, knees forward (folded up under it when it sits or lies)
       const pole = new THREE.Vector3().copy(fwd).multiplyScalar(front ? -1 : 1).addScaledVector(U, front ? 0 : 0.2);
-      ik(root, target, UPPER, LOWER, pole, mid, end);
+      ik(root, target, this.d.UPPER, this.d.LOWER, pole, mid, end);
       this.parts.upper[i].set(root, mid);
       this.parts.lower[i].set(mid, end);
-      this.parts.paw[i].position.copy(end).addScaledVector(fwd, 0.012 * H);
+      this.parts.paw[i].position.copy(end).addScaledVector(fwd, 0.012 * this.h);
     }
 
     // ── neck and head: looking at something, nose to the ground, or resting on its paws
-    const neckBase = new THREE.Vector3().copy(this.shoulder).addScaledVector(back, 0.04 * H).addScaledVector(U, 0.04 * H);
+    const neckBase = new THREE.Vector3().copy(this.shoulder).addScaledVector(back, 0.04 * this.h).addScaledVector(U, 0.04 * this.h);
     const want = new THREE.Vector3().copy(back).multiplyScalar(0.5).addScaledVector(U, 0.85);
     if (p.look) {
       const to = _a.subVectors(p.look, neckBase);
@@ -294,12 +338,12 @@ export class DogBody {
     }
     want.normalize();
     // nose down to the ground ahead
-    const groundAhead = _a.copy(this.pos).addScaledVector(fwd, HALF + 0.2 * H);
-    groundAhead.y = this.ground(groundAhead.x, groundAhead.z) + 0.05 * H;
+    const groundAhead = _a.copy(this.pos).addScaledVector(fwd, this.d.HALF + 0.2 * this.h);
+    groundAhead.y = this.ground(groundAhead.x, groundAhead.z) + 0.05 * this.h;
     const toGround = _b.subVectors(groundAhead, neckBase).normalize();
     want.lerp(toGround, Math.max(sm.sniff, sm.sleep * 0.8)).normalize();
     this.headDir.lerp(want, follow(8, dt)).normalize();
-    const headAt = new THREE.Vector3().copy(neckBase).addScaledVector(this.headDir, 0.12 * H * (1 - 0.3 * sm.sleep));
+    const headAt = new THREE.Vector3().copy(neckBase).addScaledVector(this.headDir, 0.12 * this.h * this.profile.neck * (1 - 0.3 * sm.sleep));
     this.head.copy(headAt);
     this.parts.neck.set(neckBase, headAt);
     // the face looks along the head direction, levelled out a little
@@ -311,17 +355,17 @@ export class DogBody {
     this.parts.head.position.copy(headAt);
     this.parts.head.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(hx, hy, face));
     this.headFwd.copy(face);
-    this.mouth.copy(headAt).addScaledVector(face, 0.13 * H).addScaledVector(hy, -0.035 * H);
+    this.mouth.copy(headAt).addScaledVector(face, 0.13 * this.h).addScaledVector(hy, -0.035 * this.h);
 
     // ── tail: up with its mood, wagging
     this.wagPhase += dt * (6 + 10 * p.wag);
-    const tailRoot = _a.copy(this.hips).addScaledVector(back, -0.07 * H).addScaledVector(U, 0.03 * H);
+    const tailRoot = _a.copy(this.hips).addScaledVector(back, -0.07 * this.h).addScaledVector(U, 0.03 * this.h);
     const lift = 0.5 + 0.7 * p.tail;
     const yaw = Math.sin(this.wagPhase) * (0.15 + 0.7 * p.wag);
     const dir1 = new THREE.Vector3().copy(back).multiplyScalar(-Math.cos(lift)).addScaledVector(U, Math.sin(lift)).addScaledVector(right, yaw * 0.6).normalize();
-    const t1 = new THREE.Vector3().copy(tailRoot).addScaledVector(dir1, 0.1 * H);
+    const t1 = new THREE.Vector3().copy(tailRoot).addScaledVector(dir1, 0.1 * this.h * this.profile.tail);
     const dir2 = dir1.clone().addScaledVector(U, 0.3).addScaledVector(right, yaw * 0.5).normalize();
-    const t2 = new THREE.Vector3().copy(t1).addScaledVector(dir2, 0.09 * H);
+    const t2 = new THREE.Vector3().copy(t1).addScaledVector(dir2, 0.09 * this.h * this.profile.tail);
     this.parts.tail[0].set(tailRoot.clone(), t1);
     this.parts.tail[1].set(t1, t2);
   }
@@ -539,6 +583,8 @@ export class Dog implements Agent {
       follow: out.length ? 0.25 + 0.7 * n.company : 0,
       wander: 0.35 + 0.2 * n.play,
       greet: down || (this.greetFor && this.clock < this.greetUntil) ? 1.6 : 0,
+      // a deer or a fox about: after it!
+      chase: V.wild().some((w) => w.pos.distanceTo(this.body.pos) < 0.5) ? 1.8 : 0,
       pet: 0,
       game: 0,
     };
@@ -577,6 +623,9 @@ export class Dog implements Agent {
         this.task = { kind, goal: null, t: 0, going: false, who: c };
         return;
       }
+      case 'chase':
+        this.task = { kind, goal: null, t: 0, going: false };
+        return;
       case 'greet':
         this.task = { kind, goal: null, t: 0, going: false, who: who ?? this.greetFor ?? undefined };
         this.greetFor = null;
@@ -739,6 +788,21 @@ export class Dog implements Agent {
           if (!c.tumble && T.t > 4) this.task = null;
         }
         if (!c.tumble && T.t > 2.5 && d < 0.06) this.task = null;
+        break;
+      }
+      case 'chase': {
+        // after the nearest wild animal, until it is gone
+        const prey = this.village.wild().sort((a, b) => a.pos.distanceTo(this.body.pos) - b.pos.distanceTo(this.body.pos))[0];
+        if (!prey || T.t > 15) {
+          this.task = null;
+          break;
+        }
+        p.wag = 0.6;
+        p.tail = 1;
+        p.look = prey.pos;
+        if (!T.going || T.t % 0.7 < dt) T.going = this.routeTo(prey.pos);
+        if (T.going) T.going = !this.travel(dt, RUN);
+        else this.brake(dt);
         break;
       }
       case 'pet': {
