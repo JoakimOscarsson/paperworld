@@ -83,21 +83,42 @@ export class Builder {
   /**
    * `shade`: darkens what is close to the prop's base (y = 0, the ground it stands on) through vertex
    * colours, as the ground and the walls keep the sky's light off each other there: a prop sits on its
-   * ground instead of floating over it. Costs nothing per frame. Not for props whose materials are also
-   * used on geometry without vertex colours.
+   * ground instead of floating over it. Costs nothing per frame.
+   *
+   * With it, materials that differ in nothing but their colour (the browns of logs, planks, door and trim; the
+   * greys of stones) are drawn as one: each piece's colour goes into its vertices, and the mesh gets a white
+   * material they share (`sharedLike`). A cabin is five draws instead of ten.
    */
   build(castShadow = true, shade = true): THREE.Group {
     const g = new THREE.Group();
+    const groups = new Map<THREE.Material, THREE.BufferGeometry[]>();
     for (const [material, list] of this.parts) {
       const merged = mergeGeometries(list);
       list.forEach((x) => x.dispose());
+      let drawn = material;
       if (shade) {
+        const std = material as THREE.MeshStandardMaterial;
+        const share = sharedLike(std);
+        const tint = share ? std.color : WHITE;
+        if (share) drawn = share;
+        else std.vertexColors = true;
         const pos = merged.attributes.position;
         const col = new Float32Array(pos.count * 3);
-        for (let i = 0; i < pos.count; i++) col.fill(1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H), i * 3, i * 3 + 3);
+        for (let i = 0; i < pos.count; i++) {
+          const k = 1 - 0.42 * Math.exp(-Math.max(0, pos.getY(i)) / SHADE_H);
+          col[i * 3] = tint.r * k;
+          col[i * 3 + 1] = tint.g * k;
+          col[i * 3 + 2] = tint.b * k;
+        }
         merged.setAttribute('color', new THREE.BufferAttribute(col, 3));
-        (material as THREE.MeshStandardMaterial).vertexColors = true;
       }
+      const list2 = groups.get(drawn) ?? [];
+      groups.set(drawn, list2);
+      list2.push(merged);
+    }
+    for (const [material, list] of groups) {
+      const merged = list.length > 1 ? mergeGeometries(list) : list[0];
+      if (list.length > 1) list.forEach((x) => x.dispose());
       const mesh = new THREE.Mesh(merged, material);
       mesh.castShadow = castShadow;
       mesh.receiveShadow = true;
@@ -106,6 +127,35 @@ export class Builder {
     this.parts.clear();
     return g;
   }
+}
+
+const WHITE = new THREE.Color(1, 1, 1);
+const shared = new Map<string, THREE.MeshStandardMaterial>();
+/**
+ * The white, vertex-coloured material that stands in for every plain material like `m` but for its colour
+ * (same textures, roughness, the same `userData` but for the tile); null if `m` is not plain (it glows, is
+ * see-through, or carries something of its own in `userData`, or has a shader patch of its own).
+ */
+function sharedLike(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial | null {
+  if (!m.isMeshStandardMaterial || m.transparent || m.vertexColors || (m.emissive && m.emissive.getHex() !== 0) || m.alphaTest > 0) return null;
+  // (a shader of its own stays its own)
+  if (m.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile) return null;
+  const data: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(m.userData)) {
+    if (k === 'tile') continue;
+    if (typeof v === 'object' && v !== null) return null;
+    data[k] = v;
+  }
+  const key = [m.map?.id ?? 0, m.normalMap?.id ?? 0, m.roughness, m.metalness, m.flatShading, m.side, JSON.stringify(data, Object.keys(data).sort())].join('|');
+  let s = shared.get(key);
+  if (!s) {
+    s = m.clone();
+    s.color.set(1, 1, 1);
+    s.vertexColors = true;
+    Object.assign(s.userData, data);
+    shared.set(key, s);
+  }
+  return s;
 }
 
 /** Height over which a prop's base shade fades out (land units). */
