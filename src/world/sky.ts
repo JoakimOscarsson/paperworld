@@ -60,7 +60,7 @@ function sample(r: Ramp, e: number, out: THREE.Color): THREE.Color {
 }
 
 /** Low sun: a golden sun, and a sky whose light is a cool lavender against it. */
-const LOW = { sun: new THREE.Color('#ffc078'), sky: new THREE.Color('#b9b4d6') };
+const LOW = { sun: new THREE.Color('#ffc078'), sky: new THREE.Color('#b9b4d6'), red: new THREE.Color('#ff5326') };
 
 const SKY = {
   moon: new THREE.Color('#a9bbe6'),
@@ -107,6 +107,8 @@ export class Sky {
   readonly fill = new THREE.AmbientLight('#ffffff', 0);
   /** 1 around sunrise and sunset, 0 by day and at night (the picture is lifted then: paper.ts). */
   lowSky = 0;
+  /** How much the picture is lifted for a low sun, 0..1. */
+  lift = 0;
   /** How much sun level ground gets, 0..1 (for the light it throws back). */
   sunOnGround = 0;
   /** 0 by day, 1 at night: for window glow, fire brightness and the like. */
@@ -251,9 +253,13 @@ export class Sky {
       sample(SUN, e, l.color);
       // low sun: gold rather than red, and no weaker for being low (the land went dim and brown)
       const low = 1 - smooth(0.12, 0.34, e);
-      l.color.lerp(LOW.sun, 0.55 * low);
+      // gold only once the sun is a little way up; on the horizon it is red (redder still in the evening,
+      // when the day's dust is in the air)
+      const gold = smooth(0.06, 0.16, e) * low;
+      l.color.lerp(LOW.sun, 0.55 * gold);
+      if (this.hours > 12) l.color.lerp(LOW.red, 0.45 * (1 - smooth(0.03, 0.16, e)));
       if (LUM) l.color.lerp(LUM.sun, 0.55 * smooth(0.1, 0.4, e));
-      l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * low) * strength * (1 - 0.6 * this.overcast);
+      l.intensity = 2.6 * CONTRAST.sun * (1 + 0.75 * gold + 0.25 * (low - gold)) * strength * (1 - 0.6 * this.overcast);
     } else {
       l.color.copy(SKY.moon);
       l.intensity = 0.8 * strength;
@@ -271,6 +277,8 @@ export class Sky {
       h.color.lerp(LOW.sky, 0.6 * lowSky);
       h.intensity += 1.5 * lowSky;
       this.lowSky = lowSky;
+      // the picture's lift: most when the sun is a hand above the horizon, little when it is on it
+      this.lift = smooth(-0.02, 0.15, e) * (1 - smooth(0.15, 0.34, e));
     }
     if (LUM) {
       const day = smooth(0.05, 0.35, e) * (1 - this.overcast);
@@ -302,7 +310,7 @@ export class Sky {
       this.fill.intensity += 0.07 * glow;
     }
     // (the grade's cast at low sun is halved: with the sun's own colour it made everything brown)
-    sample(GRADE, e, tmpC).lerp(WHITE, Math.min(1, this.overcast * 0.6 + 0.35 * glow + 0.5 * smooth(-0.1, 0.0, e) * (1 - smooth(0.12, 0.34, e))));
+    sample(GRADE, e, tmpC).lerp(WHITE, Math.min(1, this.overcast * 0.6 + 0.35 * glow + 0.5 * smooth(0.03, 0.12, e) * (1 - smooth(0.12, 0.34, e))));
     tmpC.getRGB(tmpRGB, THREE.SRGBColorSpace);
     this.grade.setRGB(tmpRGB.r, tmpRGB.g, tmpRGB.b, THREE.LinearSRGBColorSpace);
     this.directLight.copy(l.color).multiplyScalar(l.intensity);
