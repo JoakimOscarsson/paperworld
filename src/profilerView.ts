@@ -11,6 +11,11 @@ export interface LiveInfo {
   budgetMs: number;
   env: Record<string, string>;
   latencyKind: string;
+  /**
+   * Metrics of another tracker as [label, value, class?]: shown instead of the card tracker's confidence,
+   * inliers, fit RMS and template NCC (the table app's debug page uses this).
+   */
+  metrics?: [string, string, string?][];
 }
 
 const COLORS: Record<string, string> = {
@@ -123,10 +128,12 @@ export class ProfilerView {
       m('Budget / headroom', `${f(budget, 1)} / ${f(headroom, 1)} ms`) +
       m(`Latency (${info.latencyKind})`, s.latency ? `${f(s.latency.mean, 1)} / p95 ${f(s.latency.p95, 1)}` : '–') +
       m('State', info.state, info.state === 'tracking' ? 'ok' : info.state === 'coasting' ? 'warn' : '') +
-      m('Confidence', f(info.confidence)) +
+      (info.metrics
+        ? info.metrics.map(([k, v, c]) => m(k, v, c ?? '')).join('')
+        : m('Confidence', f(info.confidence)) +
       m('Inliers / edges', `${f(info.inlierFrac * 100, 0)}% / ${info.edges}`) +
       m('Fit RMS', f(info.rms) + ' px') +
-      m('Template NCC', f(info.ncc)) +
+          m('Template NCC', f(info.ncc))) +
       (info.gtError !== null ? m('GT error', f(info.gtError, 2) + ' px', info.gtError < 3 ? 'ok' : info.gtError < 8 ? 'warn' : 'bad') : '');
 
     const tot = Math.max(1e-9, s.total.mean);

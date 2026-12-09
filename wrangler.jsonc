@@ -1,10 +1,14 @@
 // Cloudflare Workers (static assets): `npm run build`, then `npx wrangler deploy` uploads dist/.
-// No Worker code: Cloudflare serves the files. public/_headers (copied into dist/) sets the response headers;
-// /debug and /world reach debug.html and world.html.
+// Cloudflare serves the files; the Worker (worker/index.ts) only answers /api/rec, the debug recordings
+// (stored in the R2 bucket below; set up once, see src/table/README.md). public/_headers (copied into
+// dist/) sets the response headers; /debug and /world reach debug.html and world.html.
 {
   "name": "paperworld",
   "compatibility_date": "2026-11-01",
+  "main": "worker/index.ts",
+  "r2_buckets": [{ "binding": "REC", "bucket_name": "paperworld-recordings" }],
   "assets": {
+    "binding": "ASSETS",
     "directory": "./dist",
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"

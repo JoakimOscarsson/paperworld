@@ -32,6 +32,16 @@
         "--strictPort"
       ],
       "port": 5190
+    },
+    {
+      "name": "phone",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "phone"
+      ],
+      "port": 5173,
+      "url": "https://localhost:5173"
     }
   ]
 }

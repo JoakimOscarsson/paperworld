@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <title>Table Debug</title>
+    <link rel="stylesheet" href="/src/table/debug.css" />
+  </head>
+  <body>
+    <div id="app">
+      <section id="stageWrap">
+        <canvas id="view"></canvas>
+        <div id="hud"></div>
+        <div id="notice" hidden></div>
+        <div id="walkLine" hidden><span id="walkText"></span> <button id="walkFinish" type="button" hidden>Finish</button></div>
+        <video id="video" playsinline muted></video>
+      </section>
+
+      <aside id="side">
+        <details open>
+          <summary>Source</summary>
+          <label>Source
+            <select id="s-source"><option value="camera">Camera</option><option value="synthetic">Synthetic table</option><option value="file">Video file</option></select>
+          </label>
+          <div class="when-file">
+            <label>File <input id="file" type="file" accept="video/*" /></label>
+            <label>URL <input id="videoUrl" type="text" placeholder="/debug/rec-…/camera.mp4" /></label>
+          </div>
+          <div class="row">
+            <button id="pauseBtn" type="button" title="Space">Pause</button>
+            <button id="stepBtn" type="button" title="→ (paused): one frame on">Step</button>
+            <button id="analyzeBtn" type="button" class="when-file" title="Seek through every frame of the file and report">Analyze every frame</button>
+            <button id="benchBtn" type="button" class="when-synthetic" title="Replays the synthetic table at a fixed frame step, against the truth">Benchmark</button>
+          </div>
+        </details>
+
+        <details open>
+          <summary>Record</summary>
+          <div class="row">
+            <button id="recBtn" type="button" title="Records the camera, what is on screen and a per-frame log into debug/ in the project">● Record debug</button>
+            <button id="markBtn" type="button" title="M: mark this moment in the recording">Mark</button>
+          </div>
+          <label title="Needed on the deployed site (the REC_TOKEN secret); the local dev server takes anything">Upload token <input id="recToken" type="password" autocomplete="off" /></label>
+          <div id="recStatus" class="note"></div>
+        </details>
+
+        <details open>
+          <summary>View</summary>
+          <div class="checks">
+            <label><input id="v-content" type="checkbox" /> grid + cube</label>
+            <label><input id="v-markers" type="checkbox" /> markers</label>
+            <label><input id="v-map" type="checkbox" /> map</label>
+            <label><input id="v-candidates" type="checkbox" /> search quads</label>
+            <label title="The edge points the pose was fitted to"><input id="v-edges" type="checkbox" /> edge points</label>
+            <label title="T"><input id="v-threshold" type="checkbox" /> threshold view</label>
+            <label title="Draw the content with the fitted pose, not the smoothed one"><input id="v-raw" type="checkbox" /> raw pose</label>
+          </div>
+        </details>
+
+        <details open>
+          <summary>Map <span id="mapCount" class="note"></span></summary>
+          <table id="mapTable" class="grid">
+            <thead><tr><th>id</th><th></th><th>x</th><th>y</th><th>turn°</th><th>weight</th><th>reads</th><th>miss</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <div class="row"><button id="resetBtn" type="button" title="R">Reset map</button><button id="copyMapBtn" type="button">Copy map</button><button id="calibBtn" type="button" title="Forget the saved calibration and walk round again">Calibrate again</button></div>
+        </details>
+
+        <details>
+          <summary>Camera</summary>
+          <label>Resolution <select id="s-camRes"><option>1280x720</option><option>1920x1080</option><option>640x480</option></select></label>
+          <label>Process size (long side) <select id="s-procLong"><option>360</option><option>480</option><option>640</option><option>800</option><option>960</option></select></label>
+          <div class="row"><button id="focalBtn" type="button">Relearn lens</button><span id="focalNote" class="note"></span></div>
+        </details>
+
+        <details>
+          <summary>Tracker</summary>
+          <label>full search every <input id="p-searchEvery" type="number" min="1" max="60" step="1" /> frames</label>
+          <label><input id="p-smooth" type="checkbox" /> smooth the drawn pose</label>
+          <label>smooth: follows at once from <input id="p-smoothPx" type="number" min="0.5" max="20" step="0.5" /> px</label>
+          <label>smooth: least share per frame <input id="p-smoothMin" type="number" min="0.02" max="1" step="0.01" /></label>
+          <label title="Refine the pose on every mapped marker's outline and cell edges; keeps tracking markers that are cut by the frame or too small to read"><input id="p-edges" type="checkbox" /> fit to the map's edges</label>
+          <label title="When lost, find the pose again from a marker the frame's edge cuts, the phone held at the tilt it last had"><input id="p-pickUp" type="checkbox" /> pick up cut markers</label>
+          <label title="Learn the table's other straight edges (paper sheets, the table's own edge) while markers give the pose, and carry the pose on them for a moment when no marker is in view"><input id="p-sceneEdges" type="checkbox" /> table edges</label>
+          <label>worst fit used, px <input id="p-maxRms" type="number" min="0.5" max="20" step="0.5" /></label>
+          <label>threshold offset <input id="d-offset" type="number" min="1" max="40" step="1" /></label>
+          <label>threshold window (× short side) <input id="d-winFrac" type="number" min="0.02" max="0.3" step="0.01" /></label>
+          <label>least contrast <input id="d-minContrast" type="number" min="5" max="120" step="1" /></label>
+          <label>least marker side, px <input id="d-minSide" type="number" min="6" max="80" step="1" /></label>
+          <label>map: readings to place <input id="m-placeReadings" type="number" min="1" max="60" step="1" /></label>
+          <label>map: forget after misses <input id="m-forgetAfter" type="number" min="1" max="200" step="1" /></label>
+        </details>
+
+        <details class="when-synthetic">
+          <summary>Synthetic table</summary>
+          <label>camera path <select id="y-path"><option value="orbit">round the table</option><option value="far">far (1.5–2 m)</option><option value="close">close up</option><option value="sweep">close → far → close</option></select></label>
+          <label><input id="y-light" type="checkbox" /> uneven light</label>
+          <label>walking speed <input id="y-speed" type="range" min="0" max="5" step="0.25" /> <output id="y-speedOut"></output></label>
+          <label>motion blur, ms <input id="y-exposure" type="range" min="0" max="40" step="2" /> <output id="y-exposureOut"></output></label>
+          <label>noise <input id="y-noise" type="range" min="0" max="15" step="1" /> <output id="y-noiseOut"></output></label>
+          <label>shake <input id="y-shake" type="range" min="0" max="0.03" step="0.002" /> <output id="y-shakeOut"></output></label>
+          <label><input id="y-hand" type="checkbox" /> a hand passes over</label>
+          <label>benchmark length, s <input id="y-benchSecs" type="number" min="5" max="120" step="5" /></label>
+        </details>
+
+        <details open>
+          <summary>Results</summary>
+          <pre id="results" class="note">Analyze a video file, or benchmark the synthetic table.</pre>
+        </details>
+
+        <details open>
+          <summary>Profiler</summary>
+          <div id="profiler"></div>
+        </details>
+
+        <p class="note">Keys: <kbd>Space</kbd> pause · <kbd>→</kbd> step · <kbd>R</kbd> reset map · <kbd>T</kbd> threshold view · <kbd>M</kbd> mark while recording.
+          <a href="/table.html">App</a> · <a href="/markers.html" target="_blank">How to draw the markers</a></p>
+      </aside>
+    </div>
+    <script type="module" src="/src/table/debug.ts"></script>
+  </body>
+</html>

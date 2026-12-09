@@ -8,3 +8,7 @@ debug/
 test-media/
 # wrangler's local state
 .wrangler/
+# the recordings server and token for scripts/recordings.mjs (a secret)
+.recordings.json
+# wrangler local secrets
+.dev.vars

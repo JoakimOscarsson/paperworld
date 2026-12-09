@@ -7,11 +7,15 @@
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit && node scripts/check-world-imports.mjs",
-    "world": "vite --open /world.html"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p worker && node scripts/check-world-imports.mjs",
+    "world": "vite --open /world.html",
+    "table": "vite --open /table.html",
+    "phone": "PHONE=1 vite --host --open /table.html",
+    "rec": "node scripts/recordings.mjs"
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "@vitejs/plugin-basic-ssl": "^1.2.0",
     "typescript": "5.6.3",
     "vite": "5.4.11"
   },

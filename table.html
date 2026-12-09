@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <title>Table World</title>
+    <link rel="stylesheet" href="/src/table/table.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <video id="video" playsinline muted autoplay></video>
+
+    <div id="hud" aria-live="off"></div>
+    <div id="tools">
+      <button id="debugBtn" type="button" class="icon" aria-pressed="true" title="Show what the tracker sees">dbg</button>
+      <button id="resetBtn" type="button" class="icon" title="Forget where the markers are">↺</button>
+      <button id="settingsBtn" type="button" class="icon" aria-label="Settings" title="Settings">⚙</button>
+    </div>
+    <div id="notice" hidden></div>
+    <div id="walk" hidden>
+      <div id="walkText"></div>
+      <div class="walkbar"><span id="walkBar"></span></div>
+      <div class="walkbtns">
+        <button id="walkLater" type="button">Later</button>
+        <button id="walkFinish" type="button" class="primary" hidden>Finish</button>
+      </div>
+    </div>
+    <button id="startBtn" type="button" hidden>Start camera</button>
+
+    <div id="settings" class="overlay" hidden role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="panel">
+        <h2 id="settingsTitle">Settings</h2>
+        <label>Camera resolution
+          <select id="s-camRes"><option>1280x720</option><option>1920x1080</option><option>640x480</option></select>
+        </label>
+        <label>Process size (long side)
+          <select id="s-procLong"><option>480</option><option>640</option><option>800</option><option>960</option></select>
+        </label>
+        <label><input id="s-smooth" type="checkbox" /> Smooth the content's pose</label>
+        <div class="row"><button id="focalBtn" type="button">Relearn lens</button><span class="note" id="focalNote"></span></div>
+        <div class="row"><button id="calibBtn" type="button">Calibrate again</button><span class="note">for new or moved markers: walk round the table once</span></div>
+        <p class="note"><a href="/markers.html" target="_blank">How to draw the markers</a> · <a href="/table-debug.html">Debug page</a> · <a href="?source=synthetic">Synthetic table</a> · <a href="?">Camera</a></p>
+        <div class="buttons"><button id="settingsClose" type="button" class="primary">Close</button></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/table/main.ts"></script>
+  </body>
+</html>
